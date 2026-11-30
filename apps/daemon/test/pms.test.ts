@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mcpServers } from '../src/db/schema';
 import { toolResultJson } from '../src/services/mcp/tool-result';
 import {
@@ -19,6 +19,7 @@ import {
   transitionNames,
 } from '../src/services/pms/normalize';
 import { extractTicketKeys } from '../src/services/planner/tickets';
+import { presetFor } from '../src/services/pms/presets';
 import { claudeStream, makeFakeCli, type FakeCli } from './fake-cli';
 import { createTestApp, tempDir, type TestApp } from './helpers';
 
@@ -40,6 +41,17 @@ interface State {
   comments: { key: string; body: string }[];
   transitions: { key: string; status: string }[];
 }
+
+const AZURE_ISSUE = {
+  id: 42,
+  fields: {
+    'System.Title': 'Add a contact form',
+    'System.Description': 'Name, email, message.',
+    'System.State': 'New',
+    'System.Tags': 'feature; forms',
+    'System.ChangedDate': '2026-11-27T10:00:00Z',
+  },
+};
 
 describe('tool results', () => {
   it('unwraps the result wrapper Python FastMCP servers send', () => {
@@ -81,6 +93,29 @@ describe('tool results', () => {
 });
 
 describe('normalize', () => {
+  it.each([undefined, presetFor('azure-devops').toolMap.fields])(
+    'reads Azure DevOps field names containing dots with mapping %j',
+    (fields) => {
+      expect(normalizeIssue(AZURE_ISSUE, fields)).toMatchObject({
+        id: '42',
+        title: 'Add a contact form',
+        description: 'Name, email, message.',
+        status: 'New',
+        labels: ['feature', 'forms'],
+        updatedAt: Date.parse('2026-11-27T10:00:00Z'),
+      });
+    },
+  );
+
+  it('keeps nested field paths ahead of literal dotted keys when both exist', () => {
+    expect(
+      normalizeIssue({
+        ...AZURE_ISSUE,
+        fields: { ...AZURE_ISSUE.fields, System: { Title: 'Nested title' } },
+      }),
+    ).toMatchObject({ title: 'Nested title' });
+  });
+
   it('renders argument templates', () => {
     const vars = baseVars(
       'acme/web',
@@ -348,6 +383,7 @@ beforeEach(async () => {
   await t.ctx.projects.runOnboarding(projectId);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await t.cleanup();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
@@ -544,6 +580,44 @@ describe('MCP servers', () => {
 });
 
 describe('PMS sync', () => {
+  it('previews and imports Azure DevOps work items with the provider field mapping', async () => {
+    const server = await createStdioServer();
+    const preset = presetFor('azure-devops');
+    const toolMap = { ...preset.toolMap, list: { tool: 'list_work_items', args: {} } };
+    vi.spyOn(t.ctx.mcp, 'callTool').mockResolvedValue({
+      isError: false,
+      json: { value: [AZURE_ISSUE] },
+      text: '',
+    });
+    const connection = t.ctx.pms.createConnection({
+      name: 'Azure DevOps',
+      provider: 'azure-devops',
+      mcpServerId: server.id,
+      toolMap,
+    });
+    const mapping = t.ctx.pms.createMapping(projectId, {
+      connectionId: connection.id,
+      externalProject: 'WEB',
+      statusMap: preset.defaultStatusMap,
+      writeBack: false,
+    });
+
+    const preview = await t.app.inject({
+      method: 'POST',
+      url: '/api/pms/preview',
+      payload: { mcpServerId: server.id, toolMap, externalProject: 'WEB' },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({ total: 1, issues: [{ id: '42', status: 'New' }] });
+
+    expect((await sync(mapping.id)).json()).toMatchObject({ total: 1, created: 1, errors: [] });
+    expect(byExt('42')).toMatchObject({
+      title: 'Add a contact form',
+      status: 'DRAFT',
+      external: { id: '42', provider: 'azure-devops' },
+    });
+  });
+
   it('previews and imports open tickets as linked drafts, then detects changes', async () => {
     const { server, conn, mapping } = await connect();
     expect(conn.toolMap.list).toMatchObject({

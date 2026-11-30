@@ -83,13 +83,15 @@ export function bindConstants<T>(template: T, constants: Record<string, string>)
 
 // ─── Result normalisation ────────────────────────────────────────────────────
 
-const get = (o: unknown, path: string): unknown =>
-  path
-    .split('.')
-    .reduce<unknown>(
-      (x, k) => (x && typeof x === 'object' ? (x as Record<string, unknown>)[k] : undefined),
-      o,
-    );
+function get(o: unknown, path: string): unknown {
+  if (!o || typeof o !== 'object') return undefined;
+  const record = o as Record<string, unknown>;
+  const separator = path.indexOf('.');
+  if (separator < 0) return record[path];
+  const nested = get(record[path.slice(0, separator)], path.slice(separator + 1));
+  // Azure DevOps uses literal field names such as "System.Title".
+  return nested === undefined ? record[path] : nested;
+}
 
 const ITEM_KEYS = [
   'issues',
