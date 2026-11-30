@@ -43,6 +43,7 @@ import type {
   Effort,
   Routing,
   RunStatus,
+  SecretTarget,
   ProjectServiceDto,
   SheetField,
   SheetKind,
@@ -795,3 +796,25 @@ export const secrets = sqliteTable('secrets', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/**
+ * Per-project environment secrets. Metadata only — the value lives encrypted in `secrets`
+ * under `project:<projectId>:<key>` (see ProjectSecretsService), so the ciphertext is bound
+ * to its project and can't be replayed into another one.
+ */
+export const projectSecrets = sqliteTable(
+  'project_secrets',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    /** Environment variable name, e.g. "DATABASE_URL". */
+    key: text('key').notNull(),
+    description: text('description'),
+    targets: json<SecretTarget[]>('targets').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('project_secrets_project_key_uq').on(t.projectId, t.key)],
+);

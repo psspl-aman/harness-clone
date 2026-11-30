@@ -80,6 +80,10 @@ import type {
   MemoryScope,
   SafetyApprovalDto,
   PausedTaskDto,
+  ImportProjectSecretsInput,
+  ImportProjectSecretsResult,
+  ProjectSecretDto,
+  UpsertProjectSecretInput,
 } from '@ai-harness/shared';
 
 // NEXT_PUBLIC_AGENTFORGE_DAEMON_URL is the pre-rename name, still honoured for existing builds.
@@ -382,6 +386,25 @@ export const api = {
       request<MemoryEntryDto>('PATCH', `/api/memory/${id}`, v),
     remove: (id: string) => request<void>('DELETE', `/api/memory/${id}`),
   },
+  /** Per-project secrets. Values are write-only — the API never returns them. */
+  projectSecrets: {
+    list: (projectId: string) =>
+      request<ProjectSecretDto[]>('GET', `/api/projects/${projectId}/secrets`),
+    upsert: (projectId: string, key: string, input: UpsertProjectSecretInput) =>
+      request<ProjectSecretDto>(
+        'PUT',
+        `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`,
+        input,
+      ),
+    remove: (projectId: string, key: string) =>
+      request<void>('DELETE', `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`),
+    import: (projectId: string, input: ImportProjectSecretsInput) =>
+      request<ImportProjectSecretsResult>(
+        'POST',
+        `/api/projects/${projectId}/secrets/import`,
+        input,
+      ),
+  },
   docs: {
     list: (projectId: string) => request<DocSummaryDto[]>('GET', `/api/projects/${projectId}/docs`),
     get: (projectId: string, doc: string) =>
@@ -527,6 +550,7 @@ export const qk = {
   pausedTasks: ['tasks', 'paused'] as const,
   memory: (projectId: string | null) => ['memory', projectId ?? 'global'] as const,
   docs: (projectId: string) => ['docs', projectId] as const,
+  projectSecrets: (projectId: string) => ['project-secrets', projectId] as const,
   doc: (projectId: string, doc: string) => ['docs', projectId, doc] as const,
   mcpServers: ['mcp', 'servers'] as const,
   pmsProviders: ['pms', 'providers'] as const,

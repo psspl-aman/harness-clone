@@ -53,6 +53,8 @@ import { GithubService, type GithubServiceOptions } from './services/github';
 import { AttachmentStore } from './services/attachments';
 import { ProjectService } from './services/projects';
 import { SecretStore } from './services/secrets';
+import { ProjectSecretsService } from './services/project-secrets';
+import { registerProjectSecretRoutes } from './routes/project-secrets';
 import { SettingsService } from './services/settings';
 import { WsGateway } from './ws/gateway';
 
@@ -99,6 +101,13 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
 
   const settings = new SettingsService(dbHandle.db, bus, app.log);
   const secrets = new SecretStore(dbHandle.db, config.home);
+  const projectSecrets = new ProjectSecretsService({
+    db: dbHandle.db,
+    bus,
+    store: secrets,
+    log: app.log,
+  });
+  projectSecrets.attach();
   const workspaceRoot = () => settings.get().workspaceRoot ?? join(config.home, 'workspaces');
   const github = new GithubService(dbHandle.db, secrets, bus, opts.github);
   const fs = new FsService({
@@ -142,6 +151,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     log: app.log,
     autoRefresh: opts.engines?.autoRefresh ?? process.env.NODE_ENV !== 'test',
     extraPath: opts.engines?.extraPath,
+    projectEnv: projectSecrets.envFor,
   });
   engineRegistry.init();
   bus.subscribe((e) => {
@@ -197,6 +207,8 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     github,
     home: config.home,
     log: app.log,
+    projectEnv: projectSecrets.envFor,
+    redact: redactor,
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
   });
   // Markdown handoff notes (.ai-harness/PROJECT.md, tasks/<KEY>.md) so any agent can pick up a task.
@@ -215,7 +227,14 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   const errorService = new ErrorService(dbHandle.db, bus, taskService, terminals);
   errorService.attach();
   errorService.setTaskFixer((id) => orchestrator.fixFailed(id));
-  const runner = new RunService(dbHandle.db, bus, terminals, projects, errorService);
+  const runner = new RunService(
+    dbHandle.db,
+    bus,
+    terminals,
+    projects,
+    errorService,
+    projectSecrets.envFor,
+  );
   runner.attach();
   const mcp = new McpService(dbHandle.db, bus, secrets);
   const pms = new PmsService({
@@ -289,6 +308,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     gateway,
     settings,
     secrets,
+    projectSecrets,
     fs,
     github,
     projects,
@@ -348,6 +368,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerMemoryDocsRoutes(app, ctx);
   registerSafetyRoutes(app, ctx);
   registerAgentMcpRoutes(app, ctx);
+  registerProjectSecretRoutes(app, ctx);
 
   app.addHook('onReady', async () => {
     attachments.sweepStaging();

@@ -19,6 +19,7 @@ import { interactiveShell, shellCommand } from '../lib/platform';
 import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
 import type { ErrorService } from './errors/error-service';
+import type { ProjectEnvProvider } from './project-secrets';
 import type { ProjectService } from './projects';
 import type { TerminalService } from './terminals';
 
@@ -102,6 +103,8 @@ export class RunService {
     private readonly terminals: TerminalService,
     private readonly projectsSvc: ProjectService,
     private readonly errors: ErrorService,
+    /** The project's secrets, injected into the processes started here. */
+    private readonly projectEnv: ProjectEnvProvider,
   ) {}
 
   attach(): void {
@@ -295,6 +298,7 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId,
+      env: this.projectEnv(projectId, 'terminal'),
     });
   }
 
@@ -385,7 +389,12 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId: p.id,
-      env: { FORCE_COLOR: '1', BROWSER: 'none', ...opts.env },
+      env: {
+        ...this.projectEnv(p.id, kind === 'run' ? 'run' : 'checks'),
+        FORCE_COLOR: '1',
+        BROWSER: 'none',
+        ...opts.env,
+      },
     });
   }
 

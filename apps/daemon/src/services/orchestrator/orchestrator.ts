@@ -78,7 +78,9 @@ import {
   isTestPath,
   type TestsCatchChangeResult,
 } from './tests-catch-change';
-import { formatChecks, runProjectChecks } from './verify';
+import { formatChecks, runProjectChecks, type CheckOptions } from './verify';
+import type { ProjectEnvProvider } from '../project-secrets';
+import type { Redactor } from '../../safety/redact';
 
 type TaskRow = typeof tasks.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
@@ -122,6 +124,10 @@ export interface OrchestratorDeps {
     warn: (o: unknown, m?: string) => void;
     error: (o: unknown, m?: string) => void;
   };
+  /** The project's secrets for install/build/test checks. */
+  projectEnv?: ProjectEnvProvider;
+  /** Masks secrets in check output before it is stored or shown to agents. */
+  redact?: Redactor;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -146,6 +152,11 @@ export class Orchestrator {
   } | null = null;
 
   constructor(private readonly d: OrchestratorDeps) {}
+
+  /** Options for running the project's own commands: its secrets in, secrets masked out. */
+  private checkOptions(projectId: string, signal: AbortSignal): CheckOptions {
+    return { signal, env: this.d.projectEnv?.(projectId, 'checks'), redact: this.d.redact };
+  }
 
   /** Handoff notes written before each agent run (see HandoffService). */
   setHandoff(h: NonNullable<Orchestrator['handoff']>): void {
@@ -618,7 +629,8 @@ export class Orchestrator {
     if (!out) return;
     const agent = out.value!;
     const signal = driver.controller.signal;
-    const checks = await runProjectChecks(task.worktreePath!, project.commands, { signal });
+    const checkOpts = this.checkOptions(task.projectId, signal);
+    const checks = await runProjectChecks(task.worktreePath!, project.commands, checkOpts);
     if (signal.aborted) return;
     const ranChecks = checks.steps.length > 0;
     const passed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
@@ -632,7 +644,7 @@ export class Orchestrator {
               testCommand: project.commands.test,
               taskType: task.type,
             },
-            { signal },
+            checkOpts,
           )
         : null;
     if (signal.aborted) return;

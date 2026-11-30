@@ -190,7 +190,7 @@ export abstract class CliAdapter implements AgentEngineAdapter {
     const child = execa(bin, cmd.args, {
       cwd: input.cwd,
       input: cmd.stdin ?? '',
-      env: { ...this.apiKeyEnv(), ...cmd.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+      env: { ...input.env, ...this.apiKeyEnv(), ...cmd.env, NO_COLOR: '1', FORCE_COLOR: '0' },
       reject: false,
       buffer: false,
       // On Windows we own cancellation below (execa would kill only cmd.exe and

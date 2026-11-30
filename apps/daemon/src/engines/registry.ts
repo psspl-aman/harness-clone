@@ -17,6 +17,7 @@ import type { EventBus } from '../events/bus';
 import { AppError, badRequest, conflict, notFound } from '../http/errors';
 import { costOf } from '../lib/cost';
 import { newId } from '../lib/id';
+import type { ProjectEnvProvider } from '../services/project-secrets';
 import type { SecretStore } from '../services/secrets';
 import type { SettingsService } from '../services/settings';
 import type { TerminalService } from '../services/terminals';
@@ -47,6 +48,8 @@ export interface EngineRegistryOptions {
   autoRefresh?: boolean;
   /** Extra binary search dirs (tests). */
   extraPath?: string[];
+  /** The project's secrets for agent runs (only those the user opted in for agents). */
+  projectEnv?: ProjectEnvProvider;
 }
 
 const apiKeyName = (id: string) => `engine.${id}.apiKey`;
@@ -364,8 +367,15 @@ export class EngineRegistry {
       ? (this.guardProvider?.({ engineId: id, root: input.cwd, ...input.context }) ?? null)
       : null;
     try {
+      const projectId = input.context?.projectId;
+      const env = projectId ? this.o.projectEnv?.(projectId, 'agent') : undefined;
       const result = await adapter.run(
-        { ...input, model: input.model ?? row.defaultModel, guard: guard?.config },
+        {
+          ...input,
+          model: input.model ?? row.defaultModel,
+          guard: guard?.config,
+          env: { ...env, ...input.env },
+        },
         (e) => {
           if (e.kind === 'rate_limit' && e.windows.length)
             this.apply(id, { usageWindows: e.windows });

@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { EffortSelect, EngineRoles, useResolvedEngines } from '@/components/projects/engine-roles';
 import { useUnsavedGuard } from '@/hooks/use-unsaved-guard';
 import { PipelineSettingsCard } from '@/components/projects/pipeline-settings';
+import { ProjectSecretsCard } from '@/components/projects/project-secrets';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -384,6 +385,7 @@ export function ProjectOverview({ project: p }: { project: ProjectDetail }) {
       <AnalysisCards project={p} />
       <EnginesCard project={p} />
       <PipelineSettingsCard project={p} />
+      <ProjectSecretsCard projectId={p.id} />
       <TrackerLinksCard projectId={p.id} />
       <Section
         title="Spreadsheets"
