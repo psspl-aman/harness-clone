@@ -248,6 +248,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
   commands: ProjectCommandsSchema,
   /** The project root has an index.html, so the Preview tab can serve it statically (no run command needed). */
   hasStaticSite: z.boolean(),
+  /** A Flutter app (pubspec.yaml depends on flutter): Run can target a device and Preview shows a phone. */
+  isFlutter: z.boolean(),
   onboardingStatus: z.enum(ONBOARDING_STATUSES),
   onboardingError: z.string().nullable(),
   onboardedAt: Timestamp.nullable(),
