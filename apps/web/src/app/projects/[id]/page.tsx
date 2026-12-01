@@ -26,6 +26,7 @@ import { ProjectOverview } from '@/components/projects/overview';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { DeployButton, DeployTab } from '@/components/deploy/deploy-tab';
 import { DocsTab } from '@/components/docs/docs-tab';
 import { GitTab } from '@/components/git/git-tab';
 import { MemoryList } from '@/components/memory/memory-list';
@@ -38,7 +39,7 @@ import { useWorkspaceUi } from '@/components/workspace/store';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
-type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'docs' | 'memory';
+type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'deploy' | 'docs' | 'memory';
 const TAB_SHORTCUTS: Tab[] = ['plan', 'preview', 'code', 'docs', 'memory', 'overview', 'git'];
 
 export default function ProjectWorkspace() {
@@ -128,6 +129,7 @@ export default function ProjectWorkspace() {
     { id: 'preview', label: 'Preview' },
     { id: 'code', label: 'Code' },
     { id: 'git', label: 'Git' },
+    { id: 'deploy', label: 'Deploy' },
     { id: 'docs', label: 'Docs' },
     { id: 'memory', label: 'Memory' },
     { id: 'overview', label: 'Overview' },
@@ -194,6 +196,7 @@ export default function ProjectWorkspace() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <RunControls project={p} onConfigure={() => setTab('overview')} />
+          <DeployButton projectId={id} onConfigure={() => setTab('deploy')} />
           <Button variant="outline" size="sm" onClick={() => analyze.mutate()} disabled={analysing}>
             {analysing ? <Loader2 className="animate-spin" /> : <ScanSearch />} Re-analyse
           </Button>
@@ -312,6 +315,7 @@ export default function ProjectWorkspace() {
               />
             )}
             {tab === 'git' && <GitTab projectId={id} onOpenTask={openTaskInPlan} />}
+            {tab === 'deploy' && <DeployTab project={p} />}
             {tab === 'docs' && <DocsTab projectId={id} />}
             {tab === 'memory' && (
               <div className="mx-auto max-w-4xl p-4 md:p-6">
