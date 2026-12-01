@@ -4,6 +4,7 @@ import {
   COMMAND_KEYS,
   ProjectCommandsSchema,
   type CommandSuggestionDto,
+  type MobileProjectInfo,
   type ProjectCommandsDto,
   type ProjectDetail,
   type ProjectServiceDto,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Trash2,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -181,6 +183,7 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {rootMobile && <HostCapabilitiesPanel mobile={rootMobile} />}
         {suggestion && (
           <SuggestionPanel
             s={suggestion}
@@ -367,6 +370,93 @@ function ServicesEditor({
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+type ToolKey = 'flutter' | 'adb' | 'jdk' | 'xcode';
+const ALL_TOOLS: ToolKey[] = ['flutter', 'adb', 'jdk', 'xcode'];
+const TOOL_LABELS: Record<ToolKey, string> = {
+  flutter: 'Flutter SDK',
+  adb: 'Android platform-tools (adb)',
+  jdk: 'JDK',
+  xcode: 'Xcode',
+};
+
+/** Which host tools this mobile project actually needs, from its detected framework/targets. */
+function relevantTools(m: MobileProjectInfo): ToolKey[] {
+  const tools: ToolKey[] = [];
+  if (m.framework === 'Flutter') tools.push('flutter');
+  if (m.targetPlatforms.includes('android')) tools.push('jdk', 'adb');
+  if (m.targetPlatforms.includes('ios')) tools.push('xcode');
+  return tools;
+}
+
+/**
+ * What this host (the machine running the daemon) has installed for building/running this
+ * mobile project — checked once per daemon start, not re-probed here. Distinguishes available,
+ * missing, platform-incompatible (Xcode off macOS) and not-needed-for-this-project tools.
+ */
+function HostCapabilitiesPanel({ mobile }: { mobile: MobileProjectInfo }) {
+  const caps = useQuery({
+    queryKey: qk.hostCapabilities,
+    queryFn: api.mobile.hostCapabilities,
+    staleTime: Infinity,
+  });
+  const needed = relevantTools(mobile);
+  if (!needed.length) return null;
+
+  if (caps.isPending)
+    return (
+      <p className="text-muted-foreground flex items-center gap-2 text-xs">
+        <Loader2 className="size-3.5 animate-spin" /> Checking host tools…
+      </p>
+    );
+  if (caps.isError)
+    return (
+      <p className="text-muted-foreground text-xs">
+        Couldn’t check host tools ({errMsg(caps.error)}).
+      </p>
+    );
+
+  const data = caps.data;
+  const notNeeded = ALL_TOOLS.filter((t) => !needed.includes(t));
+  return (
+    <div className="space-y-1.5 rounded-lg border border-dashed p-3">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        <Wrench className="size-3.5" /> Host tools for this project
+      </p>
+      <ul className="space-y-1.5 text-xs">
+        {needed.map((t) => {
+          const tool = data[t];
+          const platformIncompatible = t === 'xcode' && data.platform !== 'darwin';
+          return (
+            <li key={t} className="flex items-start gap-2">
+              {tool.available ? (
+                <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-600" />
+              ) : platformIncompatible ? (
+                <AlertTriangle className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+              ) : (
+                <X className="text-destructive mt-0.5 size-3.5 shrink-0" />
+              )}
+              <span className="flex-1">
+                <span className="font-medium">{TOOL_LABELS[t]}</span>
+                {tool.available && tool.version && (
+                  <span className="text-muted-foreground"> — {tool.version}</span>
+                )}
+                {!tool.available && tool.detail && (
+                  <span className="text-muted-foreground block">{tool.detail}</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {notNeeded.length > 0 && (
+        <p className="text-muted-foreground pt-1 text-[11px]">
+          Not needed for this project: {notNeeded.map((t) => TOOL_LABELS[t]).join(', ')}.
+        </p>
       )}
     </div>
   );

@@ -1,4 +1,5 @@
-import type { FixSource, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import type { FixSource, MobileProjectInfo, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import { mobileGuidanceBlock } from '../mobile/prompt-context';
 
 export interface RoleContext {
   project: {
@@ -7,6 +8,7 @@ export interface RoleContext {
     stack: string[];
     commands: Record<string, string | null | undefined>;
     conventions: string[];
+    mobileProjects?: MobileProjectInfo[];
   };
   memory: { title: string; content: string; pinned: boolean }[];
   memoryBudget: number;
@@ -43,6 +45,7 @@ function contextBlock(ctx: RoleContext): string {
     ctx.project.conventions.length
       ? `Conventions:\n${ctx.project.conventions.map((c) => `- ${c}`).join('\n')}`
       : '',
+    mobileGuidanceBlock(ctx.project.mobileProjects),
     `## Project memory\n${memoryBlock(ctx)}`,
     `## Task ${t.key}: ${t.title}`,
     `Type: ${t.type} · Priority: ${t.priority} · Complexity: ${t.complexity}`,

@@ -52,7 +52,7 @@ export interface AdvisorDeps {
 
 // ─── Mobile-aware guidance ───────────────────────────────────────────────────
 
-interface NativeFoldersInfo {
+export interface NativeFoldersInfo {
   ios: boolean;
   android: boolean;
 }
@@ -97,7 +97,7 @@ const isRegularFile = async (p: string): Promise<boolean> => {
  * assume Gradle is installed globally. Never throws: a missing or inaccessible
  * directory just reads as `null`.
  */
-async function detectGradlewCommand(cwd: string): Promise<string | null> {
+export async function detectGradlewCommand(cwd: string): Promise<string | null> {
   if (process.platform === 'win32') {
     return (await isRegularFile(join(cwd, 'gradlew.bat'))) ? 'gradlew.bat' : null;
   }
@@ -111,7 +111,7 @@ async function detectGradlewCommand(cwd: string): Promise<string | null> {
  * `expo prebuild` can add these after the project was last onboarded. Never throws:
  * a missing, inaccessible, or partially generated directory just reads as `false`.
  */
-async function detectNativeFolders(cwd: string): Promise<NativeFoldersInfo> {
+export async function detectNativeFolders(cwd: string): Promise<NativeFoldersInfo> {
   let ios = false;
   try {
     const entries = await readdir(join(cwd, 'ios'));

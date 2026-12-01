@@ -214,6 +214,170 @@ export const MATCHERS: ErrorMatcher[] = [
         : null;
     },
   },
+  {
+    id: 'xcode',
+    stack: 'iOS',
+    match: (l) => {
+      // Swift/Objective-C compiler diagnostic (clang's stable, standard format).
+      const diag = l.match(/^(\/[^\s:]+\.(?:swift|m|mm|h)):(\d+):(\d+):\s*error:\s*(.+)$/);
+      if (diag)
+        return {
+          message: diag[4]!.trim(),
+          filePath: rel(diag[1]!),
+          line: num(diag[2]),
+          column: num(diag[3]),
+        };
+      const noTeam = l.match(/^error:\s*(Signing for ".+?" requires a development team\..*)$/);
+      if (noTeam) return { message: noTeam[1]!.trim(), filePath: null, line: null, column: null };
+      const noCert = l.match(/^error:\s*(No signing certificate .+ found:.*)$/);
+      if (noCert) return { message: noCert[1]!.trim(), filePath: null, line: null, column: null };
+      const noProfile = l.match(/^error:\s*(No profiles for '.+?' were found:.*)$/);
+      if (noProfile)
+        return { message: noProfile[1]!.trim(), filePath: null, line: null, column: null };
+      const profileMismatch = l.match(
+        /^error:\s*(Provisioning profile ".+?" doesn't (?:include|match) .+)$/,
+      );
+      if (profileMismatch)
+        return { message: profileMismatch[1]!.trim(), filePath: null, line: null, column: null };
+      // "The project/workspace named X does not contain a scheme/configuration named Y."
+      const xcodebuildErr = l.match(/^xcodebuild: error:\s*(.+)$/);
+      if (xcodebuildErr)
+        return { message: xcodebuildErr[1]!.trim(), filePath: null, line: null, column: null };
+      const toolchain = l.match(/^(xcrun|xcode-select): error:\s*(.+)$/);
+      if (toolchain)
+        return {
+          message: `${toolchain[1]}: ${toolchain[2]!.trim()}`,
+          filePath: null,
+          line: null,
+          column: null,
+        };
+      // simctl's own install/boot failures — lower confidence (exact wording varies by Xcode
+      // version more than the diagnostics/signing messages above).
+      const simctlFail = l.match(
+        /^(Unable to boot device because .+|The request to install the application failed\.?|Simulator device failed to install the application\.?)$/,
+      );
+      if (simctlFail)
+        return { message: simctlFail[1]!.trim(), filePath: null, line: null, column: null };
+      if (/^\*\*\s*BUILD FAILED\s*\*\*$/.test(l))
+        return { message: 'Xcode build failed', filePath: null, line: null, column: null };
+      return null;
+    },
+  },
+  {
+    id: 'gradle',
+    stack: 'Android',
+    // Kotlin compiler errors (`e: file:///…kt:12:5: …`) are already caught by the 'java'
+    // matcher above — not duplicated here.
+    match: (l, recent) => {
+      if (recent.at(-1)?.trim() === '* What went wrong:' && l.trim())
+        return { message: l.trim(), filePath: null, line: null, column: null };
+      const resolveAll = l.match(
+        /^Could not resolve all (?:files|dependencies) for configuration '([^']+)'\.$/,
+      );
+      if (resolveAll)
+        return {
+          message: `Dependency resolution failed for ${resolveAll[1]}`,
+          filePath: null,
+          line: null,
+          column: null,
+        };
+      const resolve = l.match(/^>\s*Could not (?:resolve|find)\s+([\w.-]+:[\w.-]+(?::[\w.-]+)?)/);
+      if (resolve)
+        return {
+          // The version segment's character class allows '.', so a trailing sentence period
+          // (e.g. "…library:1.0.") gets greedily captured too — strip it back off.
+          message: `Could not resolve dependency: ${resolve[1]!.replace(/\.$/, '')}`,
+          filePath: null,
+          line: null,
+          column: null,
+        };
+      if (/^SDK location not found\./.test(l))
+        return {
+          message: 'SDK location not found — set ANDROID_HOME or sdk.dir in local.properties',
+          filePath: null,
+          line: null,
+          column: null,
+        };
+      if (/^ERROR:\s*JAVA_HOME is not set/.test(l))
+        return {
+          message: l.replace(/^ERROR:\s*/, '').trim(),
+          filePath: null,
+          line: null,
+          column: null,
+        };
+      // adb's own device-state errors — not Gradle-specific, but part of the same toolchain.
+      const deviceState = l.match(
+        /^error:\s*(device offline|device unauthorized\..*|no devices\/emulators found|more than one device\/emulator)/,
+      );
+      if (deviceState)
+        return { message: deviceState[1]!.trim(), filePath: null, line: null, column: null };
+      return null;
+    },
+  },
+  {
+    id: 'flutter',
+    stack: 'Flutter',
+    match: (l) => {
+      // `flutter analyze`'s bullet-separated format: "severity • message • file:line:col • code".
+      const analyze = l.match(
+        /^\s*error\s*•\s*(.+?)\s*•\s*([\w./-]+\.dart):(\d+):(\d+)\s*•\s*\S+$/,
+      );
+      if (analyze)
+        return {
+          message: analyze[1]!.trim(),
+          filePath: rel(analyze[2]!),
+          line: num(analyze[3]),
+          column: num(analyze[4]),
+        };
+      // The Dart front-end compiler's own format, from `flutter run`/`flutter build` directly.
+      const compile = l.match(/^([\w./-]+\.dart):(\d+):(\d+):\s*Error:\s*(.+)$/);
+      if (compile)
+        return {
+          message: compile[4]!.trim(),
+          filePath: rel(compile[1]!),
+          line: num(compile[2]),
+          column: num(compile[3]),
+        };
+      if (/version solving failed\.?$/.test(l))
+        return { message: l.trim(), filePath: null, line: null, column: null };
+      return null;
+    },
+  },
+  {
+    id: 'metro',
+    stack: 'React Native',
+    match: (l) => {
+      // Metro's own bundling-error format: "error: <file>: <message> (<line>:<col>)".
+      const bundleErr = l.match(/^error:\s+([\w./-]+\.[jt]sx?):\s*(.+?)\s*\((\d+):(\d+)\)$/);
+      if (bundleErr)
+        return {
+          message: bundleErr[2]!.trim(),
+          filePath: rel(bundleErr[1]!),
+          line: num(bundleErr[3]),
+          column: num(bundleErr[4]),
+        };
+      const unresolved = l.match(
+        /^error:\s+Unable to resolve module `([^`]+)` from `([^`]+)`:?\s*(.*)$/,
+      );
+      if (unresolved)
+        return {
+          message: `Unable to resolve module \`${unresolved[1]}\` from ${unresolved[2]}`,
+          filePath: rel(unresolved[2]!),
+          line: null,
+          column: null,
+        };
+      return null;
+    },
+  },
+  {
+    id: 'expo',
+    stack: 'Expo',
+    // The Expo CLI's own error wrapper, used throughout `expo-cli`/`@expo/cli`.
+    match: (l) => {
+      const cmd = l.match(/^CommandError:\s*(.+)$/);
+      return cmd ? { message: cmd[1]!.trim(), filePath: null, line: null, column: null } : null;
+    },
+  },
 ];
 
 /** Stable id for "the same error": matcher + file + normalised message (numbers and quoted values blurred). */

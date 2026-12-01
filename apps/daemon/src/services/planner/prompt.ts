@@ -1,4 +1,5 @@
 import type { AttachmentDto, OnboardingReport, PlanDto, TaskDto } from '@ai-harness/shared';
+import { mobileGuidanceBlock } from '../mobile/prompt-context';
 import type { PlannerOutputType } from './parse';
 import type { TicketReference } from './tickets';
 
@@ -65,6 +66,7 @@ function codebaseBlock(r: OnboardingReport | null): string {
     r.packageManagers.length && `Package manager: ${r.packageManagers.join(', ')}`,
     r.monorepo && `Monorepo (${r.monorepo.tool}): ${r.monorepo.packages.join(', ')}`,
     r.conventions.length && `Conventions:\n${r.conventions.map((c) => `- ${c}`).join('\n')}`,
+    mobileGuidanceBlock(r.mobileProjects),
     `Structure:\n${clip(r.structure, 3000)}`,
   ]
     .filter(Boolean)

@@ -79,6 +79,124 @@ describe('classifier', () => {
   });
 });
 
+describe('classifier — mobile device operations', () => {
+  it('allows read-only inspection, builds and tests, same as any other build/test command', () => {
+    for (const c of [
+      'adb devices',
+      'adb logcat',
+      'adb shell dumpsys battery',
+      'adb shell getprop ro.build.version.sdk',
+      'flutter doctor',
+      'flutter devices',
+      'flutter test',
+      'flutter build apk',
+      'flutter build ios',
+      'flutter run', // bare, no explicit device — see known limitation below
+      'flutter run -d web-server',
+      'flutter run -d chrome',
+      './gradlew assembleDebug',
+      './gradlew test',
+      './gradlew tasks',
+      'xcodebuild -scheme App -destination "platform=iOS Simulator,name=iPhone 15" test',
+      'xcrun simctl list devices',
+      'xcrun simctl boot "iPhone 15"',
+      'xcrun devicectl list devices',
+      'xcrun devicectl device info details --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF',
+      'xcrun devicectl device info lockState --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF',
+      'npx react-native start',
+      'emulator -avd Pixel_7_API_34',
+      'flutter emulators --launch Pixel_7_API_34',
+    ])
+      expect([c, level(c)]).toEqual([c, 'allow']);
+  });
+
+  it('asks before installing, uninstalling, launching or sending input to a device', () => {
+    for (const c of [
+      'adb install app.apk',
+      'adb -s emulator-5554 install app.apk',
+      'adb install-multiple a.apk b.apk',
+      'adb uninstall com.example.app',
+      'adb shell pm uninstall com.example.app',
+      'adb shell pm clear com.example.app',
+      'adb shell pm disable-user com.example.app',
+      'adb shell pm revoke com.example.app android.permission.CAMERA',
+      'adb shell am start -n com.example/.MainActivity',
+      'adb shell monkey -p com.example -c android.intent.category.LAUNCHER 1',
+      'adb shell input tap 100 200',
+      'adb shell input text hello',
+      './gradlew installDebug',
+      'gradlew.bat uninstallAll',
+      'xcrun simctl install booted MyApp.app',
+      'xcrun simctl launch booted com.example.app',
+      'xcrun simctl terminate booted com.example.app',
+      'xcrun simctl erase all',
+      'xcrun devicectl device install app --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF App.app',
+      'xcrun devicectl device uninstall app --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF com.psspl.AIHarness',
+      'xcrun devicectl device process launch --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF com.psspl.AIHarness',
+      'xcrun devicectl device process terminate --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF --pid 123',
+      'xcrun devicectl device reboot --device A2C505EE-3C35-5C90-BF2B-DC7396326EBF',
+      'npx react-native run-android',
+      'yarn react-native run-ios',
+      'npx expo run:android',
+      'flutter install -d emulator-5554',
+      'flutter run -d emulator-5554',
+      'fvm flutter run --device-id R58M1',
+      'flutter run -d "Pixel 7"',
+    ])
+      expect([c, level(c)]).toEqual([c, 'confirm']);
+  });
+
+  it('asks before an adb reboot instead of denying it as if it shut down this machine', () => {
+    expect(level('adb reboot')).toBe('confirm');
+    expect(level('adb shell reboot')).toBe('confirm');
+    expect(level('adb -s R58M1 reboot recovery')).toBe('confirm');
+    expect(level('adb reboot bootloader')).toBe('confirm');
+    // Genuinely rebooting/shutting down the host machine is still denied, unchanged.
+    expect(level('shutdown -h now')).toBe('deny');
+    expect(level('reboot')).toBe('deny');
+  });
+
+  it('cannot be bypassed by chaining, env prefixes, fvm or an absolute adb path', () => {
+    expect(level('cd /tmp && adb install app.apk')).toBe('confirm');
+    expect(level('FOO=bar adb -s R58M1 install app.apk')).toBe('confirm');
+    expect(level('/Users/me/Library/Android/sdk/platform-tools/adb install app.apk')).toBe(
+      'confirm',
+    );
+    expect(level('fvm flutter run -d emulator-5554')).toBe('confirm');
+  });
+
+  // Found during the read-only safety audit: force-stopping/killing/stopping a service,
+  // enabling/granting (not just disabling/revoking), and installing via `pm` directly were
+  // missing; and quoting the whole remote command as one `adb shell "…"` argument bypassed
+  // every pm/am/input/reboot rule, since the quote sits between "shell" and the subcommand.
+  it('covers am force-stop/kill/stopservice and pm install/enable/grant (audit gap)', () => {
+    for (const c of [
+      'adb shell am force-stop com.example.app',
+      'adb shell am kill com.example.app',
+      'adb shell am kill-all',
+      'adb shell am stopservice com.example/.Service',
+      'adb shell am startforegroundservice -n com.example/.Service',
+      'adb shell pm install /data/local/tmp/app.apk',
+      'adb shell pm enable com.example.app/.Receiver',
+      'adb shell pm grant com.example.app android.permission.CAMERA',
+    ])
+      expect([c, level(c)]).toEqual([c, 'confirm']);
+  });
+
+  it('cannot be bypassed by quoting the whole adb shell command as one argument (audit gap)', () => {
+    for (const c of [
+      'adb shell "pm uninstall com.example.app"',
+      "adb shell 'pm clear com.example.app'",
+      `adb shell "am start -n com.example/.MainActivity"`,
+      "adb shell 'input tap 100 200'",
+      'adb shell "reboot"',
+    ])
+      expect([c, level(c)]).toEqual([c, 'confirm']);
+    // The broadcast form already covered before the audit still works unquoted.
+    expect(level('adb shell am broadcast -a android.intent.action.BOOT_COMPLETED')).toBe('confirm');
+  });
+});
+
 describe('redactor', () => {
   const known = 'my-very-own-secret-value'; // gforge:allow — fake secret for the test
   const r = createRedactor(() => [known]);
@@ -189,39 +307,42 @@ describe('guard hook (end to end through the daemon)', () => {
 
   // Windows: same bare-`.mjs` guard fixture, which Windows can't execute directly (exit 127).
   // Real engines are `.cmd`/`.exe` shims and work. Runs on POSIX.
-  it.skipIf(process.platform === 'win32')('blocks agents from using the safety API and requires the app to answer', async () => {
-    const [r] = await run(['curl -X POST http://127.0.0.1/api/safety/approvals/x']);
-    expect(r!.stderr).toContain("Agents can't use AI Harness's safety API");
-    const pending = run(['printenv']);
-    let id: string | undefined;
-    while (!(id = t.ctx.safety.approvals().find((a) => a.status === 'pending')?.id))
-      await new Promise((x) => setTimeout(x, 25));
-    expect(
-      (
-        await t.app.inject({
-          method: 'POST',
-          url: `/api/safety/approvals/${id}`,
-          payload: { decision: 'approve' },
-        })
-      ).statusCode,
-    ).toBe(403);
-    await t.app.inject({
-      method: 'POST',
-      url: `/api/safety/approvals/${id}`,
-      headers: { origin: ORIGIN },
-      payload: { decision: 'deny' },
-    });
-    expect((await pending)[0]!.exit).toBe(2);
-    expect(
-      (
-        await t.app.inject({
-          method: 'POST',
-          url: '/api/safety/check',
-          payload: { tool: 'Bash', input: {} },
-        })
-      ).statusCode,
-    ).toBe(401);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'blocks agents from using the safety API and requires the app to answer',
+    async () => {
+      const [r] = await run(['curl -X POST http://127.0.0.1/api/safety/approvals/x']);
+      expect(r!.stderr).toContain("Agents can't use AI Harness's safety API");
+      const pending = run(['printenv']);
+      let id: string | undefined;
+      while (!(id = t.ctx.safety.approvals().find((a) => a.status === 'pending')?.id))
+        await new Promise((x) => setTimeout(x, 25));
+      expect(
+        (
+          await t.app.inject({
+            method: 'POST',
+            url: `/api/safety/approvals/${id}`,
+            payload: { decision: 'approve' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      await t.app.inject({
+        method: 'POST',
+        url: `/api/safety/approvals/${id}`,
+        headers: { origin: ORIGIN },
+        payload: { decision: 'deny' },
+      });
+      expect((await pending)[0]!.exit).toBe(2);
+      expect(
+        (
+          await t.app.inject({
+            method: 'POST',
+            url: '/api/safety/check',
+            payload: { tool: 'Bash', input: {} },
+          })
+        ).statusCode,
+      ).toBe(401);
+    },
+  );
 
   it('skips confirmation when it is turned off (blocks still apply)', async () => {
     await t.app.inject({

@@ -8,7 +8,7 @@ import {
   parseEmulators,
   withDevice,
 } from '../src/services/mobile/flutter';
-import { escapeInputText } from '../src/services/mobile/mobile-service';
+import { escapeInputText, parseAdbDevicesL } from '../src/services/mobile/mobile-service';
 import { createTestApp, tempDir, writeTree, type TestApp } from './helpers';
 
 const PUBSPEC = 'name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n';
@@ -68,6 +68,28 @@ To run an emulator, run 'flutter emulators --launch <emulator id>'.`),
     expect(escapeInputText('hi there')).toBe('hi%sthere');
     expect(escapeInputText(`a&b;"c"$(d)`)).toBe('a\\&b\\;\\"c\\"\\$\\(d\\)');
     expect(escapeInputText('héllo')).toBe('hllo');
+  });
+
+  it('reads `adb devices -l`, distinguishing emulators from physical devices', () => {
+    const out = parseAdbDevicesL(
+      [
+        'List of devices attached',
+        'emulator-5554          device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa transport_id:1',
+        'R58M31WXXXX             device usb:1-1 product:dm1q model:SM_S911U device:dm1q transport_id:2',
+        'ZY2249MVHF              unauthorized usb:1-2 transport_id:3',
+        '0123456789ABCDEF        offline transport_id:4',
+        '',
+      ].join('\n'),
+    );
+    expect(out).toEqual([
+      { serial: 'emulator-5554', model: 'sdk gphone64 x86 64', emulator: true },
+      { serial: 'R58M31WXXXX', model: 'SM S911U', emulator: false },
+    ]);
+  });
+
+  it('returns nothing for empty or header-only adb output', () => {
+    expect(parseAdbDevicesL('List of devices attached\n\n')).toEqual([]);
+    expect(parseAdbDevicesL('')).toEqual([]);
   });
 
   it('detects Flutter apps and gives them a web-preview run command', async () => {
@@ -159,6 +181,10 @@ describe.skipIf(process.platform === 'win32')('running a Flutter app on a device
     await until(() => t.ctx.runner.status(projectId).status === 'running');
     // The VM service URL isn't the app: nothing to iframe.
     expect(t.ctx.runner.status(projectId).previewUrl).toBeNull();
+    // Device runs skip the "no URL yet, but it's been up a few seconds" settle timer
+    // entirely — confirm that holds well past it, not just at the instant it flips to running.
+    await new Promise((r) => setTimeout(r, 4200));
+    expect(t.ctx.runner.status(projectId)).toMatchObject({ status: 'running', previewUrl: null });
 
     const reload = await t.app.inject({
       method: 'POST',
@@ -195,5 +221,89 @@ describe.skipIf(process.platform === 'win32')('running a Flutter app on a device
     // A device id with shell metacharacters never reaches a command line.
     const bad = await start({ device: { id: 'x; rm -rf /', name: 'Evil', kind: 'android' } });
     expect(bad.statusCode).toBe(400);
+  });
+
+  it('refuses a device for a project that matches no registered strategy at all', async () => {
+    writeFileSync(join(repo, 'pubspec.yaml'), 'name: cli\ndependencies:\n  args: any\n');
+    const r = await start({ device: { id: 'emulator-5554', name: 'Pixel', kind: 'android' } });
+    expect(r.statusCode).toBe(400);
+    // Lists every registered strategy, not just Flutter.
+    expect(r.json().error.message).toBe(
+      'Running on a device is only available for Flutter/Android/React Native/iOS projects',
+    );
+  });
+
+  it('refuses to reload when no Flutter app is running', async () => {
+    const reload = await t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/run/reload`,
+      payload: {},
+    });
+    expect(reload.statusCode).toBe(409);
+    expect(reload.json().error.message).toBe('No Flutter app is running — start it first');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices', () => {
+  let t: TestApp;
+  let root: string;
+  const path = process.env.PATH;
+  const androidHomeEnv = process.env.ANDROID_HOME;
+  const androidSdkRootEnv = process.env.ANDROID_SDK_ROOT;
+  const homeEnv = process.env.HOME;
+
+  beforeEach(async () => {
+    root = tempDir('af-android-devices-');
+    // A dev machine with Android Studio installed has a real adb at the default SDK path
+    // regardless of PATH — point HOME somewhere empty so "adb missing" is actually missing.
+    process.env.HOME = join(root, 'empty-home');
+    delete process.env.ANDROID_HOME;
+    delete process.env.ANDROID_SDK_ROOT;
+    t = await createTestApp({}, { orchestrator: { autoStart: false } });
+  });
+  afterEach(async () => {
+    process.env.PATH = path;
+    if (androidHomeEnv === undefined) delete process.env.ANDROID_HOME;
+    else process.env.ANDROID_HOME = androidHomeEnv;
+    if (androidSdkRootEnv === undefined) delete process.env.ANDROID_SDK_ROOT;
+    else process.env.ANDROID_SDK_ROOT = androidSdkRootEnv;
+    if (homeEnv === undefined) delete process.env.HOME;
+    else process.env.HOME = homeEnv;
+    await t.cleanup();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  it('lists devices from a real adb binary, distinguishing emulators from physical devices', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, 'adb'),
+      [
+        '#!/bin/sh',
+        'echo "List of devices attached"',
+        'echo "emulator-5554 device product:sdk_gphone64 model:sdk_gphone64 device:emu64xa transport_id:1"',
+        'echo "R58M31WXXXX device product:dm1q model:SM_S911U device:dm1q transport_id:2"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${delimiter}${path}`;
+    const r = await t.app.inject({ url: '/api/mobile/android/devices' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({
+      adb: true,
+      error: null,
+      devices: [
+        { serial: 'emulator-5554', model: 'sdk gphone64', emulator: true },
+        { serial: 'R58M31WXXXX', model: 'SM S911U', emulator: false },
+      ],
+    });
+  });
+
+  it('reports adb missing clearly instead of an empty list', async () => {
+    process.env.PATH = '';
+    const r = await t.app.inject({ url: '/api/mobile/android/devices' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ adb: false, devices: [] });
+    expect(r.json().error).toContain('adb');
   });
 });

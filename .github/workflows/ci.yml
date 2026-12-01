@@ -1,0 +1,67 @@
+name: CI
+
+# `dev` is the integration branch (see AGENTS.md); `main` is included too since it
+# receives promotions from `dev`.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+env:
+  # Matches "packageManager" / "engines" in package.json.
+  PNPM_VERSION: '10.20.0'
+  NODE_VERSION: '22'
+
+jobs:
+  # Static checks: fast, no process-spawning, so a single Linux job is enough —
+  # nothing here is platform-sensitive the way terminal/PTY-backed tests are.
+  checks:
+    name: Typecheck, lint, format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Covers shared, daemon and web (each package's own `typecheck` script).
+      - name: Typecheck (shared, daemon, web)
+        run: pnpm -r typecheck
+      - name: Lint
+        run: pnpm lint
+      - name: Format check
+        run: pnpm format:check
+
+  # Unit/integration tests (shared + daemon; web has no unit test script — see
+  # the workflow's accompanying report for why Playwright e2e isn't included here).
+  # Run on Linux and Windows: this project is explicitly cross-platform (AGENTS.md),
+  # and the daemon's own test suite already self-skips what doesn't apply on Windows
+  # (e.g. `describe.skipIf(process.platform === 'win32')` for PTY-under-vitest cases)
+  # rather than this workflow special-casing anything. macOS is deliberately not
+  # included yet — see the report for the known, unrelated pre-existing failure that
+  # would make it red for reasons that have nothing to do with regressions.
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Shared + daemon vitest suites, unmodified and un-filtered — nothing here is
+      # weakened, skipped or wrapped in continue-on-error.
+      - run: pnpm -r test

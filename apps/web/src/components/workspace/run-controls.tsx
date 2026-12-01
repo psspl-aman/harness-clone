@@ -29,7 +29,7 @@ import {
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { DevicePicker } from './device-picker';
-import { runDeviceFor, useRunDevice } from './device-store';
+import { deviceCapabilityFor, runDeviceFor, useRunDevice } from './device-store';
 import { useWorkspaceUi } from './store';
 
 const fail = (title: string) => (e: unknown) =>
@@ -152,7 +152,8 @@ export function RunControls({
   const run = useProjectRun(id);
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const setRun = (r: ProjectRunDto) => qc.setQueryData(qk.projectRun(id), r);
-  const picked = useRunDevice(id, project.isFlutter);
+  const deviceCapable = deviceCapabilityFor(project) !== null;
+  const picked = useRunDevice(id, deviceCapable);
   const start = useMutation({
     mutationFn: () => api.runtime.start(id, { device: runDeviceFor(project, picked) }),
     onSuccess: (r) => {
@@ -190,7 +191,7 @@ export function RunControls({
   const live = r?.status === 'running' || r?.status === 'starting';
   const busy = start.isPending || stop.isPending || restart.isPending;
   const cmds = project.commands;
-  const canRun = !!cmds.run || !!cmds.services?.length || project.isFlutter;
+  const canRun = !!cmds.run || !!cmds.services?.length || deviceCapable;
   const oneShots = [
     { kind: 'build' as const, label: 'Build', icon: Hammer },
     { kind: 'test' as const, label: 'Run tests', icon: FlaskConical },
@@ -211,7 +212,7 @@ export function RunControls({
           {r.previewUrl.replace(/^https?:\/\//, '')} <ExternalLink className="size-3" />
         </a>
       )}
-      {project.isFlutter && (
+      {deviceCapable && (
         <DevicePicker project={project} live={live} onSwitch={(d) => restart.mutate(d)} />
       )}
       {project.isFlutter && live && (

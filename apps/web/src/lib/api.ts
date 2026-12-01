@@ -63,6 +63,10 @@ import type {
   ProjectRunDto,
   StartRunInput,
   MobileDevicesDto,
+  AndroidDevicesDto,
+  HostCapabilitiesDto,
+  SimulatorDto,
+  IosPhysicalDeviceDto,
   AndroidInput,
   McpServerDto,
   McpServerInput,
@@ -336,6 +340,7 @@ export const api = {
   },
   mobile: {
     devices: () => request<MobileDevicesDto>('GET', '/api/mobile/devices'),
+    androidDevices: () => request<AndroidDevicesDto>('GET', '/api/mobile/android/devices'),
     launchEmulator: (id: string) =>
       request<{ launched: true }>('POST', `/api/mobile/emulators/${encodeURIComponent(id)}/launch`),
     screenUrl: (serial: string) =>
@@ -346,6 +351,12 @@ export const api = {
         `/api/mobile/android/${encodeURIComponent(serial)}/input`,
         input,
       ),
+    hostCapabilities: () => request<HostCapabilitiesDto>('GET', '/api/mobile/host-capabilities'),
+    iosSimulators: () => request<SimulatorDto[]>('GET', '/api/mobile/ios/simulators'),
+    iosScreenUrl: (udid: string) =>
+      `${DAEMON_URL}/api/mobile/ios/${encodeURIComponent(udid)}/screen`,
+    iosPhysicalDevices: () =>
+      request<IosPhysicalDeviceDto[]>('GET', '/api/mobile/ios/physical-devices'),
   },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),
@@ -538,6 +549,10 @@ export const qk = {
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
   mobileDevices: ['mobile-devices'] as const,
+  androidDevices: ['android-devices'] as const,
+  iosSimulators: ['ios-simulators'] as const,
+  iosPhysicalDevices: ['ios-physical-devices'] as const,
+  hostCapabilities: ['mobile-host-capabilities'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,
   terminals: (projectId: string) => ['terminals', projectId] as const,

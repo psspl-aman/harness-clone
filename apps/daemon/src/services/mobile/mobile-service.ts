@@ -1,4 +1,12 @@
-import type { AndroidInput, AndroidKey, MobileDevicesDto } from '@ai-harness/shared';
+import type {
+  AndroidDeviceDto,
+  AndroidDevicesDto,
+  AndroidInput,
+  AndroidKey,
+  IosPhysicalDeviceDto,
+  MobileDevicesDto,
+  SimulatorDto,
+} from '@ai-harness/shared';
 import { execFile, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +14,7 @@ import { which } from '../../engines/binary';
 import { badRequest, AppError } from '../../http/errors';
 import { shellCommand } from '../../lib/platform';
 import { parseDevices, parseEmulators } from './flutter';
+import { listPhysicalDevices, listSimulators, screenshot as iosScreenshot } from './ios';
 
 /** Android key codes for the mirrored screen's hardware buttons. */
 const KEYCODES: Record<AndroidKey, number> = {
@@ -28,6 +37,23 @@ export function platformToolsDirs(env: NodeJS.ProcessEnv = process.env): string[
     env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Android', 'Sdk') : undefined, // Windows
   ];
   return roots.filter((r): r is string => !!r).map((r) => join(r, 'platform-tools'));
+}
+
+/**
+ * `adb devices -l` (header line, one device per line after it: `<serial> <state> [key:value…]`).
+ * Only `device` (authorized and ready) entries are runnable; `unauthorized`/`offline` are
+ * dropped, same as Flutter's own device list only showing usable targets.
+ */
+export function parseAdbDevicesL(stdout: string): AndroidDeviceDto[] {
+  const out: AndroidDeviceDto[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^(\S+)\s+(device|unauthorized|offline)\b(.*)$/.exec(line.trim());
+    if (!m || m[2] !== 'device') continue;
+    const serial = m[1]!;
+    const model = /\bmodel:(\S+)/.exec(m[3] ?? '')?.[1]?.replace(/_/g, ' ') ?? null;
+    out.push({ serial, model, emulator: /^emulator-\d+$/.test(serial) });
+  }
+  return out;
 }
 
 /**
@@ -79,6 +105,37 @@ export class MobileService {
         (err, stdout, stderr) => {
           const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
           done({ code, stdout: String(stdout), stderr: String(stderr) });
+        },
+      );
+    });
+  }
+
+  /**
+   * Android devices/emulators for native Android/React Native execution — reads `adb` directly
+   * (not `flutter devices`, which native projects can't rely on: Flutter may not be installed).
+   */
+  async androidDevices(): Promise<AndroidDevicesDto> {
+    const adb = await this.adb();
+    if (!adb)
+      return {
+        adb: false,
+        devices: [],
+        error:
+          'Android platform-tools (adb) not found — install the Android SDK or set ANDROID_HOME.',
+      };
+    return new Promise((done) => {
+      execFile(
+        adb,
+        ['devices', '-l'],
+        { timeout: 15_000, windowsHide: true },
+        (err, stdout, stderr) => {
+          if (err)
+            return done({
+              adb: true,
+              devices: [],
+              error: String(stderr).trim() || err.message,
+            });
+          done({ adb: true, devices: parseAdbDevicesL(String(stdout)), error: null });
         },
       );
     });
@@ -192,6 +249,37 @@ export class MobileService {
       this.frames.delete(serial),
     );
     this.frames.set(serial, frame);
+    return frame;
+  }
+
+  /** Every known iOS Simulator, for the Preview tab's device list. */
+  async iosSimulators(): Promise<SimulatorDto[]> {
+    const r = await listSimulators();
+    if (!r.ok) throw new AppError(412, 'XCODE_MISSING', r.error);
+    return r.value;
+  }
+
+  /** Every physical iPhone/iPad known to `devicectl` (paired with this Mac, connected or not),
+   *  for the Preview tab's device list — a completely separate list/tool from iosSimulators(). */
+  async iosPhysicalDevices(): Promise<IosPhysicalDeviceDto[]> {
+    const r = await listPhysicalDevices();
+    if (!r.ok) throw new AppError(412, 'XCODE_MISSING', r.error);
+    return r.value;
+  }
+
+  /** The simulator's current screen as a PNG (`simctl io screenshot`) — mirrors screen()'s
+   *  one-in-flight-per-device dedup, since several Preview-tab polls can overlap. */
+  iosScreen(udid: string): Promise<Buffer> {
+    const key = `ios:${udid}`;
+    const pending = this.frames.get(key);
+    if (pending) return pending;
+    const frame = iosScreenshot(udid)
+      .then((r) => {
+        if (!r.ok) throw new AppError(502, 'SIMCTL_FAILED', r.error);
+        return r.value;
+      })
+      .finally(() => this.frames.delete(key));
+    this.frames.set(key, frame);
     return frame;
   }
 
