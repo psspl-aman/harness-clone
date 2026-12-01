@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mcpServers } from '../src/db/schema';
 import { toolResultJson } from '../src/services/mcp/tool-result';
 import {
@@ -34,6 +34,7 @@ interface Issue {
   labels: string[];
   url?: string;
   updated_at?: string;
+  date_updated?: string;
 }
 interface State {
   issues: Issue[];
@@ -81,6 +82,24 @@ describe('tool results', () => {
 });
 
 describe('normalize', () => {
+  it.each([
+    ['1795773600000', 1795773600000],
+    ['1795773600', 1795773600000],
+    [1795773600000, 1795773600000],
+    [1795773600, 1795773600000],
+    ['2026-11-27T10:00:00Z', 1795773600000],
+    ['2026', Date.parse('2026')],
+    ['not-a-date', null],
+    ['', null],
+    [null, null],
+    [Infinity, null],
+    ['9'.repeat(400), null],
+  ])('normalizes tracker update date %j to %j', (date, expected) => {
+    expect(normalizeIssue({ id: 't1', name: 'Fix login', date_updated: date })?.updatedAt).toBe(
+      expected,
+    );
+  });
+
   it('renders argument templates', () => {
     const vars = baseVars(
       'acme/web',
@@ -348,6 +367,7 @@ beforeEach(async () => {
   await t.ctx.projects.runOnboarding(projectId);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await t.cleanup();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
@@ -544,6 +564,47 @@ describe('MCP servers', () => {
 });
 
 describe('PMS sync', () => {
+  it('preserves string timestamps through preview, import and later syncs', async () => {
+    const updatedAt = Date.parse('2026-12-01T09:00:00Z');
+    setState((s) => {
+      delete s.issues[0]!.updated_at;
+      s.issues[0]!.date_updated = String(updatedAt);
+    });
+    const { server, conn, mapping } = await connect({ writeBack: false });
+    const preview = await t.app.inject({
+      method: 'POST',
+      url: '/api/pms/preview',
+      payload: {
+        mcpServerId: server.id,
+        toolMap: conn.toolMap,
+        externalProject: 'WEB',
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().issues).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'WEB-1', updatedAt })]),
+    );
+
+    expect((await sync(mapping.id)).json()).toMatchObject({ created: 2, errors: [] });
+    expect(byExt('WEB-1').external?.updatedAt).toBe(updatedAt);
+
+    const updates = vi.spyOn(t.ctx.tasks, 'updateImported');
+    setState((s) => (s.issues[0]!.date_updated = String(updatedAt + 60_000)));
+    expect((await sync(mapping.id)).json()).toMatchObject({ unchanged: 2, errors: [] });
+    expect(byExt('WEB-1').external?.updatedAt).toBe(updatedAt + 60_000);
+    expect(updates).toHaveBeenCalledTimes(1);
+
+    updates.mockClear();
+    setState((s) => (s.issues[0]!.url = 'https://tracker/new/WEB-1'));
+    expect((await sync(mapping.id)).json()).toMatchObject({ unchanged: 2, errors: [] });
+    expect(byExt('WEB-1').external?.url).toBe('https://tracker/new/WEB-1');
+    expect(updates).toHaveBeenCalledTimes(1);
+
+    updates.mockClear();
+    expect((await sync(mapping.id)).json()).toMatchObject({ unchanged: 2, errors: [] });
+    expect(updates).not.toHaveBeenCalled();
+  });
+
   it('previews and imports open tickets as linked drafts, then detects changes', async () => {
     const { server, conn, mapping } = await connect();
     expect(conn.toolMap.list).toMatchObject({

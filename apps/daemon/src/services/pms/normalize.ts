@@ -226,10 +226,15 @@ const asText = (v: unknown): string | null => {
 };
 
 const asTime = (v: unknown): number | null => {
-  if (typeof v === 'number') return v < 1e12 ? v * 1000 : v;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return null;
+    return v < 1e12 ? v * 1000 : v;
+  }
   if (typeof v === 'string') {
     const t = Date.parse(v);
-    return Number.isNaN(t) ? null : t;
+    if (!Number.isNaN(t)) return t;
+    // Trackers such as ClickUp return Unix timestamps as strings.
+    return /^-?\d+$/.test(v.trim()) ? asTime(Number(v)) : null;
   }
   return null;
 };

@@ -411,7 +411,14 @@ export class PmsService {
       return void r.created++;
     }
     if (existing.projectId !== m.projectId) return void r.skipped++;
-    if (existing.pipelineState.pmsSeen === hash) return void r.unchanged++;
+    if (existing.pipelineState.pmsSeen === hash) {
+      if (existing.externalUpdatedAt !== issue.updatedAt || existing.externalUrl !== issue.url)
+        this.d.tasks.updateImported(existing.id, {
+          externalUpdatedAt: issue.updatedAt,
+          externalUrl: issue.url,
+        });
+      return void r.unchanged++;
+    }
     if (FINISHED.includes(existing.status)) {
       this.d.tasks.updateImported(
         existing.id,
