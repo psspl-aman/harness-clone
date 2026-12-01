@@ -57,6 +57,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api, qk } from '@/lib/api';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { BranchNotices } from './branch-notices';
 import { DeleteBranchDialog, NewBranchDialog, PullRequestDialog } from './git-dialogs';
 import { errMsg, useGitAction } from './use-git';
 
@@ -117,6 +118,7 @@ export function GitTab({ projectId, onOpenTask }: { projectId: string; onOpenTas
     <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       <StatusCard overview={o} onShowChanges={() => setView('changes')} />
       {o.operation && <OperationAlert overview={o} />}
+      <BranchNotices overview={o} />
       <Tabs value={view} onValueChange={setView}>
         <TabsList>
           <TabsTrigger value="branches">

@@ -66,7 +66,9 @@ export function XtermView({
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
       ]);
-      if (disposed || !host.current) return;
+      // Hold the element itself: `host.current` is nulled if we unmount during an await below.
+      const el = host.current;
+      if (disposed || !el) return;
       const t = new Terminal({
         // Canvas rendering can't resolve CSS variables, so pass the real font name.
         fontFamily: `${getComputedStyle(document.documentElement).getPropertyValue('--font-geist-mono').trim() || 'ui-monospace'}, ui-monospace, monospace`,
@@ -78,9 +80,11 @@ export function XtermView({
       });
       const fit = new FitAddon();
       t.loadAddon(fit);
-      t.open(host.current);
+      t.open(el);
       fit.fit();
       term.current = t;
+      // Register disposal now, so unmounting mid-fetch doesn't leak the terminal.
+      cleanup = () => t.dispose();
 
       // Scrollback first, then anything that streamed in meanwhile.
       try {
@@ -91,8 +95,9 @@ export function XtermView({
             `\r\n\x1b[2m[process exited${info.exitCode !== null ? ` with code ${info.exitCode}` : ''}]\x1b[0m\r\n`,
           );
       } catch {
-        t.write('\x1b[31mCould not load terminal output.\x1b[0m\r\n');
+        if (!disposed) t.write('\x1b[31mCould not load terminal output.\x1b[0m\r\n');
       }
+      if (disposed) return; // Unmounted while fetching; cleanup already disposed `t`.
       for (const chunk of pendingOutput.current.splice(0)) t.write(chunk);
       ready.current = true;
 
@@ -113,7 +118,7 @@ export function XtermView({
       };
       resize();
       const ro = new ResizeObserver(resize);
-      ro.observe(host.current);
+      ro.observe(el);
       t.focus();
       cleanup = () => {
         ro.disconnect();

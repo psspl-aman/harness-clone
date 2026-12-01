@@ -12,6 +12,7 @@ import type { EngineRegistry } from '../../engines/registry';
 import type { EventBus } from '../../events/bus';
 import { badRequest, conflict, notFound } from '../../http/errors';
 import type { RunRecorder } from '../runs';
+import { resolveServiceCwd, tidyServiceCwd } from '../service-folders';
 import type { SettingsService } from '../settings';
 
 const TIMEOUT_MS = 5 * 60_000;
@@ -71,7 +72,14 @@ export function extractJson(text: string): unknown {
   return null;
 }
 
-export function parseSuggestion(text: string) {
+/**
+ * Parse the agent's answer. `fixCwd` maps each service folder to its stored form (the
+ * daemon resolves it against the project; tests can leave it as the identity).
+ */
+export function parseSuggestion(
+  text: string,
+  fixCwd: (cwd: string | null | undefined) => string | null = tidyServiceCwd,
+) {
   const json = extractJson(text);
   if (!json) return { ok: false as const, error: 'The agent didn’t return the commands as JSON.' };
   const v = OutputSchema.safeParse(json);
@@ -85,6 +93,7 @@ export function parseSuggestion(text: string) {
     };
   // A single service is just the run command.
   const out = v.data;
+  out.services = out.services.map((s) => ({ ...s, cwd: fixCwd(s.cwd) }));
   if (out.services.length === 1) {
     const s = out.services[0]!;
     out.run ??= s.cwd ? `cd ${JSON.stringify(s.cwd)} && ${s.command}` : s.command;
@@ -211,7 +220,10 @@ export class CommandAdvisor {
         error: { kind: 'UNKNOWN', message: (err as Error).message, resetAt: null },
       };
     }
-    const parsed = result.status === 'succeeded' ? parseSuggestion(result.finalText) : null;
+    const parsed =
+      result.status === 'succeeded'
+        ? parseSuggestion(result.finalText, (c) => resolveServiceCwd(cwd, c))
+        : null;
     this.d.runs.finish(runId, result, {
       resultJson: parsed?.ok ? parsed.data : null,
       resultSummary: parsed?.ok ? 'Suggested project commands' : (parsed?.error ?? null),

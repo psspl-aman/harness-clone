@@ -674,6 +674,7 @@ export class PlannerService {
         commands: project.commands as Record<string, string | null>,
       },
       report: project.onboardingReport ?? null,
+      legacy: project.legacy ?? null,
       memory,
       memoryBudget: this.d.settings.get().memory.maxPromptChars,
       plan,

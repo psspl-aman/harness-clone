@@ -1913,6 +1913,7 @@ export class Orchestrator {
         stack: project.stack,
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
+        legacy: project.legacy ?? null,
       },
       memory,
       memoryBudget: this.d.settings.get().memory.maxPromptChars,

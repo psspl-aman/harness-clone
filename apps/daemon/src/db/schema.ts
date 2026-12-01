@@ -18,6 +18,7 @@ import type {
   PlannerQuestion,
   CustomEngineConfig,
   UsageWindow,
+  LegacyCodebase,
   OnboardingReport,
   AgentRole,
   AppSettings,
@@ -96,6 +97,8 @@ export const projects = sqliteTable(
     onboardingReport: json<OnboardingReport>('onboarding_report'),
     onboardingError: text('onboarding_error'),
     onboardedAt: integer('onboarded_at'),
+    /** Rebuild projects only: the old code agents replace (left untouched on its branch). */
+    legacy: json<LegacyCodebase>('legacy'),
     runningStatus: text('running_status')
       .$type<'stopped' | 'starting' | 'running' | 'crashed'>()
       .notNull()

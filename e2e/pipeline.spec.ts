@@ -219,7 +219,9 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await expect(d.getByText('+Hello from GRE-1')).toBeVisible();
   await d.getByRole('tab', { name: 'Review & tests' }).click();
   await expect(d.getByText('Reviewer: approved')).toBeVisible();
-  await expect(d.getByText('Nice and short')).toBeVisible();
+  await expect(d.getByText('Reviewer (tests): approved')).toBeVisible();
+  // The fake Reviewer gives the same answer to the code review and the test review.
+  await expect(d.getByText('Nice and short')).toHaveCount(2);
   await d.getByRole('button', { name: 'Show log' }).click();
   await expect(d.getByText('$ ls *.txt')).toBeVisible();
   await d.getByRole('tab', { name: 'Report' }).click();

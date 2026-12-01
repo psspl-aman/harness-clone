@@ -89,8 +89,11 @@ async function setup(request: APIRequestContext) {
   const claude = fakePlanner([
     JSON.stringify({
       type: 'questions',
-      message: 'One question first:',
-      questions: [{ question: 'Where should it run?', options: ['Web', 'Terminal'] }],
+      message: 'Two questions first:',
+      questions: [
+        { question: 'Where should it run?', options: ['Web', 'Terminal'] },
+        { question: 'Do notes need tags?', options: ['Yes', 'No'] },
+      ],
     }),
     JSON.stringify({
       type: 'plan',
@@ -149,8 +152,22 @@ test('chat → clarifying question → plan', async ({ page }) => {
   await expect(page.getByText('Read · README.md')).toBeVisible();
   await expect(page.getByText('Where should it run?')).toBeVisible();
 
+  // Answer every question, then add all the answers to the message at once.
+  const useAnswers = page.getByRole('button', { name: /Use answers/ });
+  await expect(useAnswers).toBeDisabled();
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  await expect(input).toHaveValue(/Where should it run\?\n→ Terminal/);
+  await page.getByRole('button', { name: 'Web', exact: true }).click(); // changed my mind…
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click(); // …back to Terminal
+  await expect(page.getByRole('button', { name: 'Terminal', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByLabel('Answer to question 2').fill('Only one tag per note');
+  await expect(useAnswers).toHaveText(/Use answers \(2\/2\)/);
+  await useAnswers.click();
+  await expect(input).toHaveValue(
+    'Answers to your questions:\n\n1. Where should it run?\n→ Terminal\n\n2. Do notes need tags?\n→ Only one tag per note',
+  );
   await page.getByLabel("Don't ask questions").click();
   await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
   await expect(page.getByRole('button', { name: 'Review plan' })).toBeVisible();

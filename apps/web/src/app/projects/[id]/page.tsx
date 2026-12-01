@@ -1,11 +1,13 @@
 'use client';
 
+import type { ProjectOrigin } from '@ai-harness/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   ChevronRight,
   Copy,
   GitBranch,
   HardDrive,
+  History,
   Loader2,
   MessageSquare,
   PanelLeftClose,
@@ -36,6 +38,12 @@ import { RunControls } from '@/components/workspace/run-controls';
 import { useWorkspaceUi } from '@/components/workspace/store';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
+
+const ORIGIN_LABEL: Record<ProjectOrigin, string> = {
+  scratch: 'From scratch',
+  existing: 'Existing',
+  rebuild: 'Rebuild',
+};
 
 type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'docs' | 'memory';
 const TAB_SHORTCUTS: Tab[] = ['plan', 'preview', 'code', 'docs', 'memory', 'overview', 'git'];
@@ -148,9 +156,7 @@ export default function ProjectWorkspace() {
           </nav>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{p.name}</h1>
-            <Badge variant="secondary">
-              {p.origin === 'scratch' ? 'From scratch' : 'Existing'}
-            </Badge>
+            <Badge variant="secondary">{ORIGIN_LABEL[p.origin]}</Badge>
             {p.stack.slice(0, 4).map((s) => (
               <Badge key={s} variant="outline" className="hidden font-normal lg:inline-flex">
                 {s}
@@ -186,6 +192,21 @@ export default function ProjectWorkspace() {
               >
                 <GitBranch className="size-3.5" /> {p.workingBranch}
               </button>
+            )}
+            {p.legacy && (
+              <span
+                className="flex items-center gap-1.5"
+                title={
+                  p.legacy.access === 'reference'
+                    ? 'The old code, kept untouched. Agents may read it as a reference.'
+                    : 'The old code, kept untouched. Agents ignore it.'
+                }
+              >
+                <History className="size-3.5" /> Old code:{' '}
+                <span className="font-mono">
+                  {p.legacy.branch ?? 'detached'}@{p.legacy.commit.slice(0, 7)}
+                </span>
+              </span>
             )}
           </div>
         </div>

@@ -149,7 +149,7 @@ test('overview: several servers run together, and the cost card', async ({ page,
   await shot(page, 'overview');
 
   // Role dropdowns only offer engines that are installed (Codex isn't, in this environment).
-  await page.getByRole('combobox', { name: 'Developer' }).click();
+  await page.getByRole('combobox', { name: 'Developer engine' }).click();
   await expect(page.getByRole('option', { name: /Claude Code/ }).first()).toBeVisible();
   await expect(page.getByRole('option', { name: /OpenAI Codex/ })).toHaveCount(0);
   await page.keyboard.press('Escape');

@@ -81,7 +81,13 @@ test('shows install and sign-in status for every engine', async ({ page }) => {
 test('test run streams events and shows usage windows', async ({ page }) => {
   await page.goto('/agents');
   const claude = page.getByRole('article', { name: 'Claude Code' });
+  // Test runs a quick prompt straight away and shows the result on the card…
   await claude.getByRole('button', { name: 'Test' }).click();
+  await expect(
+    claude.getByRole('status').filter({ hasText: 'Test passed — answered “DONE”' }),
+  ).toBeVisible();
+  // …and Details opens the full test dialog, which streams a run's events.
+  await claude.getByRole('button', { name: 'Details' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Run' }).click();
   await expect(dialog.getByText('Works — answered “DONE”')).toBeVisible();

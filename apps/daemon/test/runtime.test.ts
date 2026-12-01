@@ -1,7 +1,7 @@
 import type { AnyAppEvent, ErrorDto } from '@ai-harness/shared';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { claudeStream, makeFakeCli, type FakeCli, type FakeResponse } from './fake-cli';
 import { needsInstall, nodePackagesStale } from '../src/services/dependency-check';
@@ -401,6 +401,16 @@ describe('several servers', () => {
     // Clearing the list goes back to the single run command.
     expect((await setServices([])).json().commands.services).toBeNull();
   });
+
+  it('refuses missing service folders and maps the project’s own name to the root', async () => {
+    const missing = await setServices([{ name: 'api', command: 'x', cwd: 'nope' }]);
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error.message).toContain('“nope”');
+    // e.g. "shop" for a project at …/shop: it means the root, not …/shop/shop.
+    const own = await setServices([{ name: 'api', command: 'x', cwd: basename(repo) }]);
+    expect(own.statusCode).toBe(200);
+    expect(own.json().commands.services[0].cwd).toBeNull();
+  });
 });
 
 describe('command suggestions', () => {
@@ -470,6 +480,11 @@ describe('command suggestions', () => {
       '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":"web","port":5173}]}\n```',
     );
     expect(one).toMatchObject({ ok: true, data: { run: 'cd "web" && npm run dev', services: [] } });
+    const fixed = parseSuggestion(
+      '{"services":[{"name":"web","command":"vite","cwd":"./"},{"name":"api","command":"node .","cwd":"shop/api"}]}',
+      (c) => (c === 'shop/api' ? 'api' : null),
+    );
+    expect(fixed).toMatchObject({ ok: true, data: { services: [{ cwd: null }, { cwd: 'api' }] } });
     expect(parseSuggestion('no json here')).toMatchObject({ ok: false });
     expect(parseSuggestion('{"services":[{"name":"a/b","command":"x"}]}')).toMatchObject({
       ok: false,
