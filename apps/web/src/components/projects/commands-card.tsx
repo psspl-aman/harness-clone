@@ -39,6 +39,15 @@ const LABELS: Record<Key, string> = {
   test: 'Test',
   lint: 'Lint / check',
 };
+/**
+ * "Run (dev server)" only holds for a plain web/backend project or a React
+ * Native/Expo one (Metro really is a dev server there) — for a native iOS,
+ * Android, Flutter or Swift Package root, "run" may mean launching on a
+ * simulator/device or nothing at all, so the "(dev server)" qualifier is dropped.
+ */
+function labelFor(k: Key, isServerLike: boolean): string {
+  return k === 'run' && !isServerLike ? 'Run' : LABELS[k];
+}
 const errMsg = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
 interface Draft {
@@ -87,6 +96,14 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
   const detected = project.onboardingReport?.commands ?? {};
   const parsed = ProjectCommandsSchema.safeParse(fromDraft(draft));
   const suggestion = useSuggestion(project.id).data?.suggestion ?? null;
+  const rootMobile = project.onboardingReport?.mobileProjects?.find((m) => m.path === '.') ?? null;
+  // Metro/Expo's dev server only really exists for a confirmed app — a library
+  // or an unresolved project type gets the same neutral "Run" label as iOS,
+  // Android, Flutter and Swift Package.
+  const isServerLike =
+    !rootMobile ||
+    ((rootMobile.framework === 'React Native' || rootMobile.framework === 'Expo') &&
+      rootMobile.projectType === 'app');
 
   const save = useMutation({
     mutationFn: (commands: ProjectCommandsDto) => api.projects.update(project.id, { commands }),
@@ -169,6 +186,7 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
             s={suggestion}
             current={project.commands}
             applying={save.isPending}
+            isServerLike={isServerLike}
             onApply={() => apply(suggestion)}
             onDismiss={() => dismiss.mutate()}
             onRetry={() => suggest.mutate()}
@@ -176,9 +194,19 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
         )}
         {!suggestion && nothingSet && (
           <p className="bg-muted/50 text-muted-foreground rounded-lg px-3 py-2 text-xs">
-            No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
-            changing anything) and works out how to install and start it, including apps with
-            several servers.
+            {rootMobile ? (
+              <>
+                No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
+                changing anything) and works out how to install, build and run it for this{' '}
+                {rootMobile.framework} project.
+              </>
+            ) : (
+              <>
+                No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
+                changing anything) and works out how to install and start it, including apps with
+                several servers.
+              </>
+            )}
           </p>
         )}
 
@@ -191,7 +219,7 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
             return (
               <div key={k} className="grid items-center gap-1.5 sm:grid-cols-[150px_1fr]">
                 <label htmlFor={`cmd-${k}`} className="text-sm font-medium">
-                  {LABELS[k]}
+                  {labelFor(k, isServerLike)}
                 </label>
                 <div>
                   <Input
@@ -348,6 +376,7 @@ function SuggestionPanel({
   s,
   current,
   applying,
+  isServerLike,
   onApply,
   onDismiss,
   onRetry,
@@ -355,6 +384,7 @@ function SuggestionPanel({
   s: CommandSuggestionDto;
   current: ProjectCommandsDto;
   applying: boolean;
+  isServerLike: boolean;
   onApply: () => void;
   onDismiss: () => void;
   onRetry: () => void;
@@ -413,7 +443,7 @@ function SuggestionPanel({
           const changed = (next ?? '') !== (current[k] ?? '');
           return (
             <div key={k} className="contents">
-              <dt className="text-muted-foreground">{LABELS[k]}</dt>
+              <dt className="text-muted-foreground">{labelFor(k, isServerLike)}</dt>
               <dd className="flex flex-wrap items-center gap-2 font-mono">
                 {next ?? <span className="text-muted-foreground font-sans">none</span>}
                 {changed && current[k] && (

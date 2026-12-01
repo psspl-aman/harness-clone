@@ -190,6 +190,46 @@ export const ProjectCommandsSchema = z.object({
 export type ProjectCommandsDto = z.infer<typeof ProjectCommandsSchema>;
 export const COMMAND_KEYS = ['install', 'run', 'build', 'test', 'lint'] as const;
 
+// ─── Mobile project detection ────────────────────────────────────────────────
+
+/** Tech stack of a detected mobile project (distinct from the platforms it targets). */
+export const MOBILE_FRAMEWORKS = [
+  'iOS (Xcode)',
+  'Swift Package',
+  'Android',
+  'Flutter',
+  'React Native',
+  'Expo',
+] as const;
+export type MobileFramework = (typeof MOBILE_FRAMEWORKS)[number];
+
+export const MOBILE_PROJECT_TYPES = ['app', 'library', 'unknown'] as const;
+export type MobileProjectType = (typeof MOBILE_PROJECT_TYPES)[number];
+
+export const MOBILE_TARGET_PLATFORMS = ['ios', 'android'] as const;
+export type MobileTargetPlatform = (typeof MOBILE_TARGET_PLATFORMS)[number];
+
+/**
+ * One mobile app/package found anywhere in the tree. Only the entry at `path: '.'`
+ * (the repository root) ever influences `OnboardingReport.commands` — every other
+ * entry is metadata: AI Harness has no notion of running a task in a nested working
+ * directory, so a nested project's own commands are never inferred or stored.
+ */
+export interface MobileProjectInfo {
+  /** Relative path from the project root ('.' for the root itself). */
+  path: string;
+  framework: MobileFramework;
+  projectType: MobileProjectType;
+  targetPlatforms: MobileTargetPlatform[];
+  /**
+   * False when `targetPlatforms` reflects the framework's default capability rather
+   * than evidence found in this specific project (e.g. a managed Expo app with no
+   * `app.json` platforms list — Expo supports iOS and Android by default, but this
+   * project hasn't confirmed it).
+   */
+  targetPlatformsVerified: boolean;
+}
+
 /** What an agent proposes after reading the project (nothing is saved until you apply it). */
 export interface CommandSuggestionDto {
   projectId: string;
@@ -233,6 +273,8 @@ export interface OnboardingReport {
   };
   stats: { files: number; dirs: number; truncated: boolean };
   notes: string[];
+  /** Mobile apps/packages found anywhere in the tree; absent when none were detected. */
+  mobileProjects?: MobileProjectInfo[];
 }
 
 // ─── Project detail ──────────────────────────────────────────────────────────

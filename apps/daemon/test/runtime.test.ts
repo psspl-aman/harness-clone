@@ -465,6 +465,100 @@ describe('command suggestions', () => {
     expect(await get()).toBeNull();
   });
 
+  it('sends Flutter-specific guidance to the agent when the project was onboarded as mobile', async () => {
+    mkdirSync(join(repo, 'lib'), { recursive: true });
+    writeFileSync(
+      join(repo, 'pubspec.yaml'),
+      'name: mobile_app\nflutter:\n  uses-material-design: true\n',
+    );
+    writeFileSync(join(repo, 'lib', 'main.dart'), 'void main() {}\n');
+    await t.ctx.projects.runOnboarding(projectId);
+    const onboarded = (await t.app.inject({ url: `/api/projects/${projectId}` })).json();
+    expect(onboarded.onboardingReport.mobileProjects).toMatchObject([
+      { path: '.', framework: 'Flutter', projectType: 'app' },
+    ]);
+
+    agent.setResponses([
+      ...BASE,
+      answer({
+        install: 'flutter pub get',
+        run: 'flutter run',
+        build: null,
+        test: 'flutter test',
+        lint: null,
+        services: [],
+        notes: ['No local ios/ or android/ platform folder was found.'],
+      }),
+    ]);
+    const r = await t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/commands/suggest`,
+    });
+    expect(r.statusCode).toBe(202);
+    const get = async () =>
+      (await t.app.inject({ url: `/api/projects/${projectId}/commands/suggestion` })).json()
+        .suggestion;
+    await until(async () => (await get()).status !== 'running');
+    expect(await get()).toMatchObject({ status: 'done', commands: { run: 'flutter run' } });
+
+    // The prompt actually sent to the agent (via stdin) carries the mobile-aware guidance.
+    const sentPrompt = agent.calls().at(-1)!.stdin;
+    expect(sentPrompt).toContain('Mobile-specific guidance');
+    expect(sentPrompt).toContain('Flutter');
+    expect(sentPrompt).toContain('flutter pub get');
+  });
+
+  it('never suggests ./gradlew commands to the agent for an Android project with no checked-in wrapper', async () => {
+    mkdirSync(join(repo, 'app', 'src', 'main'), { recursive: true });
+    writeFileSync(
+      join(repo, 'build.gradle.kts'),
+      'plugins {\n    id("com.android.application") version "8.2.0" apply false\n}\n',
+    );
+    writeFileSync(
+      join(repo, 'app', 'build.gradle.kts'),
+      'plugins {\n    id("com.android.application")\n}\n',
+    );
+    writeFileSync(
+      join(repo, 'app', 'src', 'main', 'AndroidManifest.xml'),
+      '<manifest package="com.example.app" />',
+    );
+    // Deliberately no `gradlew` wrapper file.
+    await t.ctx.projects.runOnboarding(projectId);
+    const onboarded = (await t.app.inject({ url: `/api/projects/${projectId}` })).json();
+    expect(onboarded.onboardingReport.mobileProjects).toMatchObject([
+      { path: '.', framework: 'Android', projectType: 'app' },
+    ]);
+
+    agent.setResponses([
+      ...BASE,
+      answer({
+        install: null,
+        run: null,
+        build: null,
+        test: null,
+        lint: null,
+        services: [],
+        notes: ['No Gradle wrapper was found — add one to get build/test commands.'],
+      }),
+    ]);
+    const r = await t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/commands/suggest`,
+    });
+    expect(r.statusCode).toBe(202);
+    const get = async () =>
+      (await t.app.inject({ url: `/api/projects/${projectId}/commands/suggestion` })).json()
+        .suggestion;
+    await until(async () => (await get()).status !== 'running');
+    expect(await get()).toMatchObject({ status: 'done' });
+
+    const sentPrompt = agent.calls().at(-1)!.stdin;
+    expect(sentPrompt).toContain('Mobile-specific guidance');
+    expect(sentPrompt).toContain('No usable Gradle wrapper was found for this host');
+    expect(sentPrompt).not.toContain('assembleDebug');
+    expect(sentPrompt).not.toContain('testDebugUnitTest');
+  });
+
   it('turns a lone service into the run command and reports unusable answers', () => {
     const one = parseSuggestion(
       '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":"web","port":5173}]}\n```',
