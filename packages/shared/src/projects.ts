@@ -316,6 +316,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
   commands: ProjectCommandsSchema,
   /** The project root has an index.html, so the Preview tab can serve it statically (no run command needed). */
   hasStaticSite: z.boolean(),
+  /** Saved service folders that don't exist in the project (Run would fail on them). */
+  missingServiceFolders: z.array(z.string()),
   onboardingStatus: z.enum(ONBOARDING_STATUSES),
   onboardingError: z.string().nullable(),
   onboardedAt: Timestamp.nullable(),
@@ -328,6 +330,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
     maxFixLoops: z.number().nullable(),
     requireHumanReview: z.boolean().nullable(),
     mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
+    /** Push the working branch after each local merge; null uses the global setting. */
+    autoPush: z.boolean().nullable(),
     fallbackEnabled: z.boolean(),
     engineFallback: z.record(z.string(), z.string()),
     paused: z.boolean(),
@@ -359,6 +363,8 @@ export const UpdateProjectInputSchema = z
         maxFixLoops: z.number().int().min(0).max(10).nullable(),
         requireHumanReview: z.boolean().nullable(),
         mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
+        /** null clears the override (back to the global setting). */
+        autoPush: z.boolean().nullable(),
         fallbackEnabled: z.boolean(),
         engineFallback: z.record(z.string().max(80), z.string().max(80)),
         /** null clears the override (back to the global routing setting). */

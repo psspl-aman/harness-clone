@@ -209,7 +209,16 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     log: app.log,
     projectEnv: projectSecrets.envFor,
     redact: redactor,
+    // Late-bound: the git manager is built below and itself uses the orchestrator's merge lock.
+    publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
+  });
+  const gitManager: GitManager = new GitManager({
+    db: dbHandle.db,
+    bus,
+    projects,
+    github,
+    lock: (projectId, fn) => orchestrator.withMergeLock(projectId, fn),
   });
   // Markdown handoff notes (.ai-harness/PROJECT.md, tasks/<KEY>.md) so any agent can pick up a task.
   const handoff = new HandoffService({
@@ -329,13 +338,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     sheets,
     commandAdvisor,
     memory,
-    git: new GitManager({
-      db: dbHandle.db,
-      bus,
-      projects,
-      github,
-      lock: (projectId, fn) => orchestrator.withMergeLock(projectId, fn),
-    }),
+    git: gitManager,
     workspaceRoot,
     startedAt: Date.now(),
   };

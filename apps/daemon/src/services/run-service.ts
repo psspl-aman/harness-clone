@@ -7,7 +7,7 @@ import {
   type ServiceRunDto,
   type TerminalInfo,
 } from '@ai-harness/shared';
-import { eq } from 'drizzle-orm';
+import { eq, ne } from 'drizzle-orm';
 import { statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { relative, resolve } from 'node:path';
@@ -108,6 +108,7 @@ export class RunService {
   ) {}
 
   attach(): void {
+    this.resetStaleStatuses();
     this.bus.subscribe((e) => {
       if (e.type === 'terminal.output') this.onOutput(e.payload.terminalId, e.payload.data);
       if (e.type === 'terminal.exit') this.onExit(e.payload.terminalId, e.payload.exitCode);
@@ -300,6 +301,19 @@ export class RunService {
       projectId,
       env: this.projectEnv(projectId, 'terminal'),
     });
+  }
+
+  /**
+   * Run state lives in memory: processes this daemon started don't outlive it, so after a
+   * restart no project can be running. Clear statuses saved by the previous process, or
+   * project cards keep showing "Running" for apps that are long gone.
+   */
+  private resetStaleStatuses(): void {
+    this.db
+      .update(projects)
+      .set({ runningStatus: 'stopped' })
+      .where(ne(projects.runningStatus, 'stopped'))
+      .run();
   }
 
   stopAll(): void {

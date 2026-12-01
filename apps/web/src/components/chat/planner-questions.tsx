@@ -2,7 +2,7 @@
 
 import type { PlannerQuestion } from '@ai-harness/shared';
 import { MessageSquareReply } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -23,6 +23,41 @@ function answerText(a: Answer): string | null {
   return a.option ?? (text || null);
 }
 
+const draftKey = (messageId: string) => `planner-answers:${messageId}`;
+const isAnswer = (x: unknown): x is Answer =>
+  typeof x === 'object' &&
+  x !== null &&
+  (typeof (x as Answer).option === 'string' || (x as Answer).option === null) &&
+  typeof (x as Answer).text === 'string';
+
+/**
+ * Half-typed answers survive a re-render or reload. sessionStorage, not localStorage: answers
+ * may be personal, so they live only as long as the tab, and nothing is kept for an empty form.
+ */
+function useAnswerDraft(messageId: string, count: number) {
+  const [answers, setAnswers] = useState<Answer[]>(() => {
+    const blank = Array.from({ length: count }, () => EMPTY);
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey(messageId)) ?? 'null');
+      return Array.isArray(saved) && saved.length === count && saved.every(isAnswer)
+        ? saved
+        : blank;
+    } catch {
+      return blank;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (answers.some((a) => answerText(a) !== null))
+        sessionStorage.setItem(draftKey(messageId), JSON.stringify(answers));
+      else sessionStorage.removeItem(draftKey(messageId));
+    } catch {
+      // Storage unavailable (private mode, blocked): the draft just isn't kept.
+    }
+  }, [answers, messageId]);
+  return [answers, setAnswers] as const;
+}
+
 /** One message answering every question, in the "question → answer" shape the Planner reads. */
 export function formatAnswers(questions: PlannerQuestion[], answers: Answer[]): string {
   const lines = questions.map(
@@ -36,13 +71,16 @@ export function formatAnswers(questions: PlannerQuestion[], answers: Answer[]): 
  * free text), then put all the answers into the composer at once to review and send.
  */
 export function PlannerQuestions({
+  messageId,
   questions,
   onDraft,
 }: {
+  /** Keys the saved draft, so each set of questions keeps its own answers. */
+  messageId: string;
   questions: PlannerQuestion[];
   onDraft: (d: ComposerDraft) => void;
 }) {
-  const [answers, setAnswers] = useState<Answer[]>(() => questions.map(() => EMPTY));
+  const [answers, setAnswers] = useAnswerDraft(messageId, questions.length);
   const set = (i: number, patch: Partial<Answer>) =>
     setAnswers((xs) => xs.map((a, j) => (j === i ? { ...a, ...patch } : a)));
   const answered = answers.filter((a) => answerText(a) !== null).length;

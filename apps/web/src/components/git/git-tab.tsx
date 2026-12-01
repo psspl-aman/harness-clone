@@ -58,6 +58,7 @@ import { api, qk } from '@/lib/api';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { BranchNotices } from './branch-notices';
+import { useWorkingBranchSwitch } from './working-branch-switch';
 import { DeleteBranchDialog, NewBranchDialog, PullRequestDialog } from './git-dialogs';
 import { errMsg, useGitAction } from './use-git';
 
@@ -154,7 +155,7 @@ export function GitTab({ projectId, onOpenTask }: { projectId: string; onOpenTas
           <WorkView overview={o} onOpenTask={onOpenTask} />
         </TabsContent>
         <TabsContent value="changes">
-          <ChangesView overview={o} />
+          <ChangesView overview={o} onShowWork={() => setView('work')} />
         </TabsContent>
       </Tabs>
     </div>
@@ -220,6 +221,7 @@ function StatusCard({
   const action = useGitAction(o.projectId);
   const [busy, setBusy] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
+  const working = useWorkingBranchSwitch(o);
   const run = (key: string, fn: () => ReturnType<typeof api.git.fetch>) => {
     setBusy(key);
     action.mutate({ run: fn }, { onSettled: () => setBusy(null) });
@@ -256,13 +258,7 @@ function StatusCard({
 
         <div className="min-w-0 space-y-1">
           <p className="text-muted-foreground text-xs">Agents branch from and merge into</p>
-          <Select
-            value={o.workingBranch ?? ''}
-            onValueChange={(b) =>
-              b !== o.workingBranch &&
-              run('working', () => api.git.setWorkingBranch(o.projectId, b))
-            }
-          >
+          <Select value={o.workingBranch ?? ''} onValueChange={working.request}>
             <SelectTrigger
               size="sm"
               className="min-w-40 font-mono text-xs"
@@ -348,6 +344,7 @@ function StatusCard({
         </div>
       </CardContent>
       <NewBranchDialog overview={o} open={newOpen} onOpenChange={setNewOpen} />
+      {working.dialog}
     </Card>
   );
 }
@@ -565,6 +562,7 @@ function BranchMenu({
   const [del, setDel] = useState<GitBranchDto | null>(null);
   const [pr, setPr] = useState<GitBranchDto | null>(null);
   const [newFrom, setNewFrom] = useState(false);
+  const working = useWorkingBranchSwitch(o);
   const id = o.projectId;
   const local = b.kind === 'local';
   const canSwitch = !b.current && !b.worktree && (local || !b.hasLocal);
@@ -606,9 +604,7 @@ function BranchMenu({
               </DropdownMenuItem>
             ))}
           {local && !b.working && (
-            <DropdownMenuItem
-              onSelect={() => action.mutate({ run: () => api.git.setWorkingBranch(id, b.name) })}
-            >
+            <DropdownMenuItem onSelect={() => working.request(b.name)}>
               <Star /> Make it the working branch
             </DropdownMenuItem>
           )}
@@ -642,6 +638,7 @@ function BranchMenu({
       {newFrom && (
         <NewBranchDialog overview={o} from={b.name} open={newFrom} onOpenChange={setNewFrom} />
       )}
+      {working.dialog}
     </>
   );
 }
@@ -894,13 +891,40 @@ function WorkView({ overview: o, onOpenTask }: { overview: GitOverviewDto; onOpe
 
 // ─── Uncommitted changes ─────────────────────────────────────────────────────
 
-function ChangesView({ overview: o }: { overview: GitOverviewDto }) {
+/** Agent work never shows up here — say where it is instead. */
+function AgentWorkHint({
+  overview: o,
+  onShowWork,
+}: {
+  overview: GitOverviewDto;
+  onShowWork: () => void;
+}) {
+  const tasks = o.work.reduce((n, g) => n + g.tasks.length, 0);
+  if (!tasks) return null;
+  return (
+    <p className="text-muted-foreground text-xs" data-testid="git-agent-work-hint">
+      Agents commit their own work on task branches and merge it, so it isn’t listed here.{' '}
+      <button type="button" className="text-primary hover:underline" onClick={onShowWork}>
+        See Work by branch
+      </button>
+    </p>
+  );
+}
+
+function ChangesView({
+  overview: o,
+  onShowWork,
+}: {
+  overview: GitOverviewDto;
+  onShowWork: () => void;
+}) {
   const action = useGitAction(o.projectId);
   const [message, setMessage] = useState('');
   if (!o.changes.length)
     return (
       <Card className="text-muted-foreground flex flex-col items-center gap-2 p-10 text-center text-sm">
         <Check className="size-5" /> Nothing uncommitted on {o.current ?? 'this checkout'}.
+        <AgentWorkHint overview={o} onShowWork={onShowWork} />
       </Card>
     );
   return (
@@ -923,6 +947,7 @@ function ChangesView({ overview: o }: { overview: GitOverviewDto }) {
             </li>
           ))}
         </ul>
+        <AgentWorkHint overview={o} onShowWork={onShowWork} />
         {o.changesTruncated && (
           <p className="text-muted-foreground text-xs">
             Showing the first {o.changes.length} files.

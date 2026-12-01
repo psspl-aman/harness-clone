@@ -1,0 +1,1 @@
+ALTER TABLE `project_settings` ADD `auto_push` integer;

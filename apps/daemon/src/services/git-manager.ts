@@ -428,7 +428,7 @@ export class GitManager {
       );
     if (outcome.status === 'dirty')
       throw conflict(
-        `${target} is checked out in ${outcome.path} with uncommitted changes — commit them first.`,
+        `${target} is checked out in ${outcome.path}, and its uncommitted changes to ${gitops.listFiles(outcome.files)} would be overwritten. Commit or discard them first.`,
       );
     return this.done(projectId, 'merge', `Merged ${input.source} into ${target}`);
   }
@@ -569,6 +569,16 @@ export class GitManager {
     if (!branch) throw badRequest('Switch to a branch first (HEAD is detached)');
     await this.pushBranch(dir, p.githubRepo, branch);
     return this.done(projectId, 'push', `Pushed ${branch}`);
+  }
+
+  /**
+   * Push a branch for the orchestrator's auto-push. Same rules as the Push button (a normal,
+   * fast-forward-only push); open Git tabs are told to refresh.
+   */
+  async publish(projectId: string, branch: string): Promise<void> {
+    const p = this.d.projects.get(projectId);
+    await this.pushBranch(this.repoDir(p.localPath), p.githubRepo, branch);
+    this.d.bus.emit('project.git', { projectId, action: 'push' }, [Topics.project(projectId)]);
   }
 
   async pullRequest(projectId: string, raw: unknown): Promise<GitActionResultDto> {

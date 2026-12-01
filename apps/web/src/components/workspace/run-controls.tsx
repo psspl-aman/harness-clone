@@ -29,8 +29,12 @@ import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useWorkspaceUi } from './store';
 
-const fail = (title: string) => (e: unknown) =>
-  toast.error(title, { description: e instanceof ApiClientError ? e.message : String(e) });
+const fail = (title: string, openCommands?: () => void) => (e: unknown) =>
+  toast.error(title, {
+    description: e instanceof ApiClientError ? e.message : String(e),
+    // Most start failures are a command or service setting: offer the way to fix it.
+    ...(openCommands && { action: { label: 'Open Commands', onClick: openCommands } }),
+  });
 
 export function useProjectRun(projectId: string) {
   return useQuery({
@@ -155,7 +159,7 @@ export function RunControls({
       setRun(r);
       if (r.terminalId) showTerminal(r.terminalId);
     },
-    onError: fail('Could not start the project'),
+    onError: fail('Could not start the project', onConfigure),
   });
   const stop = useMutation({
     mutationFn: () => api.runtime.stop(id),
@@ -168,7 +172,7 @@ export function RunControls({
       setRun(r);
       if (r.terminalId) showTerminal(r.terminalId);
     },
-    onError: fail('Could not restart the project'),
+    onError: fail('Could not restart the project', onConfigure),
   });
   const oneShot = useMutation({
     mutationFn: (kind: 'build' | 'test' | 'install') => api.runtime.oneShot(id, kind),

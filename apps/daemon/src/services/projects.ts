@@ -139,6 +139,10 @@ export class ProjectService {
       onboardingReport: row.onboardingReport ?? null,
       legacy: row.legacy ?? null,
       hasStaticSite: !row.commands.run && existsSync(join(row.localPath, 'index.html')),
+      missingServiceFolders: missingServiceFolders(
+        row.localPath,
+        (row.commands.services ?? []).map((s) => s.cwd ?? null),
+      ),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
       effort: settings?.effort ?? null,
@@ -147,6 +151,7 @@ export class ProjectService {
         maxFixLoops: settings?.maxFixLoops ?? null,
         requireHumanReview: settings?.requireHumanReview ?? null,
         mergeStrategy: settings?.mergeStrategy ?? null,
+        autoPush: settings?.autoPush ?? null,
         fallbackEnabled: settings?.fallbackEnabled ?? false,
         engineFallback: settings?.engineFallback ?? {},
         paused: settings?.pipelinePaused ?? false,

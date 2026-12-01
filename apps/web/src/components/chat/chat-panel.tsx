@@ -220,7 +220,7 @@ function Message({ m, tasks, onDraft, onOpenPlan, onOpenTask, previousUser }: Me
           <div className="bg-card rounded-xl rounded-tl-sm border px-3 py-2.5 shadow-xs">
             <Markdown>{m.content}</Markdown>
             {m.kind === 'questions' && m.questions && (
-              <PlannerQuestions questions={m.questions} onDraft={onDraft} />
+              <PlannerQuestions messageId={m.id} questions={m.questions} onDraft={onDraft} />
             )}
             {m.kind === 'plan' && (
               <Button size="sm" className="mt-2.5 h-7" onClick={onOpenPlan}>

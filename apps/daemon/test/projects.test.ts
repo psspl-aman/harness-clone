@@ -136,7 +136,7 @@ describe('attach existing (local)', () => {
     await settle(p.id);
     const d = (await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}` })).json();
     expect(d.commands).toMatchObject({
-      install: 'npm install',
+      install: 'npm ci',
       run: 'npm run dev',
       test: 'npm test',
     });

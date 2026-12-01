@@ -131,6 +131,14 @@ test('attach an existing folder, confirm commands, archive, restore and delete i
   await expect(page.getByLabel('Run (dev server)')).toHaveValue('npm run dev -- --port 5999');
   await expect(page.getByRole('button', { name: /use npm run dev/ })).toBeVisible();
 
+  // A server whose folder doesn't exist is refused on save, not left to crash Run.
+  await page.getByRole('button', { name: 'Add server' }).click();
+  await page.getByLabel('Command', { exact: true }).fill('npm run dev');
+  await page.getByLabel('Folder', { exact: true }).fill('nope');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Could not save commands')).toBeVisible();
+  await expect(page.getByText(/Folder not found in the project: “nope”/)).toBeVisible();
+
   const id = page.url().split('/').pop()!;
   const projectName = (await (await request.get(`${E2E.daemonUrl}/api/projects/${id}`)).json())
     .name as string;

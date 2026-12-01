@@ -137,6 +137,8 @@ export const projectSettings = sqliteTable('project_settings', {
   maxFixLoops: integer('max_fix_loops'),
   requireHumanReview: bool('require_human_review'),
   mergeStrategy: text('merge_strategy').$type<AppSettings['pipeline']['mergeStrategy']>(),
+  /** Push the working branch after each local merge; null falls back to the global setting. */
+  autoPush: bool('auto_push'),
   /** e.g. { "claude-code": "codex" } — continue with Y when X is exhausted. */
   engineFallback: json<Record<string, string>>('engine_fallback')
     .notNull()

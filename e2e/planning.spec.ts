@@ -164,6 +164,14 @@ test('chat → clarifying question → plan', async ({ page }) => {
   );
   await page.getByLabel('Answer to question 2').fill('Only one tag per note');
   await expect(useAnswers).toHaveText(/Use answers \(2\/2\)/);
+  // Half-done answers survive a reload.
+  await page.reload();
+  await expect(page.getByLabel('Answer to question 2')).toHaveValue('Only one tag per note');
+  await expect(page.getByRole('button', { name: 'Terminal', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(useAnswers).toHaveText(/Use answers \(2\/2\)/);
   await useAnswers.click();
   await expect(input).toHaveValue(
     'Answers to your questions:\n\n1. Where should it run?\n→ Terminal\n\n2. Do notes need tags?\n→ Only one tag per note',

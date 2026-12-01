@@ -5,7 +5,11 @@ import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { claudeStream, makeFakeCli, type FakeCli, type FakeResponse } from './fake-cli';
 import { needsInstall, nodePackagesStale } from '../src/services/dependency-check';
-import { parseSuggestion } from '../src/services/onboarding/command-advisor';
+import { isOneOffCommand, parseSuggestion } from '../src/services/onboarding/command-advisor';
+import { eq } from 'drizzle-orm';
+import { buildApp } from '../src/app';
+import { loadConfig } from '../src/config';
+import { projects } from '../src/db/schema';
 import { createTestApp, tempDir, type TestApp } from './helpers';
 
 let t: TestApp;
@@ -150,6 +154,30 @@ describe('run service', () => {
       expect(r.json()).toMatchObject({ kind: 'shell', projectId, cwd: repo, title: 'Terminal 1' });
     },
   );
+});
+
+describe('run status after a daemon restart', () => {
+  it('starts every project as stopped, since its processes ended with the old daemon', async () => {
+    // As left by a daemon that stopped while the app was running.
+    t.ctx.db
+      .update(projects)
+      .set({ runningStatus: 'running' })
+      .where(eq(projects.id, projectId))
+      .run();
+    const next = await buildApp(
+      loadConfig({ AI_HARNESS_HOME: t.home, AI_HARNESS_PORT: '0', NODE_ENV: 'test' }),
+      { orchestrator: { autoStart: false }, github: { ghCommand: '/nonexistent/gh' } },
+    );
+    try {
+      const list = (await next.app.inject({ url: '/api/projects' })).json() as {
+        id: string;
+        runningStatus: string;
+      }[];
+      expect(list.find((p) => p.id === projectId)?.runningStatus).toBe('stopped');
+    } finally {
+      await next.app.close();
+    }
+  });
 });
 
 describe('dependency check', () => {
@@ -410,6 +438,13 @@ describe('several servers', () => {
     const own = await setServices([{ name: 'api', command: 'x', cwd: basename(repo) }]);
     expect(own.statusCode).toBe(200);
     expect(own.json().commands.services[0].cwd).toBeNull();
+
+    // A folder that disappears after saving is reported, so the Commands card can warn.
+    mkdirSync(join(repo, 'gone'));
+    expect((await setServices([{ name: 'api', command: 'x', cwd: 'gone' }])).statusCode).toBe(200);
+    rmSync(join(repo, 'gone'), { recursive: true, force: true });
+    const detail = await t.app.inject({ url: `/api/projects/${projectId}` });
+    expect(detail.json().missingServiceFolders).toEqual(['gone']);
   });
 });
 
@@ -485,6 +520,17 @@ describe('command suggestions', () => {
       (c) => (c === 'shop/api' ? 'api' : null),
     );
     expect(fixed).toMatchObject({ ok: true, data: { services: [{ cwd: null }, { cwd: 'api' }] } });
+    // A one-off step offered as a server becomes a note instead of a crashing service.
+    const migrate = parseSuggestion(
+      '{"run":"npm run dev","services":[{"name":"api","command":"npm run migrate","cwd":"","port":3000}]}',
+    );
+    expect(migrate).toMatchObject({ ok: true, data: { run: 'npm run dev', services: [] } });
+    expect(migrate.ok && migrate.data.notes[0]).toMatch(
+      /“api” \(npm run migrate\) looks like a one-off step/,
+    );
+    expect(isOneOffCommand('npm run migrate && npm start')).toBe(false);
+    expect(isOneOffCommand('docker compose up')).toBe(false);
+    expect(isOneOffCommand('npx prisma db seed')).toBe(true);
     expect(parseSuggestion('no json here')).toMatchObject({ ok: false });
     expect(parseSuggestion('{"services":[{"name":"a/b","command":"x"}]}')).toMatchObject({
       ok: false,

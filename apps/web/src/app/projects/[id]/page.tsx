@@ -68,6 +68,7 @@ export default function ProjectWorkspace() {
     onError: (e) =>
       toast.error('Could not start the project', {
         description: e instanceof ApiClientError ? e.message : String(e),
+        action: { label: 'Open Commands', onClick: () => setTab('overview') },
       }),
   });
   const analyze = useMutation({

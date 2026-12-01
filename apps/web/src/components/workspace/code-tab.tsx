@@ -262,6 +262,8 @@ function FilesView({ projectId, path, line, onSelect }: CodeTabProps) {
   const editorRef = useRef<{
     revealLineInCenter(l: number): void;
     setPosition(p: object): void;
+    /** Null once the editor has been disposed. */
+    getModel(): unknown;
   } | null>(null);
 
   const root = useMemo(() => buildTree(tree.data?.files ?? []), [tree.data]);
@@ -273,9 +275,12 @@ function FilesView({ projectId, path, line, onSelect }: CodeTabProps) {
   }, [filter, tree.data]);
 
   useEffect(() => {
-    if (line && editorRef.current && file.data) {
-      editorRef.current.revealLineInCenter(line);
-      editorRef.current.setPosition({ lineNumber: line, column: 1 });
+    // The ref can still hold the previous file's editor, already disposed (no model) while the
+    // new one loads; its onMount then jumps to the line instead.
+    const ed = editorRef.current;
+    if (line && file.data && ed?.getModel()) {
+      ed.revealLineInCenter(line);
+      ed.setPosition({ lineNumber: line, column: 1 });
     }
   }, [line, file.data]);
 
