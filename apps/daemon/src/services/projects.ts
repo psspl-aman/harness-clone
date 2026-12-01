@@ -32,11 +32,31 @@ import type { FsService } from './fs';
 import { currentBranch, initRepo, isRepoRoot } from './git';
 import type { GithubService } from './github';
 import { analyzeProject, stackFromReport } from './onboarding/analyzer';
+import { isFlutterProject } from './mobile/flutter';
 
 type ProjectRow = typeof projects.$inferSelect;
 
 /** The requirement text when the wizard got files but no description. */
 const ATTACHMENTS_ONLY_REQUIREMENT = 'Build what the attached documents describe.';
+
+/**
+ * Whether a project is a runnable Flutter *app* — prefers the analyzer's
+ * app/library-aware `mobileProjects` classification (so a Flutter library is
+ * never treated as runnable) when a fresh onboarding report has it, and falls
+ * back to the live `isFlutterProject` filesystem check only when there's no
+ * mobileProjects data to consult at all (e.g. a report onboarded before mobile
+ * project detection existed), to stay backward compatible with existing
+ * project records.
+ */
+export function deriveIsFlutter(
+  report: OnboardingReport | null | undefined,
+  localPath: string,
+): boolean {
+  const rootMobile = report?.mobileProjects?.find((m) => m.path === '.');
+  return rootMobile
+    ? rootMobile.framework === 'Flutter' && rootMobile.projectType === 'app'
+    : isFlutterProject(localPath);
+}
 
 export interface ProjectServiceDeps {
   db: Db;
@@ -108,6 +128,7 @@ export class ProjectService {
       onboardedAt: row.onboardedAt,
       onboardingReport: row.onboardingReport ?? null,
       hasStaticSite: !row.commands.run && existsSync(join(row.localPath, 'index.html')),
+      isFlutter: deriveIsFlutter(row.onboardingReport, row.localPath),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
       effort: settings?.effort ?? null,

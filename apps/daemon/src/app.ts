@@ -4,8 +4,10 @@ import { registerPlanningRoutes } from './routes/planning';
 import { registerPipelineRoutes } from './routes/pipeline';
 import { registerUsageRoutes } from './routes/usage';
 import { registerRuntimeRoutes } from './routes/runtime';
+import { registerMobileRoutes } from './routes/mobile';
 import { ErrorService } from './services/errors/error-service';
 import { RunService } from './services/run-service';
+import { MobileService } from './services/mobile/mobile-service';
 import { FileService } from './services/files';
 import { registerIntegrationRoutes } from './routes/integrations';
 import { McpService } from './services/mcp/mcp-service';
@@ -301,6 +303,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     usage: new UsageService(dbHandle.db, engineRegistry, () => settings.get().pricing),
     errors: errorService,
     runner,
+    mobile: new MobileService(),
     files,
     docs: new DocsService(dbHandle.db, files),
     safety,
@@ -344,6 +347,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerPipelineRoutes(app, ctx);
   registerUsageRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
+  registerMobileRoutes(app, ctx);
   registerIntegrationRoutes(app, ctx);
   registerMemoryDocsRoutes(app, ctx);
   registerSafetyRoutes(app, ctx);

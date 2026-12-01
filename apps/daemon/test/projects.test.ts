@@ -1,9 +1,11 @@
+import type { MobileProjectInfo, OnboardingReport } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { memoryEntries } from '../src/db/schema';
+import { deriveIsFlutter } from '../src/services/projects';
 import {
   createTestApp,
   GIT_ID,
@@ -224,7 +226,10 @@ describe('attach existing (local)', () => {
     expect(home.headers['content-type']).toContain('text/html');
     expect(home.body).toContain('Tip Splitter');
 
-    const css = await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}/site/css/app.css` });
+    const css = await t.app.inject({
+      method: 'GET',
+      url: `/api/projects/${p.id}/site/css/app.css`,
+    });
     expect(css.statusCode).toBe(200);
     expect(css.headers['content-type']).toContain('text/css');
 
@@ -361,5 +366,61 @@ describe('archive and restore', () => {
     expect((await inject('DELETE', `/api/projects/${blog}`)).statusCode).toBe(204);
     expect((await inject('GET', `/api/projects/${blog}`)).statusCode).toBe(404);
     expect(existsSync(join(other, 'index.js'))).toBe(true);
+  });
+});
+
+describe('deriveIsFlutter', () => {
+  const dirs: string[] = [];
+  afterEach(() =>
+    dirs
+      .splice(0)
+      .forEach((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })),
+  );
+  const mobileInfo = (overrides: Partial<MobileProjectInfo>): MobileProjectInfo => ({
+    path: '.',
+    framework: 'Flutter',
+    projectType: 'app',
+    targetPlatforms: [],
+    targetPlatformsVerified: true,
+    ...overrides,
+  });
+  const report = (mobileProjects: MobileProjectInfo[]): OnboardingReport =>
+    ({ mobileProjects }) as OnboardingReport;
+
+  it('is true for a root Flutter app', () => {
+    expect(deriveIsFlutter(report([mobileInfo({ projectType: 'app' })]), '/does-not-matter')).toBe(
+      true,
+    );
+  });
+
+  it('is false for a root Flutter library — never made to look like a runnable app', () => {
+    expect(
+      deriveIsFlutter(report([mobileInfo({ projectType: 'library' })]), '/does-not-matter'),
+    ).toBe(false);
+  });
+
+  it('is false for a non-Flutter root, even with an unrelated nested Flutter app', () => {
+    const r = report([
+      mobileInfo({ path: '.', framework: 'Android', projectType: 'app' }),
+      mobileInfo({ path: 'mobile', framework: 'Flutter', projectType: 'app' }),
+    ]);
+    expect(deriveIsFlutter(r, '/does-not-matter')).toBe(false);
+  });
+
+  it('falls back to the live filesystem check when there is no mobileProjects metadata at all (backward compatibility)', () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    writeTree(dir, { 'pubspec.yaml': 'name: legacy\nflutter:\n  uses-material-design: true\n' });
+    // No onboardingReport (e.g. a project onboarded before mobile detection existed).
+    expect(deriveIsFlutter(null, dir)).toBe(true);
+    expect(deriveIsFlutter(undefined, dir)).toBe(true);
+    expect(deriveIsFlutter({ mobileProjects: undefined } as OnboardingReport, dir)).toBe(true);
+  });
+
+  it('falls back to false when there is no mobileProjects metadata and the project genuinely is not Flutter', () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    writeTree(dir, { 'index.js': 'console.log(1)' });
+    expect(deriveIsFlutter(null, dir)).toBe(false);
   });
 });

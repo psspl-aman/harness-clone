@@ -11,6 +11,7 @@ import { join, relative, sep } from 'node:path';
 import { redactRemote } from '../../lib/paths';
 import { PROJECT_DATA_DIR_NAMES } from '../../lib/project-data-dir';
 import { git, isRepoRoot } from '../git';
+import { FLUTTER_WEB_RUN } from '../mobile/flutter';
 
 type CommandKey = (typeof COMMAND_KEYS)[number];
 
@@ -824,7 +825,16 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
       if (hasConventionalIosFolder(tree, '.')) targetPlatforms.push('ios');
       if (hasConventionalAndroidFolder(fileSet, '.')) targetPlatforms.push('android');
       if (isApp) {
-        setCmd('run', 'flutter run', 'pubspec.yaml (Flutter)');
+        // Defaults to the web-server device so the Preview tab works with zero
+        // devices configured (dev's Flutter-web-preview integration); the device
+        // picker (run-service.ts's withDevice()) retargets this to a real
+        // emulator/simulator/phone once one is selected. 'build' below
+        // deliberately keeps describing the *native* distributable, not the web
+        // preview — `flutter run -d web-server` already builds-and-serves on its
+        // own, so Preview never needs a separate 'flutter build web' step. A
+        // library/unknown project type never reaches this branch, so it's never
+        // made to look like a runnable app.
+        setCmd('run', FLUTTER_WEB_RUN, 'pubspec.yaml (Flutter)');
         if (targetPlatforms.length === 1 && targetPlatforms[0] === 'android') {
           setCmd('build', 'flutter build apk', 'pubspec.yaml (Flutter)');
         } else if (targetPlatforms.length > 1) {

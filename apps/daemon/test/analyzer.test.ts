@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { analyzeProject, stackFromReport } from '../src/services/onboarding/analyzer';
+import { FLUTTER_WEB_RUN } from '../src/services/mobile/flutter';
 import { GIT_ID, tempDir, writeTree } from './helpers';
 
 const dirs: string[] = [];
@@ -340,8 +341,40 @@ describe('mobile project detection', () => {
     ]);
     expect(r.commands.install?.command).toBe('flutter pub get');
     expect(r.commands.test?.command).toBe('flutter test');
-    expect(r.commands.run?.command).toBe('flutter run');
+    // Defaults to the web-server device (dev's Flutter-web-preview integration) so the
+    // Preview tab works with zero devices configured; a picked device retargets this
+    // via run-service.ts's withDevice(), which only ever rewrites the '-d' flag.
+    expect(r.commands.run?.command).toBe(FLUTTER_WEB_RUN);
     expect(r.commands.build).toBeUndefined();
+  });
+
+  it("defaults a Flutter app's run command to the web-server device, never a bare 'flutter run'", async () => {
+    const dir = fixture({
+      'pubspec.yaml': 'name: myapp\nflutter:\n  uses-material-design: true\n',
+      'lib/main.dart': 'void main() {}',
+      'android/app/build.gradle': 'apply plugin: "com.android.application"\n',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects?.[0]).toMatchObject({
+      path: '.',
+      framework: 'Flutter',
+      projectType: 'app',
+    });
+    expect(r.commands.run?.command).toBe(FLUTTER_WEB_RUN);
+  });
+
+  it('does not make a Flutter package (library, no entrypoint) runnable — no web-server default either', async () => {
+    const dir = fixture({
+      'pubspec.yaml': 'name: mypkg\nflutter:\n  plugin:\n    platforms:\n',
+      'lib/foo.dart': 'class Foo {}',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects?.[0]).toMatchObject({
+      path: '.',
+      framework: 'Flutter',
+      projectType: 'library',
+    });
+    expect(r.commands.run).toBeUndefined();
   });
 
   it('sets a Flutter build command only when exactly one platform is present', async () => {

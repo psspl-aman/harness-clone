@@ -33,6 +33,7 @@ import { BottomPanel } from '@/components/workspace/bottom-panel';
 import { CodeTab } from '@/components/workspace/code-tab';
 import { PreviewTab } from '@/components/workspace/preview-tab';
 import { RunControls } from '@/components/workspace/run-controls';
+import { runDeviceFor, useRunDevice } from '@/components/workspace/device-store';
 import { useWorkspaceUi } from '@/components/workspace/store';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -54,8 +55,10 @@ export default function ProjectWorkspace() {
   });
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const settings = useQuery({ queryKey: qk.settings, queryFn: api.settings.get });
+  const picked = useRunDevice(id, project.data?.isFlutter ?? false);
   const start = useMutation({
-    mutationFn: () => api.runtime.start(id),
+    mutationFn: () =>
+      api.runtime.start(id, { device: project.data ? runDeviceFor(project.data, picked) : null }),
     onSuccess: (r) => r.terminalId && showTerminal(r.terminalId),
     onError: (e) =>
       toast.error('Could not start the project', {
@@ -302,7 +305,7 @@ export default function ProjectWorkspace() {
               <PreviewTab
                 projectId={id}
                 onStart={() =>
-                  p.commands.run || p.commands.services?.length
+                  p.commands.run || p.commands.services?.length || p.isFlutter
                     ? start.mutate()
                     : setTab('overview')
                 }
