@@ -5,6 +5,8 @@ import type {
   DeployConfigInput,
   DeployOverviewDto,
   DeploymentDto,
+  TelegramConfigInput,
+  TelegramStatusDto,
   GitActionResultDto,
   GitBranchDetailDto,
   GitCreateBranchInput,
@@ -350,6 +352,15 @@ export const api = {
         input,
       ),
   },
+  telegram: {
+    status: () => request<TelegramStatusDto>('GET', '/api/telegram'),
+    configure: (input: TelegramConfigInput) =>
+      request<TelegramStatusDto>('PUT', '/api/telegram', input),
+    link: () => request<TelegramStatusDto>('POST', '/api/telegram/link'),
+    test: () => request<{ sent: number }>('POST', '/api/telegram/test'),
+    unlink: (chatId: string) =>
+      request<TelegramStatusDto>('DELETE', `/api/telegram/chats/${encodeURIComponent(chatId)}`),
+  },
   deploy: {
     overview: (projectId: string) =>
       request<DeployOverviewDto>('GET', `/api/projects/${projectId}/deploy`),
@@ -555,6 +566,7 @@ export const qk = {
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
   deploy: (projectId: string) => ['deploy', projectId] as const,
+  telegram: ['telegram'] as const,
   mobileDevices: ['mobile-devices'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,

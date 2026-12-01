@@ -11,6 +11,7 @@ import type { PipelineStatusDto } from './pipeline';
 import type { ErrorDto, ProjectRunDto } from './runtime';
 import type { SheetSourceDto } from './sheets';
 import type { DeploymentDto } from './deploy';
+import type { TelegramStatusDto } from './telegram';
 
 /**
  * Every event that flows over the EventBus/WebSocket. Add new events here;
@@ -46,6 +47,8 @@ export const EventPayloads = {
   'project.run': z.object({ run: z.custom<ProjectRunDto>() }),
   /** A deployment started, finished or changed (its URL was found). */
   'project.deploy': z.object({ deployment: z.custom<DeploymentDto>() }),
+  /** The Telegram bot connected, disconnected or a phone was linked. */
+  'telegram.status': z.object({ status: z.custom<TelegramStatusDto>() }),
   'safety.approval': z.object({ approval: z.custom<SafetyApprovalDto>() }),
   'memory.updated': z.object({ projectId: z.string().nullable() }),
   'mcp.updated': z.object({ server: z.custom<McpServerDto>() }),

@@ -141,6 +141,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           case 'project.run':
             queryClient.setQueryData(qk.projectRun(e.payload.run.projectId), e.payload.run);
             break;
+          case 'telegram.status':
+            queryClient.setQueryData(qk.telegram, e.payload.status);
+            break;
           case 'project.deploy': {
             const d = e.payload.deployment;
             const before = queryClient

@@ -18,3 +18,4 @@ export * from './git';
 export * from './prices';
 export * from './mobile';
 export * from './deploy';
+export * from './telegram';

@@ -5,9 +5,10 @@ import { GithubIcon } from '@/components/icons';
 import { McpServersSection } from '@/components/integrations/mcp-servers';
 import { PmsConnectionsSection } from '@/components/integrations/pms-connections';
 import { SheetSourcesSection } from '@/components/integrations/sheet-sources';
+import { TelegramSection } from '@/components/integrations/telegram-section';
 import { PageHeader } from '@/components/shell/page-header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { FileSpreadsheet, SquareKanban, Server } from 'lucide-react';
+import { FileSpreadsheet, MessageCircle, SquareKanban, Server } from 'lucide-react';
 
 export default function IntegrationsPage() {
   return (
@@ -17,6 +18,21 @@ export default function IntegrationsPage() {
         description="Connections AI Harness uses on your behalf. Credentials are encrypted and stay on this machine."
       />
       <div className="space-y-6">
+        <Card className="shadow-xs">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <MessageCircle className="size-4" /> Telegram
+            </CardTitle>
+            <CardDescription>
+              Follow progress from your phone: get a message when a task needs you, an agent action
+              needs approval, a task finishes or a deploy goes live — and answer, approve, retry,
+              plan or deploy right from the chat.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <TelegramSection />
+          </CardContent>
+        </Card>
         <Card className="shadow-xs">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
