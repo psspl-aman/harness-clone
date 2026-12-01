@@ -2,6 +2,9 @@ import type {
   AgentRunResultDto,
   ApiError,
   CommandSuggestionDto,
+  DeployConfigInput,
+  DeployOverviewDto,
+  DeploymentDto,
   GitActionResultDto,
   GitBranchDetailDto,
   GitCreateBranchInput,
@@ -347,6 +350,20 @@ export const api = {
         input,
       ),
   },
+  deploy: {
+    overview: (projectId: string) =>
+      request<DeployOverviewDto>('GET', `/api/projects/${projectId}/deploy`),
+    saveConfig: (projectId: string, input: DeployConfigInput) =>
+      request<DeployOverviewDto>('PUT', `/api/projects/${projectId}/deploy/config`, input),
+    removeConfig: (projectId: string) =>
+      request<DeployOverviewDto>('DELETE', `/api/projects/${projectId}/deploy/config`),
+    start: (projectId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy`),
+    cancel: (projectId: string, deploymentId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
+    log: (projectId: string, deploymentId: string) =>
+      request<{ log: string }>('GET', `/api/projects/${projectId}/deploy/${deploymentId}/log`),
+  },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),
     start: (projectId: string, input: StartRunInput = {}) =>
@@ -537,6 +554,7 @@ export const qk = {
     ['task-detail', taskId, part] as const,
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
+  deploy: (projectId: string) => ['deploy', projectId] as const,
   mobileDevices: ['mobile-devices'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,

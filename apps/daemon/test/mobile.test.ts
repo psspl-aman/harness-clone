@@ -101,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('running a Flutter app on a device
       await new Promise((r) => setTimeout(r, 30));
     }
   };
-  const start = (payload: unknown = {}) =>
+  const start = (payload: Record<string, unknown> = {}) =>
     t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start`, payload });
 
   beforeEach(async () => {

@@ -27,6 +27,7 @@ import type { DocsService } from './services/docs';
 import type { SafetyService } from './services/safety';
 import type { GitManager } from './services/git-manager';
 import type { MobileService } from './services/mobile/mobile-service';
+import type { DeployService } from './services/deploy-service';
 
 /** Everything route handlers and services need; built once in `buildApp`. */
 export interface AppContext {
@@ -50,6 +51,7 @@ export interface AppContext {
   errors: ErrorService;
   runner: RunService;
   mobile: MobileService;
+  deploys: DeployService;
   files: FileService;
   mcp: McpService;
   pms: PmsService;

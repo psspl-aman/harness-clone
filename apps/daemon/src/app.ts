@@ -5,9 +5,11 @@ import { registerPipelineRoutes } from './routes/pipeline';
 import { registerUsageRoutes } from './routes/usage';
 import { registerRuntimeRoutes } from './routes/runtime';
 import { registerMobileRoutes } from './routes/mobile';
+import { registerDeployRoutes } from './routes/deploy';
 import { ErrorService } from './services/errors/error-service';
 import { RunService } from './services/run-service';
 import { MobileService } from './services/mobile/mobile-service';
+import { DeployService } from './services/deploy-service';
 import { FileService } from './services/files';
 import { registerIntegrationRoutes } from './routes/integrations';
 import { McpService } from './services/mcp/mcp-service';
@@ -64,6 +66,8 @@ export interface BuildOptions {
   orchestrator?: { autoStart?: boolean };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
+  /** How often auto deploy looks for new commits (0 = only on git/task events). */
+  deploy?: { pollMs?: number };
 }
 
 export interface BuiltApp {
@@ -219,6 +223,16 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   errorService.setTaskFixer((id) => orchestrator.fixFailed(id));
   const runner = new RunService(dbHandle.db, bus, terminals, projects, errorService);
   runner.attach();
+  const deploys = new DeployService({
+    db: dbHandle.db,
+    bus,
+    terminals,
+    secrets,
+    github,
+    errors: errorService,
+    home: config.home,
+  });
+  deploys.attach(opts.deploy?.pollMs ?? (process.env.NODE_ENV === 'test' ? 0 : 20_000));
   const mcp = new McpService(dbHandle.db, bus, secrets);
   const pms = new PmsService({
     db: dbHandle.db,
@@ -304,6 +318,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     errors: errorService,
     runner,
     mobile: new MobileService(),
+    deploys,
     files,
     docs: new DocsService(dbHandle.db, files),
     safety,
@@ -348,6 +363,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerUsageRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
   registerMobileRoutes(app, ctx);
+  registerDeployRoutes(app, ctx);
   registerIntegrationRoutes(app, ctx);
   registerMemoryDocsRoutes(app, ctx);
   registerSafetyRoutes(app, ctx);
@@ -370,6 +386,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     safety.stop();
     await planner.stop();
     await engineRegistry.stop();
+    deploys.close();
     runner.stopAll();
     terminals.closeAll();
     await projects.drain();
