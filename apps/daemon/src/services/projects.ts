@@ -32,6 +32,7 @@ import type { FsService } from './fs';
 import { currentBranch, initRepo, isRepoRoot } from './git';
 import type { GithubService } from './github';
 import { analyzeProject, stackFromReport } from './onboarding/analyzer';
+import { isFlutterProject } from './mobile/flutter';
 
 type ProjectRow = typeof projects.$inferSelect;
 
@@ -108,6 +109,7 @@ export class ProjectService {
       onboardedAt: row.onboardedAt,
       onboardingReport: row.onboardingReport ?? null,
       hasStaticSite: !row.commands.run && existsSync(join(row.localPath, 'index.html')),
+      isFlutter: isFlutterProject(row.localPath),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
       effort: settings?.effort ?? null,
