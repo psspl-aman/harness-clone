@@ -1,4 +1,4 @@
-import type { AnyAppEvent, PlannerTask } from '@ai-harness/shared';
+import type { AnyAppEvent, BrowserCheckDto, PlannerTask } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -94,9 +94,17 @@ const pt = (ref: string, title: string, dependsOn: string[] = []): PlannerTask =
   suggestedEngines: {},
 });
 
+/** Browser-check results to return, in order; empty → skipped (the unit-test default). */
+let browserResults: BrowserCheckDto[] = [];
+
 async function setupApp(home?: string) {
+  browserResults = [];
   t = await createTestApp(home ? { AI_HARNESS_HOME: home } : {}, {
-    orchestrator: { autoStart: false },
+    orchestrator: {
+      autoStart: false,
+      browserCheck: async () =>
+        browserResults.shift() ?? { status: 'skipped', reason: 'Not scripted', at: Date.now() },
+    },
   });
   events.length = 0;
   t.ctx.bus.subscribe((e) => events.push(e));
@@ -337,6 +345,61 @@ describe('pipeline: fix loops', () => {
       { severity: 'major', body: 'Add a test' },
     ]);
     expect(existsSync(join(repo, 'test/a.test.txt'))).toBe(true);
+  });
+
+  it('sends a page that fails the browser check to the Fixer, with the errors', async () => {
+    await setProject({ commands: { run: 'npm run dev' } });
+    const failed: BrowserCheckDto = {
+      status: 'failed',
+      url: 'http://localhost:5173/',
+      httpStatus: 200,
+      errors: ['Uncaught error: board is undefined'],
+      consoleErrors: [],
+      screenshot: false,
+      at: Date.now(),
+    };
+    browserResults = [failed, { ...failed, status: 'passed', errors: [] }];
+    script(
+      developer('SA-1', { 'src/a.txt': 'a' }),
+      reviewer(),
+      tester(),
+      role('Fixer', 'Defined the board.', { writeFiles: { 'src/a.txt': 'fixed' } }),
+      documenter(),
+    );
+    const { planId, tasks } = plan(pt('T1', 'Board'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+    expect(task(id)).toMatchObject({
+      status: 'DONE',
+      pipeline: { fixLoops: 1, browserCheck: { status: 'passed' } },
+    });
+    expect(t.ctx.tasks.history(id).map((h) => h.reason)).toContain(
+      'The app failed the browser check',
+    );
+    const fixer = agent.calls().find((c) => c.stdin.includes('# Role: Fixer'))!;
+    expect(fixer.stdin).toContain('Uncaught error: board is undefined');
+  });
+
+  it('skips the browser check when it is turned off for the project', async () => {
+    await setProject({ commands: { run: 'npm run dev' }, pipeline: { browserCheck: false } });
+    browserResults = [
+      {
+        status: 'failed',
+        url: '',
+        httpStatus: null,
+        errors: ['x'],
+        consoleErrors: [],
+        screenshot: false,
+        at: 0,
+      },
+    ];
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    expect(task(tasks[0]!.id)).toMatchObject({ status: 'DONE', pipeline: { browserCheck: null } });
+    expect(browserResults).toHaveLength(1); // never asked
   });
 
   it("verifies with the project's own commands, not just the Tester's word", async () => {
@@ -873,6 +936,115 @@ describe('pipeline: failures and pauses', () => {
     expect(task(tasks[0]!.id).status).toBe('DONE');
     const runs = t.ctx.db.select().from(agentRuns).where(eq(agentRuns.taskId, tasks[0]!.id)).all();
     expect(new Set(runs.map((r) => r.engineId))).toEqual(new Set(['claude-code']));
+  });
+});
+
+describe('pipeline: spend cap', () => {
+  it('stops a task at its spend cap, and retrying allows the same amount again', async () => {
+    // Each fake run reports $0.01: the cap lets the Developer run, then stops the task.
+    expect(
+      (await setProject({ pipeline: { maxTaskCostUsd: 0.01 } })).json().pipeline.maxTaskCostUsd,
+    ).toBe(0.01);
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+    expect(task(id).status).toBe('NEEDS_HUMAN');
+    expect(task(id).statusReason).toMatch(
+      /reaching its \$0\.01 spend cap — retry to allow another \$0\.01/,
+    );
+
+    // Retrying grants another $0.01: one more run (the Reviewer), then it stops again.
+    await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/retry` });
+    await t.ctx.orchestrator.idle();
+    expect(task(id).status).toBe('NEEDS_HUMAN');
+    expect(task(id).statusReason).toMatch(/\$0\.02 spend cap/);
+
+    // Lifting the cap lets it finish.
+    await setProject({ pipeline: { maxTaskCostUsd: null } });
+    await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/retry` });
+    await t.ctx.orchestrator.idle();
+    expect(task(id).status).toBe('DONE');
+  });
+
+  it('warns once when a project passes 80% of its monthly budget', async () => {
+    const warnings: string[] = [];
+    t.ctx.bus.subscribe((e) => {
+      if (e.type === 'notification' && /monthly budget used/.test(e.payload.title))
+        warnings.push(e.payload.title);
+    });
+    script(
+      developer('SA-1', { 'src/a.txt': 'a' }),
+      reviewer(),
+      tester(),
+      documenter(),
+      developer('SA-2', { 'src/b.txt': 'b' }),
+    );
+    const first = plan(pt('T1', 'A'));
+    await approveAll(first.planId);
+    await t.ctx.orchestrator.idle();
+    const cost = (await t.app.inject({ url: `/api/projects/${projectId}/cost` })).json();
+    const spent = cost.summary.totals.costUsd as number;
+    expect(spent).toBeGreaterThan(0);
+    // A budget the first task used 90% of: the next task still starts, with one warning.
+    await setProject({ pipeline: { monthlyBudgetUsd: spent / 0.9 } });
+    const second = plan(pt('T2', 'B'));
+    await approveAll(second.planId);
+    await t.ctx.orchestrator.tick();
+    await t.ctx.orchestrator.tick();
+    expect(warnings).toEqual(['90% of the monthly budget used']);
+    expect(task(second.tasks[0]!.id).statusReason ?? '').not.toMatch(/Monthly budget reached/);
+  });
+});
+
+describe('revert a merged task', () => {
+  const revert = (id: string) => t.app.inject({ method: 'POST', url: `/api/tasks/${id}/revert` });
+
+  it('undoes the merge with a revert commit, keeping unrelated uncommitted work', async () => {
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+    expect(git(repo, 'show', 'main:src/a.txt')).toBe('a');
+    writeFileSync(join(repo, 'notes.txt'), 'mine');
+
+    const res = await revert(id);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().pipeline).toMatchObject({ revertible: false, reverted: { branch: 'main' } });
+    expect(git(repo, 'log', '-1', '--format=%s', 'main')).toBe('Revert SA-1: A');
+    expect(existsSync(join(repo, 'src/a.txt'))).toBe(false);
+    expect(readFileSync(join(repo, 'notes.txt'), 'utf8')).toBe('mine');
+    expect((await revert(id)).statusCode).toBe(409);
+  });
+
+  it('refuses when later work builds on it or your uncommitted files overlap', async () => {
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+
+    // Your uncommitted edit to the same file: refused, nothing touched.
+    writeFileSync(join(repo, 'src/a.txt'), 'my edit');
+    const dirty = await revert(id);
+    expect(dirty.statusCode).toBe(409);
+    expect(dirty.json().error.message).toContain('src/a.txt');
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('my edit');
+    git(repo, 'checkout', '--', 'src/a.txt');
+
+    // A later commit changes the same lines: refused as a conflict.
+    const before = git(repo, 'rev-parse', 'main');
+    writeFileSync(join(repo, 'src/a.txt'), 'a, then more');
+    git(repo, ...GIT_ID, 'commit', '-qam', 'build on A');
+    const later = git(repo, 'rev-parse', 'main');
+    expect(later).not.toBe(before);
+    const conflicting = await revert(id);
+    expect(conflicting.statusCode).toBe(409);
+    expect(conflicting.json().error.code).toBe('REVERT_CONFLICT');
+    expect(git(repo, 'rev-parse', 'main')).toBe(later);
+    expect(git(repo, 'status', '--porcelain')).toBe('');
   });
 });
 

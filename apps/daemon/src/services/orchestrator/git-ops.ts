@@ -203,11 +203,19 @@ export function listFiles(files: string[], max = 3): string {
 
 type MergeTree = { status: 'clean'; tree: string } | { status: 'conflict'; files: string[] };
 
-/** Compute the merge of `branch` into `working` without touching any working tree. */
-async function mergeTree(repo: string, working: string, branch: string): Promise<MergeTree> {
-  const mt = await git(repo, ['merge-tree', '--write-tree', '--name-only', working, branch], {
-    allowFail: true,
-  });
+/**
+ * Compute the merge of `branch` into `working` without touching any working tree. With `base`,
+ * a three-way merge from that commit instead of the merge base (how a revert is computed).
+ */
+async function mergeTree(
+  repo: string,
+  working: string,
+  branch: string,
+  base?: string,
+): Promise<MergeTree> {
+  const args = ['merge-tree', '--write-tree', '--name-only'];
+  if (base) args.push(`--merge-base=${base}`);
+  const mt = await git(repo, [...args, working, branch], { allowFail: true });
   const [tree, ...rest] = mt.out.split('\n');
   if (mt.code === 1) {
     // Conflicted paths are listed until the first blank line; messages follow.
@@ -257,16 +265,8 @@ export async function mergeIntoWorking(
 
   const checkout = await checkoutOf(repo, working);
   if (checkout) {
-    const local = await uncommittedPaths(checkout);
-    if (local.length) {
-      const changes = new Set(
-        (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', merged.tree])).out
-          .split('\0')
-          .filter(Boolean),
-      );
-      const overlap = local.filter((f) => changes.has(f));
-      if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
-    }
+    const overlap = await overlapWithLocal(checkout, merged.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
     const r = await git(
       checkout,
       [...(await identityArgs(checkout)), 'merge', '--no-ff', '--no-edit', '-m', message, branch],
@@ -298,6 +298,60 @@ export async function mergeIntoWorking(
     ])
   ).out.trim();
   await git(repo, ['update-ref', `refs/heads/${working}`, commit, old]);
+  return { status: 'merged', commit };
+}
+
+/** Uncommitted files in `checkout` that moving HEAD to `tree` would change. */
+async function overlapWithLocal(checkout: string, tree: string): Promise<string[]> {
+  const local = await uncommittedPaths(checkout);
+  if (!local.length) return [];
+  const changes = new Set(
+    (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', tree])).out
+      .split('\0')
+      .filter(Boolean),
+  );
+  return local.filter((f) => changes.has(f));
+}
+
+/**
+ * Undo a merge commit on the working branch with a new revert commit. Computed with
+ * `git merge-tree` first (nothing is touched on a conflict). When the branch is checked out,
+ * it moves by fast-forward, so your unrelated uncommitted (and staged) work stays as it is.
+ */
+export async function revertMerge(
+  repo: string,
+  mergeCommit: string,
+  working: string,
+  message: string,
+): Promise<MergeOutcome> {
+  const head = await revParse(repo, `refs/heads/${working}`);
+  if (!head) throw new Error(`Branch ${working} not found`);
+  if (!(await isAncestor(repo, mergeCommit, head)))
+    throw new Error(`${working} no longer contains merge ${mergeCommit.slice(0, 7)}`);
+  // Revert = three-way merge with the merge commit as base and its first parent as "theirs".
+  const result = await mergeTree(repo, working, `${mergeCommit}^1`, mergeCommit);
+  if (result.status === 'conflict') return result;
+  const commit = (
+    await git(repo, [
+      ...(await identityArgs(repo)),
+      'commit-tree',
+      result.tree,
+      '-p',
+      head,
+      '-m',
+      message,
+    ])
+  ).out.trim();
+  const checkout = await checkoutOf(repo, working);
+  if (checkout) {
+    const overlap = await overlapWithLocal(checkout, result.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
+    const r = await git(checkout, ['merge', '--ff-only', '--quiet', commit], { allowFail: true });
+    if (r.code !== 0)
+      throw new Error(`Could not update ${working}: ${(r.err || r.out).trim().split('\n').at(-1)}`);
+  } else {
+    await git(repo, ['update-ref', `refs/heads/${working}`, commit, head]);
+  }
   return { status: 'merged', commit };
 }
 

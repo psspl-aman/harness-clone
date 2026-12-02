@@ -334,6 +334,10 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
     mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
     /** Push the working branch after each local merge; null uses the global setting. */
     autoPush: z.boolean().nullable(),
+    /** Browser check after tests; null uses the global setting. */
+    browserCheck: z.boolean().nullable(),
+    /** Per-task spend cap (USD); null uses the global cap. */
+    maxTaskCostUsd: z.number().nullable(),
     fallbackEnabled: z.boolean(),
     engineFallback: z.record(z.string(), z.string()),
     paused: z.boolean(),
@@ -367,6 +371,10 @@ export const UpdateProjectInputSchema = z
         mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
         /** null clears the override (back to the global setting). */
         autoPush: z.boolean().nullable(),
+        /** null clears the override (back to the global setting). */
+        browserCheck: z.boolean().nullable(),
+        /** null clears the override (back to the global per-task cap). */
+        maxTaskCostUsd: z.number().min(0).max(100_000).nullable(),
         fallbackEnabled: z.boolean(),
         engineFallback: z.record(z.string().max(80), z.string().max(80)),
         /** null clears the override (back to the global routing setting). */

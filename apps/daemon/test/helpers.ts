@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildApp, type BuildOptions, type BuiltApp } from '../src/app';
 import { loadConfig } from '../src/config';
+import type { BrowserChecker } from '../src/services/orchestrator/browser-check';
 import { makeFakeCli, type FakeCli, type FakeResponse } from './fake-cli';
 
 export interface TestApp extends BuiltApp {
@@ -11,6 +12,12 @@ export interface TestApp extends BuiltApp {
 }
 
 /** Fresh daemon backed by a throwaway AI_HARNESS_HOME. */
+const skipBrowserCheck: BrowserChecker = async () => ({
+  status: 'skipped',
+  reason: 'Browser checks are off in unit tests.',
+  at: Date.now(),
+});
+
 export async function createTestApp(
   env: Record<string, string> = {},
   opts: BuildOptions = {},
@@ -25,6 +32,8 @@ export async function createTestApp(
   const built = await buildApp(config, {
     ...opts,
     github: { ghCommand: '/nonexistent/gh', ...opts.github },
+    // Never start real apps or browsers in unit tests; tests that need it pass their own.
+    orchestrator: { browserCheck: skipBrowserCheck, ...opts.orchestrator },
   });
   return {
     ...built,

@@ -74,6 +74,8 @@ export default function SettingsPage() {
     if (edits.effort !== settings.data.effort) d = { ...d, effort: edits.effort };
     if (edits.monthlyBudgetUsd !== settings.data.monthlyBudgetUsd)
       d = { ...d, monthlyBudgetUsd: edits.monthlyBudgetUsd };
+    if (edits.maxTaskCostUsd !== settings.data.maxTaskCostUsd)
+      d = { ...d, maxTaskCostUsd: edits.maxTaskCostUsd };
     return d;
   }, [edits, settings.data]);
   const dirty = patch !== undefined;
@@ -187,8 +189,18 @@ export default function SettingsPage() {
               value={draft.monthlyBudgetUsd ?? 0}
               min={0}
               max={1_000_000}
-              hint="Estimated and reported costs both count. 0 turns the cap off."
+              hint="Estimated and reported costs both count. 0 turns the cap off. You’re warned once at 80%."
               onChange={(v) => set('monthlyBudgetUsd', v > 0 ? v : null)}
+            />
+            <NumberField
+              id="maxTaskCostUsd"
+              label="Spend cap per task"
+              suffix="USD / task"
+              value={draft.maxTaskCostUsd ?? 0}
+              min={0}
+              max={100_000}
+              hint="When one task’s agent runs reach this, it stops and waits for you. Retrying allows the same amount again. 0 = no cap."
+              onChange={(v) => set('maxTaskCostUsd', v > 0 ? v : null)}
             />
           </Section>
 
@@ -242,6 +254,13 @@ export default function SettingsPage() {
                 { value: 'pull_request', label: 'Open a GitHub PR' },
               ]}
               onChange={(v) => set('pipeline', { mergeStrategy: v })}
+            />
+            <SwitchField
+              id="browserCheck"
+              label="Check the app in a browser"
+              hint="After the tests pass, start the app from the task’s branch and open it in headless Chromium. Load errors go to the Fixer. Projects with a run command only; adds about 10–60 s per task."
+              checked={draft.pipeline.browserCheck}
+              onChange={(v) => set('pipeline', { browserCheck: v })}
             />
             <SwitchField
               id="autoPushWorkingBranch"

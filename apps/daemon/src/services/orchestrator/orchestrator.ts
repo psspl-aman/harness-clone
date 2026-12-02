@@ -16,6 +16,7 @@ import {
   type DocOutput,
   type FixSource,
   type PermissionProfile,
+  type BrowserCheckDto,
   type PipelineState,
   type PipelineStatusDto,
   type ReviewDto,
@@ -59,6 +60,7 @@ import type { RunRecorder } from '../runs';
 import type { MemoryService } from '../memory';
 import type { SettingsService } from '../settings';
 import type { TaskService } from '../tasks';
+import { formatBrowserCheck, type BrowserChecker } from './browser-check';
 import * as gitops from './git-ops';
 import {
   conflictPrompt,
@@ -109,6 +111,12 @@ interface RoleOutcome<T> {
   invalid: string[] | null;
 }
 
+/** Share of the monthly budget at which a one-time warning is sent. */
+const BUDGET_WARN_SHARE = 0.8;
+const positive = (n: number | null | undefined): number | null => (n && n > 0 ? n : null);
+/** Dollars for messages: cents, or the significant digits of amounts under 10 cents. */
+const usd = (n: number): string => (n >= 0.1 ? n.toFixed(2) : String(Number(n.toPrecision(2))));
+
 export interface OrchestratorDeps {
   db: Db;
   bus: EventBus;
@@ -133,6 +141,8 @@ export interface OrchestratorDeps {
    * working branch after a merge when auto-push is on; without it, auto-push is skipped.
    */
   publish?: (projectId: string, branch: string) => Promise<void>;
+  /** Opens the running app in a headless browser after tests pass; without it, skipped. */
+  browserCheck?: BrowserChecker;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -146,6 +156,8 @@ export interface OrchestratorDeps {
  */
 export class Orchestrator {
   private readonly drivers = new Map<string, Driver>();
+  /** Month (YYYY-M) each project was last warned about nearing its budget. */
+  private readonly budgetWarned = new Map<string, string>();
   private readonly mergeLocks = new Map<string, Promise<unknown>>();
   private ticking: Promise<void> | null = null;
   private tickAgain = false;
@@ -405,6 +417,8 @@ export class Orchestrator {
     const budget = this.budgetFor(projectId);
     if (budget !== null && queued.length) {
       const spent = this.monthToDateCostUsd(projectId);
+      if (spent >= budget * BUDGET_WARN_SHARE && spent < budget)
+        this.warnBudget(projectId, spent, budget);
       if (spent >= budget) {
         const reason = `Monthly budget reached ($${spent.toFixed(2)} of $${budget.toFixed(2)}) — raise it in project settings to continue`;
         for (const t of queued) {
@@ -638,7 +652,10 @@ export class Orchestrator {
     const checks = await runProjectChecks(task.worktreePath!, project.commands, checkOpts);
     if (signal.aborted) return;
     const ranChecks = checks.steps.length > 0;
-    const passed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
+    const checksPassed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
+    const browser = checksPassed ? await this.checkInBrowser(task, project, cfg, signal) : null;
+    if (signal.aborted) return;
+    const passed = checksPassed && browser?.status !== 'failed';
     // Only worth asking whether the tests catch the change once they pass at all.
     const failBefore: TestsCatchChangeResult | null =
       passed && cfg.checkTestsFailWithoutChange
@@ -658,6 +675,7 @@ export class Orchestrator {
       ranChecks
         ? `## AI Harness checks\n${formatChecks(checks.steps)}`
         : '## AI Harness checks\nNo build/test commands are configured for this project — relying on the Tester’s report.',
+      browser ? formatBrowserCheck(browser) : '',
       failBefore ? formatTestsCatchChange(failBefore) : '',
       agent.failures.length
         ? `## Failures reported by the Tester\n${agent.failures.map((f) => `- ${f}`).join('\n')}`
@@ -666,11 +684,13 @@ export class Orchestrator {
       .filter(Boolean)
       .join('\n\n');
     const summary =
-      ranChecks && !checks.ok && agent.passed
-        ? `${agent.summary}\n\nAI Harness's own checks failed: \`${checks.steps.at(-1)!.command}\` exited ${checks.steps.at(-1)!.exitCode}.`
-        : missed
-          ? `${agent.summary}\n\nThe tests also pass without this task's change, so they don't test it.`
-          : agent.summary;
+      browser?.status === 'failed'
+        ? `${agent.summary}\n\nThe browser check failed: ${browser.errors[0] ?? 'the page has errors'}`
+        : ranChecks && !checks.ok && agent.passed
+          ? `${agent.summary}\n\nAI Harness's own checks failed: \`${checks.steps.at(-1)!.command}\` exited ${checks.steps.at(-1)!.exitCode}.`
+          : missed
+            ? `${agent.summary}\n\nThe tests also pass without this task's change, so they don't test it.`
+            : agent.summary;
     const id = newId('test');
     this.d.db
       .insert(testResults)
@@ -692,7 +712,11 @@ export class Orchestrator {
     this.patchState(task.id, { lastTestResultId: id });
     if (!passed) {
       this.patchState(task.id, { fixSource: 'tests' });
-      this.advance(task.id, 'FIXING', 'Tests or build failed');
+      this.advance(
+        task.id,
+        'FIXING',
+        browser?.status === 'failed' ? 'The app failed the browser check' : 'Tests or build failed',
+      );
       this.notify(
         task,
         'warning',
@@ -720,6 +744,34 @@ export class Orchestrator {
       testsPassedAt: await gitops.revParse(task.worktreePath!, 'HEAD'),
     });
     await this.reviewTests(this.row(task.id), driver, project);
+  }
+
+  /**
+   * Start the app from the task's worktree and open it in a headless browser. Only for projects
+   * with a run command and the check on; the result (and screenshot) is kept on the task.
+   */
+  private async checkInBrowser(
+    task: TaskRow,
+    project: ProjectRow,
+    cfg: { browserCheck: boolean },
+    signal: AbortSignal,
+  ): Promise<BrowserCheckDto | null> {
+    const command = project.commands.run?.trim();
+    if (!cfg.browserCheck || !command || !this.d.browserCheck) return null;
+    const result = await this.d.browserCheck({
+      cwd: task.worktreePath!,
+      command,
+      env: this.d.projectEnv?.(task.projectId, 'checks') ?? {},
+      screenshotPath: this.browserScreenshotPath(task.id),
+      signal,
+    });
+    this.patchState(task.id, { browserCheck: result });
+    return result;
+  }
+
+  /** Where a task's latest browser-check screenshot is kept (outside the repo). */
+  browserScreenshotPath(taskId: string): string {
+    return join(this.d.home, 'artifacts', 'browser-checks', `${taskId}.png`);
   }
 
   /** The Reviewer checks the passing tests themselves: do they really test the task? */
@@ -1099,6 +1151,48 @@ export class Orchestrator {
     this.schedule();
   }
 
+  /**
+   * Undo a merged task on the branch it merged into, with a revert commit. Refused (nothing
+   * changed) when it would conflict with later work or with your uncommitted files.
+   */
+  async revert(taskId: string): Promise<void> {
+    const t = this.row(taskId);
+    const { mergeCommit, mergedInto, reverted } = t.pipelineState;
+    if (reverted) throw conflict(`${t.key} is already reverted`);
+    if (t.status !== 'DONE' || !mergeCommit || !mergedInto)
+      throw conflict(
+        `${t.key} wasn’t merged here${t.pullRequestUrl ? ' (it went through a pull request — revert it on GitHub)' : ''}, so there’s nothing to revert`,
+      );
+    const project = this.project(t.projectId);
+    const outcome = await this.withMergeLock(t.projectId, () =>
+      gitops.revertMerge(
+        project.localPath,
+        mergeCommit,
+        mergedInto,
+        `Revert ${t.key}: ${t.title}\n\nThis reverts merge ${mergeCommit}.\nReverted with AI Harness.`,
+      ),
+    );
+    if (outcome.status === 'conflict')
+      throw new AppError(
+        409,
+        'REVERT_CONFLICT',
+        `Later changes on ${mergedInto} build on ${t.key}${outcome.files.length ? ` (${gitops.listFiles(outcome.files)})` : ''}, so it can’t be reverted automatically. Nothing was changed.`,
+        { files: outcome.files },
+      );
+    if (outcome.status === 'dirty')
+      throw conflict(
+        `Your uncommitted changes to ${gitops.listFiles(outcome.files)} in ${outcome.path} overlap with ${t.key}. Commit or discard them, then revert.`,
+      );
+    this.patchState(taskId, {
+      reverted: { commit: outcome.commit, branch: mergedInto, at: Date.now() },
+    });
+    this.d.tasks.touch(taskId);
+    this.d.bus.emit('project.git', { projectId: t.projectId, action: 'revert' }, [
+      Topics.project(t.projectId),
+    ]);
+    this.notify(t, 'success', `${t.key} reverted`, `Undone on ${mergedInto}.`);
+  }
+
   retry(taskId: string): void {
     const t = this.row(taskId);
     if (t.status !== 'FAILED' && t.status !== 'NEEDS_HUMAN')
@@ -1113,6 +1207,15 @@ export class Orchestrator {
       t.resumeToStatus && ACTIVE_STATUSES.includes(t.resumeToStatus) ? t.resumeToStatus : 'QUEUED';
     if (to === 'FIXING')
       this.d.db.update(tasks).set({ fixLoopCount: 0 }).where(eq(tasks.id, taskId)).run();
+    // Stopped at its spend cap: retrying is your OK to spend the same amount again.
+    if (t.pipelineState.costCapHit) {
+      const cap = this.projectConfig(t.projectId).maxTaskCostUsd ?? 0;
+      this.patchState(
+        taskId,
+        { costCapHit: false, costAllowanceUsd: (t.pipelineState.costAllowanceUsd ?? 0) + cap },
+        false,
+      );
+    }
     this.d.tasks.transition(taskId, to, 'Retried by you', 'user');
     this.d.db.update(tasks).set({ resumeToStatus: null }).where(eq(tasks.id, taskId)).run();
     this.patchState(taskId, { lastError: null });
@@ -1377,6 +1480,7 @@ export class Orchestrator {
     let failures = 0;
     for (let attempt = 1; ; attempt++) {
       if (signal.aborted) return null;
+      if (this.stopAtCostCap(task)) return null;
       const notes = this.row(task.id).pipelineState.notes ?? [];
       if (driver.steering && notes.length) {
         const list = notes.map((n) => `- ${n}`).join('\n');
@@ -2204,6 +2308,59 @@ export class Orchestrator {
     return this.d.settings.get().effort ?? null;
   }
 
+  /** This task's recorded agent spend (USD), across every run and engine. */
+  private taskCostUsd(taskId: string): number {
+    return (
+      this.d.db
+        .select({ c: sql<number>`coalesce(sum(${usageRecords.costUsd}), 0)` })
+        .from(usageRecords)
+        .where(eq(usageRecords.taskId, taskId))
+        .get()?.c ?? 0
+    );
+  }
+
+  /**
+   * Before each agent run: stop the task (Needs human) once it has spent its cap plus any
+   * allowance granted by retrying. Returns true when it stopped.
+   */
+  private stopAtCostCap(task: TaskRow): boolean {
+    const cap = this.projectConfig(task.projectId).maxTaskCostUsd;
+    if (cap === null) return false;
+    const current = this.row(task.id);
+    const limit = cap + (current.pipelineState.costAllowanceUsd ?? 0);
+    const spent = this.taskCostUsd(task.id);
+    if (spent < limit) return false;
+    this.d.db
+      .update(tasks)
+      .set({ resumeToStatus: current.status })
+      .where(eq(tasks.id, task.id))
+      .run();
+    this.needsHuman(
+      current,
+      `Spent $${usd(spent)}, reaching its $${usd(limit)} spend cap — retry to allow another $${usd(cap)}, or raise the cap in project settings`,
+      { costCapHit: true },
+    );
+    return true;
+  }
+
+  /** Warn once per project and month when spend passes BUDGET_WARN_SHARE of the monthly budget. */
+  private warnBudget(projectId: string, spent: number, budget: number): void {
+    const d = new Date();
+    const month = `${d.getFullYear()}-${d.getMonth() + 1}`;
+    if (this.budgetWarned.get(projectId) === month) return;
+    this.budgetWarned.set(projectId, month);
+    this.d.bus.emit(
+      'notification',
+      {
+        level: 'warning',
+        title: `${Math.round((spent / budget) * 100)}% of the monthly budget used`,
+        message: `$${spent.toFixed(2)} of $${budget.toFixed(2)} this month. New tasks stop starting at the cap.`,
+        projectId,
+      },
+      [Topics.global, Topics.project(projectId)],
+    );
+  }
+
   /** Effective monthly budget (USD) for a project: its own cap, else the global cap, else null (off). */
   private budgetFor(projectId: string): number | null {
     const p = this.d.db
@@ -2313,6 +2470,8 @@ export class Orchestrator {
       requireHumanReview: ps?.requireHumanReview ?? s.pipeline.requireHumanReviewBeforeMerge,
       mergeStrategy: ps?.mergeStrategy ?? s.pipeline.mergeStrategy,
       autoPush: ps?.autoPush ?? s.pipeline.autoPushWorkingBranch,
+      browserCheck: ps?.browserCheck ?? s.pipeline.browserCheck,
+      maxTaskCostUsd: positive(ps?.maxTaskCostUsd ?? s.maxTaskCostUsd),
       checkTestsFailWithoutChange: s.pipeline.checkTestsFailWithoutChange,
       reviewTests: s.pipeline.reviewTests,
     };

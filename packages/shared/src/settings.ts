@@ -164,6 +164,12 @@ export const AppSettingsSchema = z.object({
      * isn't left only on this machine. A normal push: it never overwrites the remote.
      */
     autoPushWorkingBranch: z.boolean(),
+    /**
+     * After the tests pass, start the app from the task's branch, open it in headless Chromium
+     * and fail the step (→ Fixer) on load errors. Only projects with a run command; skipped
+     * when no browser is installed.
+     */
+    browserCheck: z.boolean(),
   }),
   health: z.object({
     engineCheckIntervalSec: z.number().int().min(15).max(3600),
@@ -198,6 +204,11 @@ export const AppSettingsSchema = z.object({
   /** Soft monthly spend cap (USD); when a project's month-to-date cost reaches it, new tasks don't start. 0/null = off. */
   monthlyBudgetUsd: z.number().min(0).max(1_000_000).nullable().default(null),
   /**
+   * Spend cap (USD) for a single task's agent runs. When a task reaches it, the task stops and
+   * waits for you (Needs human); retrying grants it the same amount again. null = no cap.
+   */
+  maxTaskCostUsd: z.number().min(0).max(100_000).nullable().default(null),
+  /**
    * USD per 1M tokens, keyed by model id (e.g. "gpt-5-codex") or engine id.
    * Used only when the CLI doesn't report a cost itself.
    */
@@ -224,6 +235,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     checkTestsFailWithoutChange: true,
     reviewTests: true,
     autoPushWorkingBranch: false,
+    browserCheck: true,
   },
   health: { engineCheckIntervalSec: 120 },
   quota: { probeInitialBackoffSec: 300, probeMaxBackoffSec: 3 * 3600, fallbackEnabled: false },
@@ -242,6 +254,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   effort: null,
   routing: DEFAULT_ROUTING,
   monthlyBudgetUsd: null,
+  maxTaskCostUsd: null,
 };
 
 export type DeepPartial<T> = T extends readonly unknown[]

@@ -27,6 +27,7 @@ import { PmsService } from './services/pms/pms-service';
 import { SheetService } from './services/sheets/sheet-service';
 import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
+import { createBrowserChecker, type BrowserChecker } from './services/orchestrator/browser-check';
 import { Orchestrator } from './services/orchestrator/orchestrator';
 import { PlannerService } from './services/planner/service';
 import type { TicketReference } from './services/planner/tickets';
@@ -67,7 +68,11 @@ import { WsGateway } from './ws/gateway';
 export interface BuildOptions {
   github?: GithubServiceOptions;
   engines?: { autoRefresh?: boolean; extraPath?: string[] };
-  orchestrator?: { autoStart?: boolean };
+  orchestrator?: {
+    autoStart?: boolean;
+    /** Replaces the headless-browser check after tests (tests pass a fake). */
+    browserCheck?: BrowserChecker;
+  };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
@@ -222,6 +227,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     // Late-bound: the git manager is built below and itself uses the orchestrator's merge lock.
     publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
+    browserCheck: opts.orchestrator?.browserCheck ?? createBrowserChecker(),
   });
   const gitManager: GitManager = new GitManager({
     db: dbHandle.db,

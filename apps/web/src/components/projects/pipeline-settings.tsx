@@ -155,6 +155,40 @@ export function PipelineSettingsCard({ project }: { project: ProjectDetail }) {
             </Select>
           </div>
           <div className="space-y-1.5">
+            <Label htmlFor="pp-task-cap">Spend cap per task ($)</Label>
+            <Input
+              id="pp-task-cap"
+              type="number"
+              min={0}
+              max={100000}
+              step={0.5}
+              placeholder={g?.maxTaskCostUsd ? `Default ($${g.maxTaskCostUsd})` : 'No cap'}
+              value={v.maxTaskCostUsd ?? ''}
+              onChange={(e) =>
+                set({ maxTaskCostUsd: e.target.value ? Number(e.target.value) : null })
+              }
+              className="h-8"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="pp-browser">Browser check</Label>
+            <Select
+              value={v.browserCheck === null ? DEFAULT : v.browserCheck ? 'on' : 'off'}
+              onValueChange={(x) => set({ browserCheck: x === DEFAULT ? null : x === 'on' })}
+            >
+              <SelectTrigger id="pp-browser" size="sm" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>
+                  Default ({g?.pipeline.browserCheck ? 'on' : 'off'})
+                </SelectItem>
+                <SelectItem value="on">Open the app after tests</SelectItem>
+                <SelectItem value="off">Skip it</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
             <Label htmlFor="pp-push">Push after merge</Label>
             <Select
               value={v.autoPush === null ? DEFAULT : v.autoPush ? 'on' : 'off'}

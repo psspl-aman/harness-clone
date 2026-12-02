@@ -33,6 +33,8 @@ import { eventLine, ROLE_VERB } from '@/lib/agent-events';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { BrowserCheckCard } from './browser-check-card';
+import { RevertTask } from './revert-task';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
@@ -233,7 +235,8 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
         </Banner>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <RevertTask task={task} />
         {running && (
           <Button
             size="sm"
@@ -578,7 +581,14 @@ export function PipelinePanel({
       <Stepper task={task} history={history} />
       {tab === 'activity' && <Activity taskId={task.id} />}
       {tab === 'changes' && <Changes taskId={task.id} />}
-      {tab === 'checks' && <ReviewsAndTests taskId={task.id} />}
+      {tab === 'checks' && (
+        <>
+          {task.pipeline.browserCheck && (
+            <BrowserCheckCard taskId={task.id} check={task.pipeline.browserCheck} />
+          )}
+          <ReviewsAndTests taskId={task.id} />
+        </>
+      )}
       {tab === 'report' && <Report taskId={task.id} />}
     </div>
   );

@@ -1,6 +1,12 @@
 'use client';
 
-import { planRemaining, spentNow, type PlanDto, type TaskDto } from '@ai-harness/shared';
+import {
+  planCostRemaining,
+  planRemaining,
+  spentNow,
+  type PlanDto,
+  type TaskDto,
+} from '@ai-harness/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   CheckCircle2,
@@ -25,7 +31,7 @@ import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { AddTaskDialog, EditPlanDialog, InstructionsDialog } from './dialogs';
 import { TaskDrawer } from './task-drawer';
-import { fmtMinutes } from './task-time';
+import { fmtCost, fmtMinutes } from './task-time';
 import { useNow } from '@/hooks/use-now';
 import { PipelineBar } from './pipeline-bits';
 import { TaskBoard, TaskGraph, TaskList } from './task-views';
@@ -59,6 +65,30 @@ function PlanEta({ projectId, tasks }: { projectId: string; tasks: TaskDto[] }) 
   );
 }
 
+/** Spend still expected for the plan, from the median cost of your finished tasks by size. */
+function PlanCost({ tasks }: { tasks: TaskDto[] }) {
+  const { costUsd, estimated, unknown } = planCostRemaining(
+    tasks.map((t) => ({ status: t.status, timing: t.timing, spentUsd: t.pipeline.costUsd })),
+  );
+  if (!estimated && !unknown) return null;
+  const open = estimated + unknown;
+  return (
+    <span
+      className="text-muted-foreground text-xs"
+      data-testid="plan-cost"
+      title={
+        estimated
+          ? `Based on the median cost of your finished tasks of the same size.${unknown ? ` ${unknown} of ${open} open tasks have no cost history yet and aren’t included.` : ''}`
+          : 'No cost history yet: estimates appear once you’ve finished a few tasks of each size.'
+      }
+    >
+      {estimated
+        ? `≈ ${fmtCost(costUsd)} to go${unknown ? ` (+${unknown} unestimated)` : ''}`
+        : 'cost: no history yet'}
+    </span>
+  );
+}
+
 function PlanSummary({ plan, tasks }: { plan: PlanDto; tasks: TaskDto[] }) {
   const [open, setOpen] = useState(false);
   const approved = tasks.filter((t) => t.status !== 'DRAFT').length;
@@ -78,6 +108,7 @@ function PlanSummary({ plan, tasks }: { plan: PlanDto; tasks: TaskDto[] }) {
           {approved}/{tasks.length} approved · {timeAgo(plan.updatedAt)}
         </span>
         <PlanEta projectId={plan.projectId} tasks={tasks} />
+        <PlanCost tasks={tasks} />
       </div>
       <p className="text-sm">{plan.goal}</p>
       {(details.length > 0 || plan.risks.length > 0 || plan.assumptions.length > 0) && (

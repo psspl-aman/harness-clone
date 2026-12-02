@@ -309,8 +309,12 @@ export const api = {
       request<PipelineStatusDto>('POST', `/api/projects/${projectId}/pipeline/resume`),
     task: (
       id: string,
-      action: 'pause' | 'resume' | 'cancel' | 'restart' | 'retry' | 'fix' | 'approve-merge',
+      action:
+        'pause' | 'resume' | 'cancel' | 'restart' | 'retry' | 'fix' | 'approve-merge' | 'revert',
     ) => request<TaskDto>('POST', `/api/tasks/${id}/${action}`),
+    /** The latest browser-check screenshot; `v` busts the cache when a new check ran. */
+    browserScreenshotUrl: (id: string, v: number) =>
+      `${DAEMON_URL}/api/tasks/${id}/browser-check.png?v=${v}`,
     steer: (id: string, message: string) =>
       request<TaskDto>('POST', `/api/tasks/${id}/steer`, { message }),
     requestChanges: (id: string, comments: string) =>

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { planRemaining, remainingMs, spentNow, type TaskTimingDto } from '../src/estimate';
+import {
+  planCostRemaining,
+  planRemaining,
+  remainingMs,
+  spentNow,
+  type TaskTimingDto,
+} from '../src/estimate';
 
 const MIN = 60_000;
 const timing = (estimateMin: number, spentMin = 0, runningSince: number | null = null) =>
@@ -44,5 +50,24 @@ describe('estimates', () => {
     expect(
       planRemaining([task('x', 'DONE', timing(5)), task('y', 'DRAFT', timing(5), ['x'])], 1),
     ).toEqual({ workMs: 5 * MIN, etaMs: 5 * MIN });
+  });
+});
+
+describe('plan cost', () => {
+  it('adds what open tasks still need, and counts the ones without history', () => {
+    const t = (status: string, estCostUsd: number | null, spentUsd = 0) => ({
+      status,
+      timing: { estCostUsd },
+      spentUsd,
+    });
+    expect(
+      planCostRemaining([
+        t('DRAFT', 1.5),
+        t('IN_DEVELOPMENT', 1, 0.4),
+        t('FIXING', 0.5, 0.9), // over its estimate: nothing more expected
+        t('APPROVED', null),
+        t('DONE', 2, 2),
+      ]),
+    ).toEqual({ costUsd: 2.1, estimated: 3, unknown: 1 });
   });
 });

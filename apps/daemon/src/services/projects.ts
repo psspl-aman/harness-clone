@@ -154,6 +154,8 @@ export class ProjectService {
         requireHumanReview: settings?.requireHumanReview ?? null,
         mergeStrategy: settings?.mergeStrategy ?? null,
         autoPush: settings?.autoPush ?? null,
+        browserCheck: settings?.browserCheck ?? null,
+        maxTaskCostUsd: settings?.maxTaskCostUsd ?? null,
         fallbackEnabled: settings?.fallbackEnabled ?? false,
         engineFallback: settings?.engineFallback ?? {},
         paused: settings?.pipelinePaused ?? false,

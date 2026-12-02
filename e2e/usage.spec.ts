@@ -99,9 +99,17 @@ test('project pipeline overrides and engine fallback', async ({ page, request })
   await page.goto(`/projects/${projects[0]!.id}`);
   await page.getByRole('tab', { name: 'Overview' }).click();
   await page.getByLabel('Max fix loops').fill('2');
+  await page.getByLabel('Spend cap per task ($)').fill('2.5');
+  await page.getByLabel('Browser check').click();
+  await page.getByRole('option', { name: 'Skip it' }).click();
   await page.getByLabel('Engine fallback').click();
   await page.getByRole('button', { name: 'Save' }).last().click();
   await expect(page.getByText('Pipeline settings saved')).toBeVisible();
   const p = await (await request.get(`${E2E.daemonUrl}/api/projects/${projects[0]!.id}`)).json();
-  expect(p.pipeline).toMatchObject({ maxFixLoops: 2, fallbackEnabled: true });
+  expect(p.pipeline).toMatchObject({
+    maxFixLoops: 2,
+    fallbackEnabled: true,
+    maxTaskCostUsd: 2.5,
+    browserCheck: false,
+  });
 });

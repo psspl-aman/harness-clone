@@ -143,6 +143,10 @@ export const projectSettings = sqliteTable('project_settings', {
   mergeStrategy: text('merge_strategy').$type<AppSettings['pipeline']['mergeStrategy']>(),
   /** Push the working branch after each local merge; null falls back to the global setting. */
   autoPush: bool('auto_push'),
+  /** Browser check after tests; null falls back to the global setting. */
+  browserCheck: bool('browser_check'),
+  /** Per-task spend cap (USD); null falls back to the global cap. */
+  maxTaskCostUsd: real('max_task_cost_usd'),
   /** e.g. { "claude-code": "codex" } — continue with Y when X is exhausted. */
   engineFallback: json<Record<string, string>>('engine_fallback')
     .notNull()

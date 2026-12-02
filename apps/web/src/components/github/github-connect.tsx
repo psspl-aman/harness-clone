@@ -107,7 +107,7 @@ export function GithubConnect({ compact = false }: { compact?: boolean }) {
       )}
       {/* Not a <form>: this renders inside the new-project wizard's form, and a nested form
           submits natively (reloading the page) instead of connecting. */}
-      <div className="space-y-2">
+      <div className="space-y-2" role="group" aria-label="GitHub token">
         <Label htmlFor="gh-token">Personal access token</Label>
         <div className="flex gap-2">
           <Input

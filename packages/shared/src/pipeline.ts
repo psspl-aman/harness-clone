@@ -23,6 +23,28 @@ export type FixSource = (typeof FIX_SOURCES)[number];
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
 
+/** Outcome of opening the app in a headless browser after the tests pass. */
+export type BrowserCheckDto =
+  | {
+      status: 'passed' | 'failed';
+      url: string;
+      /** HTTP status of the page, when it answered. */
+      httpStatus: number | null;
+      /** Uncaught page errors and failed loads: these fail the check. */
+      errors: string[];
+      /** Console errors: reported, but don't fail the check on their own. */
+      consoleErrors: string[];
+      /** A screenshot was saved (served from the task's browser-check endpoint). */
+      screenshot: boolean;
+      at: number;
+    }
+  | {
+      /** Didn't run: no run command, no browser installed, or the app never came up. */
+      status: 'skipped';
+      reason: string;
+      at: number;
+    };
+
 export interface PipelineState {
   /** Commit the task branch started from (diff base). */
   baseCommit?: string;
@@ -60,6 +82,14 @@ export interface PipelineState {
   quotaProbe?: number;
   /** Automatic resumes after an auth pause; capped so a broken credential can't loop. */
   authResumes?: number;
+  /** Stopped because the task reached its spend cap (cleared when you retry). */
+  costCapHit?: boolean;
+  /** Extra spend (USD) granted on top of the cap by retrying after it was hit. */
+  costAllowanceUsd?: number;
+  /** Latest browser check of the running app. */
+  browserCheck?: BrowserCheckDto | null;
+  /** Set when the task's merge was reverted on the working branch. */
+  reverted?: { commit: string; branch: string; at: number } | null;
   /** Set when resuming after a pause: continue the interrupted role's session. */
   resumeHint?: { role: AgentRole; sessionId: string | null; summary: string } | null;
   /** The PMS ticket changed while the task was in progress. */
@@ -83,6 +113,11 @@ export interface TaskPipelineDto {
   tokens: number;
   costUsd: number;
   lastError: string | null;
+  browserCheck: BrowserCheckDto | null;
+  /** The merge was undone by this revert commit. */
+  reverted: { commit: string; branch: string; at: number } | null;
+  /** Merged locally into the working branch, so it can be reverted. */
+  revertible: boolean;
 }
 
 // ─── Structured role outputs ─────────────────────────────────────────────────

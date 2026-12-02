@@ -12,6 +12,7 @@
  * the live process) so the behaviour is pure and testable on any host.
  */
 
+import { spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 type Env = Record<string, string | undefined>;
@@ -127,4 +128,23 @@ export function pathExts(
     .split(';')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+}
+
+/**
+ * Stop a child process and everything it started (dev servers fork workers). POSIX: the
+ * child must have been spawned with `detached: true` so it leads its own process group.
+ * Windows: `taskkill /T`. Safe to call more than once.
+ */
+export function killProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (platform === 'win32')
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    else process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    child.kill();
+  }
 }

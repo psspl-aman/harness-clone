@@ -57,7 +57,8 @@ describe('migrations by hash', () => {
     expect(tables(db)).not.toContain('project_secrets');
 
     const ran = migrateByHash(db, REAL);
-    expect(ran).toHaveLength(3);
+    // Everything after dev's last migration, however many branches have added since.
+    expect(ran).toHaveLength(journal.entries.filter((e) => e.tag > '0012_deploys').length);
     expect(tables(db)).toContain('project_secrets');
     expect(columns(db, 'projects')).toContain('legacy');
     expect(columns(db, 'project_settings')).toContain('auto_push');

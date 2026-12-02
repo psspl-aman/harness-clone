@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { E2E } from '../playwright.config';
 
@@ -234,6 +234,23 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await page.getByRole('tab', { name: 'Changes' }).click();
   await page.getByRole('button', { name: /GRE-1/ }).click();
   await expect(page.getByTestId('code-changes')).toContainText('gre-1.txt');
+
+  // Undo a merged task from its drawer: a revert commit on the working branch.
+  await page.getByRole('tab', { name: 'Plan & Tasks' }).click();
+  await page.getByRole('button', { name: /Bye file/ }).click();
+  const drawer = page.getByRole('dialog');
+  await drawer.getByRole('button', { name: 'Revert', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: /Revert GRE-2: Bye file\?/ });
+  await confirm.getByRole('button', { name: 'Revert task' }).click();
+  await expect(page.getByText('GRE-2 reverted').first()).toBeVisible();
+  await expect(drawer.getByTestId('task-reverted')).toContainText('Reverted on main');
+  expect(
+    execFileSync('git', ['log', '-1', '--format=%s', 'main'], {
+      cwd: project.localPath,
+      encoding: 'utf8',
+    }).trim(),
+  ).toBe('Revert GRE-2: Bye file');
+  expect(existsSync(join(project.localPath, 'gre-2.txt'))).toBe(false);
 });
 
 test('review before merge: request changes, then approve the merge', async ({ page, request }) => {
@@ -327,4 +344,92 @@ test('git tab: carry agent work to a new working branch, merge it back and push 
   expect(execFileSync('git', ['rev-parse', 'main'], { cwd: remote, encoding: 'utf8' }).trim()).toBe(
     git('rev-parse', 'main'),
   );
+});
+
+test('browser check: a page that throws goes to the Fixer, and the drawer shows the check', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Browser');
+  // The app: its page throws until the Fixer has changed the task's file.
+  writeFileSync(
+    join(project.localPath, 'server.js'),
+    `const fs = require('fs');
+const fixed = () => fs.readdirSync('.').some((f) => f.endsWith('.txt') && fs.readFileSync(f, 'utf8').includes('Changed by the fixer'));
+require('http').createServer((q, r) => {
+  r.setHeader('content-type', 'text/html');
+  r.end(fixed() ? '<h1>Greeting ok</h1>' : '<h1>Greeting</h1><script>throw new Error("greeting is broken")</script>');
+}).listen(process.env.PORT, () => console.log('Local: http://localhost:' + process.env.PORT + '/'));
+`,
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' });
+  git('add', 'server.js');
+  git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'Add app');
+  await request.patch(`${E2E.daemonUrl}/api/projects/${project.id}`, {
+    data: { commands: { test: 'ls *.txt', run: 'node server.js' } },
+  });
+
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Done')).toHaveCount(2, { timeout: 120_000 });
+
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog');
+  await d.getByRole('tab', { name: 'Review & tests' }).click();
+  const check = d.getByTestId('browser-check');
+  await expect(check).toContainText('The app loaded without errors');
+  await expect(check).toContainText(/http:\/\/localhost:\d+\/ · HTTP 200/);
+  const shot = check.getByRole('img', { name: 'Screenshot of the app in the browser check' });
+  await expect(shot).toBeVisible();
+  await expect
+    .poll(() => shot.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth))
+    .toBeGreaterThan(0);
+  // The first check failed and the Fixer got the page error: its test run says so.
+  await expect(
+    d.getByText(/The browser check failed: Uncaught error: greeting is broken/),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
+test('spend cap: a task stops at its cap and says why; the plan shows its cost estimate', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Capped');
+  // Each fake run costs $0.004, so the cap is reached after the Developer.
+  await request.patch(`${E2E.daemonUrl}/api/projects/${project.id}`, {
+    data: { pipeline: { maxTaskCostUsd: 0.001 } },
+  });
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+
+  // Earlier tests finished several tasks of this size, so the plan has a cost estimate
+  // (learned medians are cached for a minute, hence the reloads).
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('plan-cost')).toContainText(/≈ \$[\d.]+ to go/, {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 90_000, intervals: [5_000] });
+
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Needs you')).toHaveCount(2, { timeout: 60_000 });
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog');
+  // Shown in the status line and in the "Needs you" banner.
+  await expect(
+    d.getByText(
+      /Spent \$0\.0\d+, reaching its \$0\.001 spend cap — retry to allow another \$0\.001/,
+    ),
+  ).toHaveCount(2);
+  await expect(d.getByRole('button', { name: 'Retry this step' })).toBeVisible();
+  await page.keyboard.press('Escape');
 });

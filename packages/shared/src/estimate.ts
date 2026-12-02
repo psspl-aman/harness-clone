@@ -76,3 +76,25 @@ export function planRemaining(
   const critical = Math.max(0, ...open.map((t) => chain(t.id, new Set())));
   return { workMs, etaMs: Math.max(critical, workMs / Math.max(1, parallel)) };
 }
+
+/**
+ * Expected spend still to come for a set of tasks: each open task's estimate minus what it has
+ * already cost (never below zero). Tasks without cost history are counted, not guessed.
+ */
+export function planCostRemaining(
+  tasks: { status: string; timing: Pick<TaskTimingDto, 'estCostUsd'>; spentUsd: number }[],
+): { costUsd: number; estimated: number; unknown: number } {
+  let costUsd = 0;
+  let estimated = 0;
+  let unknown = 0;
+  for (const t of tasks) {
+    if (t.status === 'DONE' || t.status === 'CANCELLED') continue;
+    if (t.timing.estCostUsd === null) {
+      unknown++;
+      continue;
+    }
+    estimated++;
+    costUsd += Math.max(0, t.timing.estCostUsd - t.spentUsd);
+  }
+  return { costUsd, estimated, unknown };
+}

@@ -1203,6 +1203,13 @@ export class TaskService {
         tokens: Number(usage.get(r.id)?.tokens ?? 0),
         costUsd: Number(usage.get(r.id)?.cost ?? 0),
         lastError: r.pipelineState.lastError?.message ?? null,
+        browserCheck: r.pipelineState.browserCheck ?? null,
+        reverted: r.pipelineState.reverted ?? null,
+        revertible:
+          r.status === 'DONE' &&
+          !!r.pipelineState.mergeCommit &&
+          !!r.pipelineState.mergedInto &&
+          !r.pipelineState.reverted,
       },
       timing: (() => {
         const u = usage.get(r.id);

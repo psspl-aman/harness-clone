@@ -74,3 +74,27 @@ test('theme toggle switches to dark mode', async ({ page }) => {
   await page.getByRole('menuitemradio', { name: 'Dark' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
 });
+
+test('settings: per-task spend cap and the browser check', async ({ page, request }) => {
+  await page.goto('/settings');
+  const browser = page.getByRole('switch', { name: 'Check the app in a browser' });
+  await expect(browser).toBeChecked(); // on by default
+  await page.getByLabel('Spend cap per task').fill('3');
+  await browser.click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Settings saved')).toBeVisible();
+  const saved = await (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
+  expect(saved).toMatchObject({ maxTaskCostUsd: 3, pipeline: { browserCheck: false } });
+
+  await page.reload();
+  await expect(page.getByLabel('Spend cap per task')).toHaveValue('3');
+  await expect(page.getByRole('switch', { name: 'Check the app in a browser' })).not.toBeChecked();
+
+  // 0 turns the cap off again; restore the defaults for later tests.
+  await page.getByLabel('Spend cap per task').fill('0');
+  await page.getByRole('switch', { name: 'Check the app in a browser' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Settings saved')).toBeVisible();
+  const restored = await (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
+  expect(restored).toMatchObject({ maxTaskCostUsd: null, pipeline: { browserCheck: true } });
+});
