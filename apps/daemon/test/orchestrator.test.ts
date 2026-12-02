@@ -612,6 +612,40 @@ describe('pipeline: failures and pauses', () => {
     expect(task(id).status).toBe('DONE');
   });
 
+  it('gives a transient network failure an extra retry (3 attempts) and recovers', async () => {
+    // A network error (ECONNRESET) gets up to 3 attempts; a hard error would fail after 2. Two
+    // network failures then a success proves the extra, transient-only retry.
+    const netFail = {
+      match: '-p',
+      stdinIncludes: '# Role: Developer',
+      stdout: '',
+      stderr: 'read ECONNRESET',
+      exitCode: 1,
+      once: true,
+    };
+    script(
+      netFail,
+      netFail,
+      developer('SA-1', { 'src/a.txt': 'recovered\n' }),
+      reviewer(),
+      tester(),
+      documenter(),
+    );
+    const { planId, tasks } = plan(pt('T1', 'Feature A'));
+    const id = tasks[0]!.id;
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    expect(task(id).status).toBe('DONE');
+    // Three developer attempts were recorded (two transient failures, then success).
+    const devRuns = t.ctx.db
+      .select()
+      .from(agentRuns)
+      .where(eq(agentRuns.taskId, id))
+      .all()
+      .filter((r) => r.role === 'developer');
+    expect(devRuns).toHaveLength(3);
+  });
+
   it('pauses, resumes and cancels running tasks', async () => {
     script(
       developer('SA-1', { 'src/a.txt': 'a' }, { sleepMs: 4000, once: true }),

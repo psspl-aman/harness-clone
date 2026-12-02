@@ -1,6 +1,6 @@
 'use client';
 
-import type { ProjectDetail, ProjectRunDto, ServiceRunDto } from '@ai-harness/shared';
+import type { ProjectDetail, ProjectRunDto, RunDeviceDto, ServiceRunDto } from '@ai-harness/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
@@ -14,6 +14,7 @@ import {
   RotateCw,
   Server,
   Square,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { DevicePicker } from './device-picker';
+import { runDeviceFor, useRunDevice } from './device-store';
 import { useWorkspaceUi } from './store';
 
 const fail = (title: string, openCommands?: () => void) => (e: unknown) =>
@@ -153,8 +156,9 @@ export function RunControls({
   const run = useProjectRun(id);
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const setRun = (r: ProjectRunDto) => qc.setQueryData(qk.projectRun(id), r);
+  const picked = useRunDevice(id, project.isFlutter);
   const start = useMutation({
-    mutationFn: () => api.runtime.start(id),
+    mutationFn: () => api.runtime.start(id, { device: runDeviceFor(project, picked) }),
     onSuccess: (r) => {
       setRun(r);
       if (r.terminalId) showTerminal(r.terminalId);
@@ -166,13 +170,19 @@ export function RunControls({
     onSuccess: setRun,
     onError: fail('Could not stop the project'),
   });
+  // Restart on a newly picked device, or (no argument) on the one it's running on.
   const restart = useMutation({
-    mutationFn: () => api.runtime.restart(id),
+    mutationFn: (device?: RunDeviceDto) => api.runtime.restart(id, device ? { device } : {}),
     onSuccess: (r) => {
       setRun(r);
       if (r.terminalId) showTerminal(r.terminalId);
     },
     onError: fail('Could not restart the project', onConfigure),
+  });
+  const reload = useMutation({
+    mutationFn: () => api.runtime.reload(id),
+    onSuccess: () => toast.success('Hot reload sent'),
+    onError: fail('Could not hot reload'),
   });
   const oneShot = useMutation({
     mutationFn: (kind: 'build' | 'test' | 'install') => api.runtime.oneShot(id, kind),
@@ -184,7 +194,7 @@ export function RunControls({
   const live = r?.status === 'running' || r?.status === 'starting';
   const busy = start.isPending || stop.isPending || restart.isPending;
   const cmds = project.commands;
-  const canRun = !!cmds.run || !!cmds.services?.length;
+  const canRun = !!cmds.run || !!cmds.services?.length || project.isFlutter;
   const oneShots = [
     { kind: 'build' as const, label: 'Build', icon: Hammer },
     { kind: 'test' as const, label: 'Run tests', icon: FlaskConical },
@@ -205,6 +215,22 @@ export function RunControls({
           {r.previewUrl.replace(/^https?:\/\//, '')} <ExternalLink className="size-3" />
         </a>
       )}
+      {project.isFlutter && (
+        <DevicePicker project={project} live={live} onSwitch={(d) => restart.mutate(d)} />
+      )}
+      {project.isFlutter && live && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 px-2"
+          onClick={() => reload.mutate()}
+          disabled={reload.isPending || busy}
+          title="Hot reload — apply code changes, keeping app state"
+          aria-label="Hot reload"
+        >
+          {reload.isPending ? <Loader2 className="animate-spin" /> : <Zap />}
+        </Button>
+      )}
       <div className="flex">
         {live ? (
           <>
@@ -221,7 +247,7 @@ export function RunControls({
               size="sm"
               variant="outline"
               className="-ml-px rounded-none"
-              onClick={() => restart.mutate()}
+              onClick={() => restart.mutate(undefined)}
               disabled={busy}
               aria-label="Restart"
               title="Restart"

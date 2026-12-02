@@ -42,6 +42,10 @@ import type {
   RoleEngines,
   RoleModels,
   Effort,
+  DeployConfig,
+  DeployStatus,
+  DeployTarget,
+  DeployTrigger,
   Routing,
   RunStatus,
   SecretTarget,
@@ -779,6 +783,46 @@ export const terminalSessions = sqliteTable(
     endedAt: integer('ended_at'),
   },
   (t) => [index('terminal_sessions_project_idx').on(t.projectId)],
+);
+
+// ─── Deploys ─────────────────────────────────────────────────────────────────
+
+/** How a project deploys (one per project). */
+export const deployConfigs = sqliteTable('deploy_configs', {
+  projectId: text('project_id')
+    .primaryKey()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  config: json<DeployConfig>('config').notNull(),
+  /** Auto deploy: the last commit of the watched branch it has seen (deployed or baseline). */
+  autoCommit: text('auto_commit'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const deployments = sqliteTable(
+  'deployments',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    target: text('target').$type<DeployTarget>().notNull(),
+    trigger: text('trigger').$type<DeployTrigger>().notNull(),
+    status: text('status').$type<DeployStatus>().notNull(),
+    branch: text('branch'),
+    commit: text('commit'),
+    commitMessage: text('commit_message'),
+    dirty: bool('dirty').notNull().default(false),
+    command: text('command').notNull(),
+    url: text('url'),
+    terminalId: text('terminal_id'),
+    error: text('error'),
+    /** The tail of the (redacted) output, kept after the terminal is gone. */
+    log: text('log'),
+    startedAt: integer('started_at').notNull(),
+    finishedAt: integer('finished_at'),
+  },
+  (t) => [index('deployments_project_idx').on(t.projectId, t.startedAt)],
 );
 
 // ─── Settings ────────────────────────────────────────────────────────────────

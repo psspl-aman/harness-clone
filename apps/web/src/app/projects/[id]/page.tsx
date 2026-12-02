@@ -28,6 +28,7 @@ import { ProjectOverview } from '@/components/projects/overview';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { DeployButton, DeployTab } from '@/components/deploy/deploy-tab';
 import { DocsTab } from '@/components/docs/docs-tab';
 import { GitTab } from '@/components/git/git-tab';
 import { MemoryList } from '@/components/memory/memory-list';
@@ -35,6 +36,7 @@ import { BottomPanel } from '@/components/workspace/bottom-panel';
 import { CodeTab } from '@/components/workspace/code-tab';
 import { PreviewTab } from '@/components/workspace/preview-tab';
 import { RunControls } from '@/components/workspace/run-controls';
+import { runDeviceFor, useRunDevice } from '@/components/workspace/device-store';
 import { useWorkspaceUi } from '@/components/workspace/store';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -45,7 +47,7 @@ const ORIGIN_LABEL: Record<ProjectOrigin, string> = {
   rebuild: 'Rebuild',
 };
 
-type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'docs' | 'memory';
+type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'deploy' | 'docs' | 'memory';
 const TAB_SHORTCUTS: Tab[] = ['plan', 'preview', 'code', 'docs', 'memory', 'overview', 'git'];
 
 export default function ProjectWorkspace() {
@@ -62,8 +64,10 @@ export default function ProjectWorkspace() {
   });
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const settings = useQuery({ queryKey: qk.settings, queryFn: api.settings.get });
+  const picked = useRunDevice(id, project.data?.isFlutter ?? false);
   const start = useMutation({
-    mutationFn: () => api.runtime.start(id),
+    mutationFn: () =>
+      api.runtime.start(id, { device: project.data ? runDeviceFor(project.data, picked) : null }),
     onSuccess: (r) => r.terminalId && showTerminal(r.terminalId),
     onError: (e) =>
       toast.error('Could not start the project', {
@@ -134,6 +138,7 @@ export default function ProjectWorkspace() {
     { id: 'preview', label: 'Preview' },
     { id: 'code', label: 'Code' },
     { id: 'git', label: 'Git' },
+    { id: 'deploy', label: 'Deploy' },
     { id: 'docs', label: 'Docs' },
     { id: 'memory', label: 'Memory' },
     { id: 'overview', label: 'Overview' },
@@ -213,6 +218,7 @@ export default function ProjectWorkspace() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <RunControls project={p} onConfigure={() => setTab('overview')} />
+          <DeployButton projectId={id} onConfigure={() => setTab('deploy')} />
           <Button variant="outline" size="sm" onClick={() => analyze.mutate()} disabled={analysing}>
             {analysing ? <Loader2 className="animate-spin" /> : <ScanSearch />} Re-analyse
           </Button>
@@ -324,13 +330,14 @@ export default function ProjectWorkspace() {
               <PreviewTab
                 projectId={id}
                 onStart={() =>
-                  p.commands.run || p.commands.services?.length
+                  p.commands.run || p.commands.services?.length || p.isFlutter
                     ? start.mutate()
                     : setTab('overview')
                 }
               />
             )}
             {tab === 'git' && <GitTab projectId={id} onOpenTask={openTaskInPlan} />}
+            {tab === 'deploy' && <DeployTab project={p} />}
             {tab === 'docs' && <DocsTab projectId={id} />}
             {tab === 'memory' && (
               <div className="mx-auto max-w-4xl p-4 md:p-6">

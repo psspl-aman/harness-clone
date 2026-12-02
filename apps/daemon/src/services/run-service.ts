@@ -3,8 +3,10 @@ import {
   type ProcessStatus,
   type ProjectRunDto,
   type ProjectServiceDto,
+  type RunDeviceDto,
   type RunKind,
   type ServiceRunDto,
+  type StartRunInput,
   type TerminalInfo,
 } from '@ai-harness/shared';
 import { eq, ne } from 'drizzle-orm';
@@ -20,6 +22,7 @@ import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
 import type { ErrorService } from './errors/error-service';
 import type { ProjectEnvProvider } from './project-secrets';
+import { isFlutterProject, isFlutterRun, withDevice } from './mobile/flutter';
 import type { ProjectService } from './projects';
 import type { TerminalService } from './terminals';
 
@@ -38,6 +41,8 @@ const TITLES: Record<RunKind, string> = {
 const RESERVED = new Set([4317, 4318]);
 const SETTLE_MS = 4000;
 const MAIN_SERVICE = /^(web|frontend|front|client|ui|app|site|www)$/i;
+/** `flutter run` on a phone/emulator/desktop is up once it prints its key commands. */
+const FLUTTER_READY_RE = /Flutter run key commands|To hot reload changes|Syncing files to device/;
 
 interface ServiceState extends ServiceRunDto {
   stopping: boolean;
@@ -61,7 +66,12 @@ interface ProjectRun {
   startedAt: number;
   services: ServiceState[];
   install: PendingInstall | null;
+  /** Flutter: the device picked in Run (null → the command's own `-d`). */
+  device: RunDeviceDto | null;
 }
+
+/** A Flutter run on a native device (phone, emulator, simulator, desktop) — no URL to preview. */
+const onNativeDevice = (run: ProjectRun) => !!run.device && run.device.kind !== 'web';
 
 /** Is something already listening on this port (IPv4 or IPv6 loopback)? */
 export function portInUse(port: number, timeoutMs = 600): Promise<boolean> {
@@ -157,24 +167,47 @@ export class RunService {
       startedAt: r?.startedAt ?? null,
       exitCode: crashed?.exitCode ?? null,
       services,
+      device: r?.device ?? null,
     };
   }
 
-  /** The services Run would start: the configured list, or the single run command. */
-  private definitions(p: typeof projects.$inferSelect): ProjectServiceDto[] {
+  /**
+   * The services Run would start: the configured list, or the single run command. With a
+   * device (Flutter), each `flutter run …` is pointed at it; a Flutter app with no run command
+   * yet just runs `flutter run -d <device>`.
+   */
+  private definitions(
+    p: typeof projects.$inferSelect,
+    device: RunDeviceDto | null,
+  ): ProjectServiceDto[] {
     const list = p.commands.services?.filter((s) => s.command.trim()) ?? [];
-    if (list.length) return list;
-    const command = p.commands.run?.trim();
-    if (!command) throw badRequest('No run command configured — set one under Overview → Commands');
-    return [{ name: 'app', command, cwd: null, port: null }];
+    const command = p.commands.run?.trim() || (device ? 'flutter run' : '');
+    const defs = list.length
+      ? list
+      : command
+        ? [{ name: 'app', command, cwd: null, port: null }]
+        : [];
+    if (!defs.length)
+      throw badRequest('No run command configured — set one under Overview → Commands');
+    if (!device) return defs;
+    if (!isFlutterProject(p.localPath))
+      throw badRequest('Running on a device is only available for Flutter projects');
+    if (!defs.some((d) => isFlutterRun(d.command)))
+      throw badRequest(
+        `The run command isn’t “flutter run …”, so it can’t target ${device.name} — change it in Overview → Commands`,
+      );
+    return defs.map((d) =>
+      isFlutterRun(d.command) ? { ...d, command: withDevice(d.command, device.id) } : d,
+    );
   }
 
-  async start(projectId: string): Promise<ProjectRunDto> {
+  async start(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
     const p = this.runnable(projectId);
     const current = this.runs.get(projectId);
     if (current?.services.some((s) => s.status === 'running' || s.status === 'starting'))
       throw conflict('The project is already running — stop or restart it');
-    const defs = this.definitions(p);
+    const device = input.device ?? null;
+    const defs = this.definitions(p, device);
     // Check every declared port first, so a clash is reported before anything starts.
     const busy = await Promise.all(
       defs.map(async (d) => {
@@ -186,7 +219,13 @@ export class RunService {
           : null;
       }),
     );
-    const run: ProjectRun = { projectId, startedAt: Date.now(), services: [], install: null };
+    const run: ProjectRun = {
+      projectId,
+      startedAt: Date.now(),
+      services: [],
+      install: null,
+      device,
+    };
     this.runs.set(projectId, run);
     const launches: Launch[] = [];
     defs.forEach((d, i) => {
@@ -273,9 +312,28 @@ export class RunService {
     return exited;
   }
 
-  async restart(projectId: string): Promise<ProjectRunDto> {
+  /** Restart on the given device, or on the one the last run used. */
+  async restart(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
+    const device =
+      input.device !== undefined ? input.device : (this.runs.get(projectId)?.device ?? null);
     await this.stop(projectId);
-    return this.start(projectId);
+    return this.start(projectId, { device });
+  }
+
+  /** Hot reload (`r`) a running `flutter run`, or hot restart (`R`) with `full`. */
+  reload(projectId: string, full = false): { key: 'r' | 'R' } {
+    this.project(projectId);
+    const run = this.runs.get(projectId);
+    const s = run?.services.find(
+      (x) =>
+        x.terminalId &&
+        isFlutterRun(x.command) &&
+        (x.status === 'running' || x.status === 'starting'),
+    );
+    if (!run || !s?.terminalId) throw conflict('No Flutter app is running — start it first');
+    const key = full ? 'R' : 'r';
+    this.terminals.write(s.terminalId, key);
+    return { key };
   }
 
   /** One-shot build/test/install in a fresh terminal; errors are detected like any run output. */
@@ -346,6 +404,8 @@ export class RunService {
         env: s.port ? { PORT: String(s.port) } : {},
       });
       s.terminalId = term.id;
+      // A Flutter build for a device can take minutes: it's running once flutter says so.
+      if (onNativeDevice(run) && isFlutterRun(s.command)) continue;
       // No URL printed? Consider it running once it has stayed up for a few seconds.
       this.settle.set(
         term.id,
@@ -435,6 +495,12 @@ export class RunService {
           error: `${port ? `Port ${port}` : 'Its port'} is already in use — stop the other process${fix} in Overview → Commands.`,
         });
       }
+    }
+    if (onNativeDevice(run) && isFlutterRun(s.command)) {
+      // The URLs a device run prints are DevTools / the VM service, not the app.
+      if (s.status === 'starting' && FLUTTER_READY_RE.test(text))
+        this.patch(run.projectId, s, { status: 'running' });
+      return;
     }
     if (s.url) return;
     // Ports declared by the other services aren't this one's URL (e.g. an API URL in the web log).

@@ -1,3 +1,4 @@
+import { StartRunInputSchema } from '@ai-harness/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context';
@@ -12,14 +13,19 @@ export function registerRuntimeRoutes(app: FastifyInstance, ctx: AppContext): vo
     ctx.runner.status(ProjectId.parse(req.params).id),
   );
   app.post('/api/projects/:id/run/start', async (req) =>
-    ctx.runner.start(ProjectId.parse(req.params).id),
+    ctx.runner.start(ProjectId.parse(req.params).id, StartRunInputSchema.parse(req.body ?? {})),
   );
   app.post('/api/projects/:id/run/stop', async (req) =>
     ctx.runner.stop(ProjectId.parse(req.params).id),
   );
   app.post('/api/projects/:id/run/restart', async (req) =>
-    ctx.runner.restart(ProjectId.parse(req.params).id),
+    ctx.runner.restart(ProjectId.parse(req.params).id, StartRunInputSchema.parse(req.body ?? {})),
   );
+  // Flutter hot reload (or hot restart with `full`) of the running app.
+  app.post('/api/projects/:id/run/reload', async (req) => {
+    const { full } = z.object({ full: z.boolean().optional() }).parse(req.body ?? {});
+    return ctx.runner.reload(ProjectId.parse(req.params).id, full);
+  });
   app.post('/api/projects/:id/run/:kind', async (req) => {
     const { id, kind } = z
       .object({ id: z.string().max(64), kind: z.enum(['build', 'test', 'install']) })

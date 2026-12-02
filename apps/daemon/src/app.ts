@@ -4,8 +4,14 @@ import { registerPlanningRoutes } from './routes/planning';
 import { registerPipelineRoutes } from './routes/pipeline';
 import { registerUsageRoutes } from './routes/usage';
 import { registerRuntimeRoutes } from './routes/runtime';
+import { registerMobileRoutes } from './routes/mobile';
+import { registerDeployRoutes } from './routes/deploy';
+import { registerTelegramRoutes } from './routes/telegram';
 import { ErrorService } from './services/errors/error-service';
 import { RunService } from './services/run-service';
+import { MobileService } from './services/mobile/mobile-service';
+import { DeployService } from './services/deploy-service';
+import { TelegramService } from './services/telegram/telegram-service';
 import { FileService } from './services/files';
 import { registerIntegrationRoutes } from './routes/integrations';
 import { McpService } from './services/mcp/mcp-service';
@@ -64,6 +70,10 @@ export interface BuildOptions {
   orchestrator?: { autoStart?: boolean };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
+  /** How often auto deploy looks for new commits (0 = only on git/task events). */
+  deploy?: { pollMs?: number };
+  /** Telegram Bot API base URL (tests use a fake) and whether to connect on start. */
+  telegram?: { apiBase?: string; autoStart?: boolean };
 }
 
 export interface BuiltApp {
@@ -245,7 +255,32 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     projectSecrets.envFor,
   );
   runner.attach();
+  const deploys = new DeployService({
+    db: dbHandle.db,
+    bus,
+    terminals,
+    secrets,
+    github,
+    errors: errorService,
+    home: config.home,
+  });
+  deploys.attach(opts.deploy?.pollMs ?? (process.env.NODE_ENV === 'test' ? 0 : 20_000));
   const mcp = new McpService(dbHandle.db, bus, secrets);
+  const telegram = new TelegramService({
+    db: dbHandle.db,
+    bus,
+    secrets,
+    projects,
+    tasks: taskService,
+    orchestrator,
+    planner,
+    safety,
+    deploys,
+    runner,
+    log: app.log,
+    apiBase: opts.telegram?.apiBase,
+  });
+  telegram.attach();
   const pms = new PmsService({
     db: dbHandle.db,
     bus,
@@ -330,6 +365,9 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     usage: new UsageService(dbHandle.db, engineRegistry, () => settings.get().pricing),
     errors: errorService,
     runner,
+    mobile: new MobileService(),
+    deploys,
+    telegram,
     files,
     docs: new DocsService(dbHandle.db, files),
     safety,
@@ -367,6 +405,9 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerPipelineRoutes(app, ctx);
   registerUsageRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
+  registerMobileRoutes(app, ctx);
+  registerDeployRoutes(app, ctx);
+  registerTelegramRoutes(app, ctx);
   registerIntegrationRoutes(app, ctx);
   registerMemoryDocsRoutes(app, ctx);
   registerSafetyRoutes(app, ctx);
@@ -378,6 +419,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     projects.resumeInterruptedOnboarding();
     orchestrator.start();
     mcp.start();
+    if (opts.telegram?.autoStart ?? process.env.NODE_ENV !== 'test') void telegram.start();
   });
 
   app.addHook('onClose', async () => {
@@ -390,6 +432,8 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     safety.stop();
     await planner.stop();
     await engineRegistry.stop();
+    deploys.close();
+    await telegram.stop();
     runner.stopAll();
     terminals.closeAll();
     await projects.drain();

@@ -5,6 +5,7 @@ import { join, relative, sep } from 'node:path';
 import { redactRemote } from '../../lib/paths';
 import { PROJECT_DATA_DIR_NAMES } from '../../lib/project-data-dir';
 import { git, isRepoRoot } from '../git';
+import { FLUTTER_WEB_RUN } from '../mobile/flutter';
 
 type CommandKey = (typeof COMMAND_KEYS)[number];
 
@@ -534,9 +535,16 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
   if (has('pubspec.yaml')) {
     packageManagers.push('pub');
     const pub = (await readText(join(root, 'pubspec.yaml'))) ?? '';
-    if (/\bflutter:/.test(pub)) frameworks.add('Flutter');
-    setCmd('install', /\bflutter:/.test(pub) ? 'flutter pub get' : 'dart pub get', 'pubspec.yaml');
-    setCmd('test', /\bflutter:/.test(pub) ? 'flutter test' : 'dart test', 'pubspec.yaml');
+    const flutter = /\bflutter:/.test(pub);
+    if (flutter) frameworks.add('Flutter');
+    setCmd('install', flutter ? 'flutter pub get' : 'dart pub get', 'pubspec.yaml');
+    setCmd('test', flutter ? 'flutter test' : 'dart test', 'pubspec.yaml');
+    // The web build on a local URL, so the Preview tab works with no emulator installed;
+    // Run's device picker retargets it to an emulator, simulator or phone.
+    if (flutter) {
+      setCmd('run', FLUTTER_WEB_RUN, 'pubspec.yaml');
+      setCmd('build', 'flutter build web', 'pubspec.yaml');
+    }
   }
 
   // ── Makefile fallbacks

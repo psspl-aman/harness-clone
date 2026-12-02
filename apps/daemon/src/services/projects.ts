@@ -44,6 +44,7 @@ import {
 } from './git';
 import type { GithubService } from './github';
 import { analyzeProject, stackFromReport } from './onboarding/analyzer';
+import { isFlutterProject } from './mobile/flutter';
 
 type ProjectRow = typeof projects.$inferSelect;
 type CreateInput = z.output<typeof CreateProjectInputSchema>;
@@ -143,6 +144,7 @@ export class ProjectService {
         row.localPath,
         (row.commands.services ?? []).map((s) => s.cwd ?? null),
       ),
+      isFlutter: isFlutterProject(row.localPath),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
       effort: settings?.effort ?? null,

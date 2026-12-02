@@ -2,6 +2,11 @@ import type {
   AgentRunResultDto,
   ApiError,
   CommandSuggestionDto,
+  DeployConfigInput,
+  DeployOverviewDto,
+  DeploymentDto,
+  TelegramConfigInput,
+  TelegramStatusDto,
   GitActionResultDto,
   GitBranchDetailDto,
   GitCreateBranchInput,
@@ -61,6 +66,9 @@ import type {
   ErrorDto,
   FileContentDto,
   ProjectRunDto,
+  StartRunInput,
+  MobileDevicesDto,
+  AndroidInput,
   McpServerDto,
   McpServerInput,
   PmsConnectionDto,
@@ -335,14 +343,53 @@ export const api = {
         events: { seq: number; event: AgentEvent }[];
       }>('GET', `/api/runs/${id}`),
   },
+  mobile: {
+    devices: () => request<MobileDevicesDto>('GET', '/api/mobile/devices'),
+    launchEmulator: (id: string) =>
+      request<{ launched: true }>('POST', `/api/mobile/emulators/${encodeURIComponent(id)}/launch`),
+    screenUrl: (serial: string) =>
+      `${DAEMON_URL}/api/mobile/android/${encodeURIComponent(serial)}/screen`,
+    input: (serial: string, input: AndroidInput) =>
+      request<{ ok: true }>(
+        'POST',
+        `/api/mobile/android/${encodeURIComponent(serial)}/input`,
+        input,
+      ),
+  },
+  telegram: {
+    status: () => request<TelegramStatusDto>('GET', '/api/telegram'),
+    configure: (input: TelegramConfigInput) =>
+      request<TelegramStatusDto>('PUT', '/api/telegram', input),
+    link: () => request<TelegramStatusDto>('POST', '/api/telegram/link'),
+    test: () => request<{ sent: number }>('POST', '/api/telegram/test'),
+    unlink: (chatId: string) =>
+      request<TelegramStatusDto>('DELETE', `/api/telegram/chats/${encodeURIComponent(chatId)}`),
+  },
+  deploy: {
+    overview: (projectId: string) =>
+      request<DeployOverviewDto>('GET', `/api/projects/${projectId}/deploy`),
+    saveConfig: (projectId: string, input: DeployConfigInput) =>
+      request<DeployOverviewDto>('PUT', `/api/projects/${projectId}/deploy/config`, input),
+    removeConfig: (projectId: string) =>
+      request<DeployOverviewDto>('DELETE', `/api/projects/${projectId}/deploy/config`),
+    start: (projectId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy`),
+    cancel: (projectId: string, deploymentId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
+    log: (projectId: string, deploymentId: string) =>
+      request<{ log: string }>('GET', `/api/projects/${projectId}/deploy/${deploymentId}/log`),
+  },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),
-    start: (projectId: string) =>
-      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/start`),
+    start: (projectId: string, input: StartRunInput = {}) =>
+      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/start`, input),
     stop: (projectId: string) =>
       request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/stop`),
-    restart: (projectId: string) =>
-      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/restart`),
+    restart: (projectId: string, input: StartRunInput = {}) =>
+      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/restart`, input),
+    /** Flutter hot reload; `full` → hot restart. */
+    reload: (projectId: string, full = false) =>
+      request<{ key: 'r' | 'R' }>('POST', `/api/projects/${projectId}/run/reload`, { full }),
     oneShot: (projectId: string, kind: 'build' | 'test' | 'install') =>
       request<TerminalInfo>('POST', `/api/projects/${projectId}/run/${kind}`),
     shell: (projectId: string) =>
@@ -541,6 +588,9 @@ export const qk = {
     ['task-detail', taskId, part] as const,
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
+  deploy: (projectId: string) => ['deploy', projectId] as const,
+  telegram: ['telegram'] as const,
+  mobileDevices: ['mobile-devices'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,
   terminals: (projectId: string) => ['terminals', projectId] as const,

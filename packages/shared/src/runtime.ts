@@ -1,4 +1,5 @@
 import type { ErrorSource } from './enums';
+import type { RunDeviceDto } from './mobile';
 
 export type ErrorStatus = 'open' | 'fixing' | 'resolved' | 'ignored';
 
@@ -61,6 +62,8 @@ export interface ProjectRunDto {
   exitCode: number | null;
   /** Every process; a single entry for one-command projects. */
   services: ServiceRunDto[];
+  /** Flutter projects: the device the app was started on (null → the run command's own target). */
+  device: RunDeviceDto | null;
 }
 
 export interface FileContentDto {

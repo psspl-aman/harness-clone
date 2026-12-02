@@ -318,6 +318,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
   hasStaticSite: z.boolean(),
   /** Saved service folders that don't exist in the project (Run would fail on them). */
   missingServiceFolders: z.array(z.string()),
+  /** A Flutter app (pubspec.yaml depends on flutter): Run can target a device and Preview shows a phone. */
+  isFlutter: z.boolean(),
   onboardingStatus: z.enum(ONBOARDING_STATUSES),
   onboardingError: z.string().nullable(),
   onboardedAt: Timestamp.nullable(),
