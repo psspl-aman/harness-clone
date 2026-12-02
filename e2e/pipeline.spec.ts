@@ -98,6 +98,21 @@ function fakeAgent() {
         docsUpdated: [],
       }),
     },
+    // After a fix loop the Documenter is asked for lessons ("Problems fixed along the way").
+    documenterLesson: {
+      text: JSON.stringify({
+        summary: 'Added the greeting file.',
+        report: 'Created the greeting file at the repo root.',
+        docsUpdated: [],
+        memory: [
+          {
+            kind: 'pitfall',
+            title: 'Greeting page must not throw',
+            content: 'The page script runs on load; guard it so the browser check passes.',
+          },
+        ],
+      }),
+    },
   };
   writeFileSync(
     `${path}.roles.json`,
@@ -117,7 +132,7 @@ if (args.startsWith('auth status')) { console.log(JSON.stringify({ loggedIn: tru
 let stdin = ''; try { stdin = fs.readFileSync(0, 'utf8'); } catch {}
 const roles = JSON.parse(fs.readFileSync(${JSON.stringify(`${path}.roles.json`)}, 'utf8'));
 const role = stdin.includes('You are the Planner agent') ? 'planner' : (stdin.match(/# Role: (\\w+)/) || [])[1]?.toLowerCase();
-const r = roles[role];
+const r = role === 'documenter' && stdin.includes('Problems fixed along the way') ? roles.documenterLesson : roles[role];
 if (!r) { console.error('fake: unknown role'); process.exit(2); }
 const key = (stdin.match(/## Task ([A-Z]+-\\d+)/) || [])[1] || 'X';
 if (r.write) fs.writeFileSync(key.toLowerCase() + '.txt', 'Hello from ' + key + '\\n');
@@ -251,6 +266,17 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
     }).trim(),
   ).toBe('Revert GRE-2: Bye file');
   expect(existsSync(join(project.localPath, 'gre-2.txt'))).toBe(false);
+  await page.keyboard.press('Escape');
+
+  // The Git tab lists it as reverted, with the revert commit.
+  await page.getByRole('tab', { name: 'Git', exact: true }).click();
+  await page.getByRole('tab', { name: /^Work by branch/ }).click();
+  const gre2 = page
+    .getByTestId('git-work-group')
+    .getByRole('listitem')
+    .filter({ hasText: 'GRE-2' });
+  await expect(gre2).toContainText('Reverted');
+  await expect(gre2.getByTitle('Revert commit')).toBeVisible();
 });
 
 test('review before merge: request changes, then approve the merge', async ({ page, request }) => {
@@ -394,6 +420,14 @@ require('http').createServer((q, r) => {
     d.getByText(/The browser check failed: Uncaught error: greeting is broken/),
   ).toBeVisible();
   await page.keyboard.press('Escape');
+
+  // Learning memory: the fix loop became a project pitfall, tagged as a lesson.
+  await page.getByRole('tab', { name: 'Memory' }).click();
+  const lesson = page
+    .getByTestId('memory-entry')
+    .filter({ hasText: 'Greeting page must not throw' });
+  await expect(lesson).toBeVisible();
+  await expect(lesson).toContainText('lesson');
 });
 
 test('spend cap: a task stops at its cap and says why; the plan shows its cost estimate', async ({

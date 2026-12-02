@@ -1017,6 +1017,13 @@ describe('revert a merged task', () => {
     expect(existsSync(join(repo, 'src/a.txt'))).toBe(false);
     expect(readFileSync(join(repo, 'notes.txt'), 'utf8')).toBe('mine');
     expect((await revert(id)).statusCode).toBe(409);
+    // The Git tab lists it as reverted, with the revert commit.
+    const overview = (await t.app.inject({ url: `/api/projects/${projectId}/git` })).json();
+    expect(overview.work[0].tasks[0]).toMatchObject({
+      key: 'SA-1',
+      state: 'reverted',
+      revertCommit: res.json().pipeline.reverted.commit,
+    });
   });
 
   it('refuses when later work builds on it or your uncommitted files overlap', async () => {

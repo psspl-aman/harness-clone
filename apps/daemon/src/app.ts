@@ -72,6 +72,8 @@ export interface BuildOptions {
     autoStart?: boolean;
     /** Replaces the headless-browser check after tests (tests pass a fake). */
     browserCheck?: BrowserChecker;
+    ciPollMs?: number;
+    ciNoChecksMs?: number;
   };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
@@ -228,6 +230,8 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
     browserCheck: opts.orchestrator?.browserCheck ?? createBrowserChecker(),
+    ciPollMs: opts.orchestrator?.ciPollMs,
+    ciNoChecksMs: opts.orchestrator?.ciNoChecksMs,
   });
   const gitManager: GitManager = new GitManager({
     db: dbHandle.db,

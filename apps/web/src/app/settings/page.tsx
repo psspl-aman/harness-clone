@@ -263,6 +263,30 @@ export default function SettingsPage() {
               onChange={(v) => set('pipeline', { browserCheck: v })}
             />
             <SwitchField
+              id="ciGate"
+              label="Wait for CI on GitHub before merging"
+              hint="Pushes each task branch to GitHub and waits for its checks (GitHub Actions). Failures go to the Fixer. GitHub projects only; uses your Actions minutes."
+              checked={draft.pipeline.ciGate}
+              onChange={(v) => set('pipeline', { ciGate: v })}
+            />
+            <NumberField
+              id="ciTimeoutMin"
+              label="CI time limit"
+              suffix="minutes"
+              value={draft.pipeline.ciTimeoutMin}
+              min={5}
+              max={240}
+              hint="If CI hasn’t finished by then, the task stops and asks you."
+              onChange={(v) => set('pipeline', { ciTimeoutMin: v })}
+            />
+            <SwitchField
+              id="learnFromFixes"
+              label="Learn from fixes"
+              hint="When a task needed fixes, the Documenter records the lessons as project pitfalls that every later agent sees. Edit or delete them in Memory."
+              checked={draft.pipeline.learnFromFixes}
+              onChange={(v) => set('pipeline', { learnFromFixes: v })}
+            />
+            <SwitchField
               id="autoPushWorkingBranch"
               label="Push after each merge"
               hint="When a task merges into the working branch, push that branch to its remote so the work isn’t only on this machine. A normal push — it never overwrites the remote."

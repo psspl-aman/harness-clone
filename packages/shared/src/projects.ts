@@ -336,6 +336,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
     autoPush: z.boolean().nullable(),
     /** Browser check after tests; null uses the global setting. */
     browserCheck: z.boolean().nullable(),
+    /** Wait for GitHub CI before merging; null uses the global setting. */
+    ciGate: z.boolean().nullable(),
     /** Per-task spend cap (USD); null uses the global cap. */
     maxTaskCostUsd: z.number().nullable(),
     fallbackEnabled: z.boolean(),
@@ -373,6 +375,8 @@ export const UpdateProjectInputSchema = z
         autoPush: z.boolean().nullable(),
         /** null clears the override (back to the global setting). */
         browserCheck: z.boolean().nullable(),
+        /** null clears the override (back to the global setting). */
+        ciGate: z.boolean().nullable(),
         /** null clears the override (back to the global per-task cap). */
         maxTaskCostUsd: z.number().min(0).max(100_000).nullable(),
         fallbackEnabled: z.boolean(),

@@ -17,7 +17,8 @@ const PIPELINE: Record<TaskStatus, readonly TaskStatus[]> = {
   IN_TESTING: ['DOCUMENTING', 'FIXING'],
   FIXING: ['IN_REVIEW', 'IN_TESTING'],
   // BLOCKED: merge conflict handed to a conflict-resolution task.
-  DOCUMENTING: ['DONE', 'BLOCKED'],
+  // FIXING: CI failed on GitHub after documenting (CI gate).
+  DOCUMENTING: ['DONE', 'BLOCKED', 'FIXING'],
   DONE: [],
   PAUSED_QUOTA: [],
   PAUSED_AUTH: [],

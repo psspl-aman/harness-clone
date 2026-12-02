@@ -91,6 +91,7 @@ describe('task state machine', () => {
 
   it('supports merge conflicts, merge review and retrying a failed step', () => {
     expect(canTransition('DOCUMENTING', 'BLOCKED')).toBe(true);
+    expect(canTransition('DOCUMENTING', 'FIXING')).toBe(true); // CI failed before merge
     expect(canTransition('BLOCKED', 'DONE')).toBe(true);
     expect(canTransition('NEEDS_HUMAN', 'DONE')).toBe(true);
     expect(canTransition('NEEDS_HUMAN', 'BLOCKED')).toBe(true); // approved merge hit conflicts

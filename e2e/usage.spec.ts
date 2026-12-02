@@ -102,6 +102,12 @@ test('project pipeline overrides and engine fallback', async ({ page, request })
   await page.getByLabel('Spend cap per task ($)').fill('2.5');
   await page.getByLabel('Browser check').click();
   await page.getByRole('option', { name: 'Skip it' }).click();
+  // CI needs a GitHub project: the option is there but disabled for a local one.
+  await page.getByLabel('CI before merge').click();
+  await expect(
+    page.getByRole('option', { name: 'Wait for GitHub CI (GitHub projects only)' }),
+  ).toBeDisabled();
+  await page.getByRole('option', { name: 'Don’t wait' }).click();
   await page.getByLabel('Engine fallback').click();
   await page.getByRole('button', { name: 'Save' }).last().click();
   await expect(page.getByText('Pipeline settings saved')).toBeVisible();
@@ -111,5 +117,6 @@ test('project pipeline overrides and engine fallback', async ({ page, request })
     fallbackEnabled: true,
     maxTaskCostUsd: 2.5,
     browserCheck: false,
+    ciGate: false,
   });
 });

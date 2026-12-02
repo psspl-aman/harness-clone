@@ -189,6 +189,26 @@ export function PipelineSettingsCard({ project }: { project: ProjectDetail }) {
             </Select>
           </div>
           <div className="space-y-1.5">
+            <Label htmlFor="pp-ci">CI before merge</Label>
+            <Select
+              value={v.ciGate === null ? DEFAULT : v.ciGate ? 'on' : 'off'}
+              onValueChange={(x) => set({ ciGate: x === DEFAULT ? null : x === 'on' })}
+            >
+              <SelectTrigger id="pp-ci" size="sm" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>
+                  Default ({g?.pipeline.ciGate ? 'on' : 'off'})
+                </SelectItem>
+                <SelectItem value="on" disabled={!project.githubRepo}>
+                  Wait for GitHub CI{project.githubRepo ? '' : ' (GitHub projects only)'}
+                </SelectItem>
+                <SelectItem value="off">Don’t wait</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
             <Label htmlFor="pp-push">Push after merge</Label>
             <Select
               value={v.autoPush === null ? DEFAULT : v.autoPush ? 'on' : 'off'}

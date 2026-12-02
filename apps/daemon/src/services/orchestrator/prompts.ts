@@ -240,17 +240,19 @@ export function fixerPrompt(ctx: RoleContext, fix: FixInput): string {
   const problem =
     fix.source === 'review'
       ? `The Reviewer requested changes:\n${fix.review?.summary ?? ''}\n\n${(fix.review?.comments ?? []).map((c) => `- [${c.severity}] ${c.file ?? ''}${c.line ? `:${c.line}` : ''} ${c.body}`).join('\n')}`
-      : fix.source === 'failure'
-        ? `The pipeline failed on this task and the user asked you to fix it:\n${clip(fix.failure ?? '(no details recorded)', 12_000)}\n\nDiagnose the cause in this worktree and fix it so the task can continue to review and tests.`
-        : fix.source === 'error'
-          ? 'The error described in the task above was detected while running the project. Reproduce it if you can (use the project commands), find the root cause and fix it.'
-          : fix.source === 'human'
-            ? `The user reviewed the change and asked for:\n${fix.humanComments ?? ''}`
-            : fix.source === 'test_quality'
-              ? `The tests pass, but they also pass when this task's source changes are put back to how they were before the task. So they don't test the change.\n\nAdd or strengthen tests for the acceptance criteria so they fail without the change and pass with it. Change only test files — do NOT change application code.${fix.checkLog ? `\n\nDetails:\n\`\`\`\n${clip(fix.checkLog, 12_000)}\n\`\`\`` : ''}`
-              : fix.source === 'test_review'
-                ? `The Reviewer checked the tests and asked for better ones:\n${fix.review?.summary ?? ''}\n\n${(fix.review?.comments ?? []).map((c) => `- [${c.severity}] ${c.file ?? ''}${c.line ? `:${c.line}` : ''} ${c.body}`).join('\n')}\n\nImprove the tests as asked. Change application code only if a better test reveals a real bug in it.`
-                : `Tests or the build failed:\n${fix.testSummary ?? ''}\n${(fix.failures ?? []).map((f) => `- ${f}`).join('\n')}${fix.checkLog ? `\n\nOutput of AI Harness's own checks:\n\`\`\`\n${clip(fix.checkLog, 12_000)}\n\`\`\`` : ''}`;
+      : fix.source === 'ci'
+        ? `${clip(fix.failure ?? 'CI failed on GitHub.', 12_000)}\n\nReproduce the failing checks locally where you can (the workflows are in .github/workflows), fix the cause, and keep the change minimal.`
+        : fix.source === 'failure'
+          ? `The pipeline failed on this task and the user asked you to fix it:\n${clip(fix.failure ?? '(no details recorded)', 12_000)}\n\nDiagnose the cause in this worktree and fix it so the task can continue to review and tests.`
+          : fix.source === 'error'
+            ? 'The error described in the task above was detected while running the project. Reproduce it if you can (use the project commands), find the root cause and fix it.'
+            : fix.source === 'human'
+              ? `The user reviewed the change and asked for:\n${fix.humanComments ?? ''}`
+              : fix.source === 'test_quality'
+                ? `The tests pass, but they also pass when this task's source changes are put back to how they were before the task. So they don't test the change.\n\nAdd or strengthen tests for the acceptance criteria so they fail without the change and pass with it. Change only test files — do NOT change application code.${fix.checkLog ? `\n\nDetails:\n\`\`\`\n${clip(fix.checkLog, 12_000)}\n\`\`\`` : ''}`
+                : fix.source === 'test_review'
+                  ? `The Reviewer checked the tests and asked for better ones:\n${fix.review?.summary ?? ''}\n\n${(fix.review?.comments ?? []).map((c) => `- [${c.severity}] ${c.file ?? ''}${c.line ? `:${c.line}` : ''} ${c.body}`).join('\n')}\n\nImprove the tests as asked. Change application code only if a better test reveals a real bug in it.`
+                  : `Tests or the build failed:\n${fix.testSummary ?? ''}\n${(fix.failures ?? []).map((f) => `- ${f}`).join('\n')}${fix.checkLog ? `\n\nOutput of AI Harness's own checks:\n\`\`\`\n${clip(fix.checkLog, 12_000)}\n\`\`\`` : ''}`;
   return `# Role: Fixer
 You fix problems found in task ${ctx.task.key}'s change.
 
@@ -265,11 +267,19 @@ ${WORKTREE_RULES(ctx)}
 When done, reply with a short summary of each fix.${subtaskReport(ctx)}`;
 }
 
+/** What went wrong on the way and was fixed: turned into project pitfalls by the Documenter. */
+export interface FixLessons {
+  problems: string[];
+  /** Pitfalls already in project memory, so the same lesson isn't recorded twice. */
+  knownPitfalls: string[];
+}
+
 export function documenterPrompt(
   ctx: RoleContext,
   d: TaskDiffDto,
   review: string | null,
   tests: string | null,
+  lessons: FixLessons | null = null,
 ): string {
   return `# Role: Documenter
 Task ${ctx.task.key} passed review and tests. Update user-facing documentation where this change warrants it (README, CHANGELOG, docs/), then write the task report.
@@ -284,7 +294,17 @@ ${review ?? '(none)'}
 
 ## Test outcome
 ${tests ?? '(none)'}
+${
+  lessons?.problems.length
+    ? `
+## Problems fixed along the way
+${lessons.problems.map((p) => `- ${clip(p, 800)}`).join('\n')}
 
+Record up to 2 \`pitfall\` memory entries: general lessons for this codebase that would have prevented these problems next time (not details of this task). Skip any that a known pitfall already covers.
+Known pitfalls: ${lessons.knownPitfalls.length ? lessons.knownPitfalls.map((t) => `"${t}"`).join(', ') : '(none yet)'}
+`
+    : ''
+}
 ${WORKTREE_RULES(ctx)}
 - Only touch documentation files. If a CHANGELOG exists, add an entry; don't create one just for this.
 

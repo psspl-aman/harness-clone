@@ -61,11 +61,13 @@ import type { MemoryService } from '../memory';
 import type { SettingsService } from '../settings';
 import type { TaskService } from '../tasks';
 import { formatBrowserCheck, type BrowserChecker } from './browser-check';
+import { formatCiFailures, waitForCi } from './ci-gate';
 import * as gitops from './git-ops';
 import {
   conflictPrompt,
   developerPrompt,
   documenterPrompt,
+  type FixLessons,
   fixerPrompt,
   parseSubtasksDone,
   reviewerPrompt,
@@ -143,6 +145,9 @@ export interface OrchestratorDeps {
   publish?: (projectId: string, branch: string) => Promise<void>;
   /** Opens the running app in a headless browser after tests pass; without it, skipped. */
   browserCheck?: BrowserChecker;
+  /** CI gate polling (tests shorten these): between polls, and how long "no checks" means no CI. */
+  ciPollMs?: number;
+  ciNoChecksMs?: number;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -854,27 +859,39 @@ export class Orchestrator {
 
   private async document(task: TaskRow, driver: Driver) {
     const project = this.project(task.projectId);
-    const d = await this.taskDiff(task, project);
-    const review = this.latestReview(task.id, 'code');
-    const tests = this.latestTests(task.id);
-    const out = await this.runRole(
-      task,
-      driver,
-      'documenter',
-      documenterPrompt(
-        this.context(task, project),
-        d,
-        review ? `${review.verdict}: ${review.summary}` : null,
-        tests ? `${tests.passed ? 'passed' : 'failed'}: ${tests.summary}` : null,
-      ),
-      task.worktreePath!,
-      'edit',
-      DocOutputSchema,
-      true,
-    );
-    if (!out) return;
-    await this.writeReport(this.row(task.id), project, out.value!);
     const cfg = this.projectConfig(task.projectId);
+    // Resuming at the commit already documented (e.g. while waiting for CI): don't document again.
+    const head = await gitops.revParse(task.worktreePath!, 'HEAD');
+    if (!head || task.pipelineState.documentedAt !== head) {
+      const d = await this.taskDiff(task, project);
+      const review = this.latestReview(task.id, 'code');
+      const tests = this.latestTests(task.id);
+      const out = await this.runRole(
+        task,
+        driver,
+        'documenter',
+        documenterPrompt(
+          this.context(task, project),
+          d,
+          review ? `${review.verdict}: ${review.summary}` : null,
+          tests ? `${tests.passed ? 'passed' : 'failed'}: ${tests.summary}` : null,
+          cfg.learnFromFixes && task.fixLoopCount > 0 ? this.fixLessons(task) : null,
+        ),
+        task.worktreePath!,
+        'edit',
+        DocOutputSchema,
+        true,
+      );
+      if (!out) return;
+      await this.writeReport(this.row(task.id), project, out.value!);
+      this.patchState(task.id, {
+        documentedAt: await gitops.revParse(task.worktreePath!, 'HEAD'),
+      });
+    }
+    if (cfg.ciGate && project.githubRepo) {
+      const go = await this.gateOnCi(this.row(task.id), project.githubRepo, cfg, driver);
+      if (!go) return;
+    }
     if (cfg.requireHumanReview) {
       this.patchState(task.id, { awaitingMergeReview: true });
       this.d.tasks.transition(
@@ -892,6 +909,105 @@ export class Orchestrator {
       return;
     }
     await this.finalize(task.id);
+  }
+
+  /** The problems this task's fix loops addressed, for the Documenter's lessons. */
+  private fixLessons(task: TaskRow): FixLessons {
+    const problems = [
+      ...this.reviewsOf(task.id)
+        .filter((r) => r.verdict !== 'APPROVE')
+        .map(
+          (r) =>
+            `${r.scope === 'tests' ? 'Test review' : 'Review'}: ${r.summary}${
+              r.comments.length
+                ? ` (${r.comments
+                    .map((c) => c.body)
+                    .slice(0, 3)
+                    .join('; ')})`
+                : ''
+            }`,
+        ),
+      ...this.testsOf(task.id)
+        .filter((t) => !t.passed)
+        .map((t) => `Tests: ${t.summary}`),
+      ...(task.pipelineState.ci?.status === 'failed'
+        ? [formatCiFailures(task.pipelineState.ci).slice(0, 800)]
+        : []),
+    ].slice(-8);
+    const knownPitfalls = this.d.memory
+      .list({ projectId: task.projectId, kind: 'pitfall' })
+      .map((m) => m.title)
+      .slice(0, 40);
+    return { problems, knownPitfalls };
+  }
+
+  /**
+   * CI gate: push the task branch and wait for its GitHub checks. Returns true to go on to
+   * merge; false when the task moved on (Fixer, needs you) or the wait was interrupted.
+   */
+  private async gateOnCi(
+    task: TaskRow,
+    repo: string,
+    cfg: { ciTimeoutMin: number },
+    driver: Driver,
+  ): Promise<boolean> {
+    const project = this.project(task.projectId);
+    const sha = await gitops.revParse(task.worktreePath!, 'HEAD');
+    if (!sha || !task.branchName) return true;
+    try {
+      await this.d.github.push(project.localPath, repo, task.branchName, { fastForward: true });
+    } catch (err) {
+      this.d.db
+        .update(tasks)
+        .set({ resumeToStatus: 'DOCUMENTING' })
+        .where(eq(tasks.id, task.id))
+        .run();
+      this.needsHuman(
+        task,
+        `Couldn’t push ${task.branchName} for CI: ${(err as Error).message}`,
+        {},
+      );
+      return false;
+    }
+    this.d.db
+      .update(tasks)
+      .set({ statusReason: `Waiting for CI on GitHub (${sha.slice(0, 7)})` })
+      .where(eq(tasks.id, task.id))
+      .run();
+    this.d.tasks.touch(task.id);
+    const result = await waitForCi({
+      sha,
+      checks: () => this.d.github.ciChecks(repo, sha),
+      timeoutMs: cfg.ciTimeoutMin * 60_000,
+      pollMs: this.d.ciPollMs ?? 20_000,
+      noChecksMs: this.d.ciNoChecksMs ?? 3 * 60_000,
+      signal: driver.controller.signal,
+    });
+    if (!result) return false;
+    this.patchState(task.id, { ci: result });
+    if (result.status === 'failed') {
+      this.patchState(task.id, { fixSource: 'ci' });
+      this.advance(task.id, 'FIXING', 'CI failed on GitHub');
+      const first = result.checks.find(
+        (c) => !['success', 'neutral', 'skipped'].includes(c.conclusion),
+      );
+      this.notify(task, 'warning', `CI failed on ${task.key}`, first?.name);
+      return false;
+    }
+    if (result.status === 'timeout') {
+      this.d.db
+        .update(tasks)
+        .set({ resumeToStatus: 'DOCUMENTING' })
+        .where(eq(tasks.id, task.id))
+        .run();
+      this.needsHuman(
+        task,
+        `CI didn’t finish within ${cfg.ciTimeoutMin} minutes — retry to keep waiting, or check the workflow on GitHub`,
+        {},
+      );
+      return false;
+    }
+    return true;
   }
 
   // ─── Merge ─────────────────────────────────────────────────────────────────
@@ -2038,6 +2154,10 @@ export class Orchestrator {
   private fixInput(task: TaskRow, source: FixSource): FixInput {
     if (source === 'failure')
       return { source, failure: task.pipelineState.failureNote ?? undefined };
+    if (source === 'ci') {
+      const ci = task.pipelineState.ci;
+      return { source, failure: ci ? formatCiFailures(ci) : undefined };
+    }
     if (source === 'tests' || source === 'test_quality') {
       const t = this.latestTests(task.id);
       return { source, testSummary: t?.summary, failures: t ? [t.summary] : [], checkLog: t?.log };
@@ -2062,6 +2182,10 @@ export class Orchestrator {
 
   private lastProblem(task: TaskRow): string {
     const source = task.pipelineState.fixSource;
+    if (source === 'ci')
+      return task.pipelineState.ci
+        ? formatCiFailures(task.pipelineState.ci).slice(0, 300)
+        : 'CI failing';
     if (source === 'tests' || source === 'test_quality')
       return this.latestTests(task.id)?.summary.slice(0, 300) ?? 'tests failing';
     return (
@@ -2213,7 +2337,21 @@ export class Orchestrator {
           tags: [task.key],
         })
         .run();
-      for (const m of doc.memory)
+      // Same kind and title already in project memory (e.g. documented again after a CI fix): skip.
+      const known = new Set(
+        tx
+          .select({ kind: memoryEntries.kind, title: memoryEntries.title })
+          .from(memoryEntries)
+          .where(
+            and(eq(memoryEntries.projectId, task.projectId), eq(memoryEntries.scope, 'project')),
+          )
+          .all()
+          .map((r) => `${r.kind}:${r.title.trim().toLowerCase()}`),
+      );
+      for (const m of doc.memory) {
+        const key = `${m.kind}:${m.title.trim().toLowerCase()}`;
+        if (known.has(key)) continue;
+        known.add(key);
         tx.insert(memoryEntries)
           .values({
             id: newId('mem'),
@@ -2223,9 +2361,11 @@ export class Orchestrator {
             title: m.title,
             content: m.content,
             source: 'documenter',
-            tags: [task.key],
+            // Lessons from fix loops are findable in the Memory tab.
+            tags: m.kind === 'pitfall' && task.fixLoopCount > 0 ? [task.key, 'lesson'] : [task.key],
           })
           .run();
+      }
     });
   }
 
@@ -2471,6 +2611,9 @@ export class Orchestrator {
       mergeStrategy: ps?.mergeStrategy ?? s.pipeline.mergeStrategy,
       autoPush: ps?.autoPush ?? s.pipeline.autoPushWorkingBranch,
       browserCheck: ps?.browserCheck ?? s.pipeline.browserCheck,
+      ciGate: ps?.ciGate ?? s.pipeline.ciGate,
+      ciTimeoutMin: s.pipeline.ciTimeoutMin,
+      learnFromFixes: s.pipeline.learnFromFixes,
       maxTaskCostUsd: positive(ps?.maxTaskCostUsd ?? s.maxTaskCostUsd),
       checkTestsFailWithoutChange: s.pipeline.checkTestsFailWithoutChange,
       reviewTests: s.pipeline.reviewTests,
@@ -2528,7 +2671,10 @@ export class Orchestrator {
 
 /** Where a fix goes next: back to the step that found the problem. */
 function fixReturnsTo(source: FixSource): TaskStatus {
-  return source === 'tests' || source === 'test_quality' || source === 'test_review'
+  return source === 'tests' ||
+    source === 'test_quality' ||
+    source === 'test_review' ||
+    source === 'ci'
     ? 'IN_TESTING'
     : 'IN_REVIEW';
 }

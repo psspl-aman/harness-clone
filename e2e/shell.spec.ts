@@ -79,12 +79,23 @@ test('settings: per-task spend cap and the browser check', async ({ page, reques
   await page.goto('/settings');
   const browser = page.getByRole('switch', { name: 'Check the app in a browser' });
   await expect(browser).toBeChecked(); // on by default
+  // CI gate off and learning on by default; the CI time limit defaults to 30 minutes.
+  await expect(
+    page.getByRole('switch', { name: 'Wait for CI on GitHub before merging' }),
+  ).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Learn from fixes' })).toBeChecked();
+  await expect(page.getByLabel('CI time limit')).toHaveValue('30');
   await page.getByLabel('Spend cap per task').fill('3');
   await browser.click();
+  await page.getByRole('switch', { name: 'Wait for CI on GitHub before merging' }).click();
+  await page.getByLabel('CI time limit').fill('45');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Settings saved')).toBeVisible();
   const saved = await (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
-  expect(saved).toMatchObject({ maxTaskCostUsd: 3, pipeline: { browserCheck: false } });
+  expect(saved).toMatchObject({
+    maxTaskCostUsd: 3,
+    pipeline: { browserCheck: false, ciGate: true, ciTimeoutMin: 45 },
+  });
 
   await page.reload();
   await expect(page.getByLabel('Spend cap per task')).toHaveValue('3');
@@ -93,8 +104,13 @@ test('settings: per-task spend cap and the browser check', async ({ page, reques
   // 0 turns the cap off again; restore the defaults for later tests.
   await page.getByLabel('Spend cap per task').fill('0');
   await page.getByRole('switch', { name: 'Check the app in a browser' }).click();
+  await page.getByRole('switch', { name: 'Wait for CI on GitHub before merging' }).click();
+  await page.getByLabel('CI time limit').fill('30');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Settings saved')).toBeVisible();
   const restored = await (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
-  expect(restored).toMatchObject({ maxTaskCostUsd: null, pipeline: { browserCheck: true } });
+  expect(restored).toMatchObject({
+    maxTaskCostUsd: null,
+    pipeline: { browserCheck: true, ciGate: false, ciTimeoutMin: 30 },
+  });
 });

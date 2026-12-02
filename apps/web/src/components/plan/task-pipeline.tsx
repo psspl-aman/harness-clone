@@ -34,6 +34,7 @@ import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { BrowserCheckCard } from './browser-check-card';
+import { CiResultCard } from './ci-result-card';
 import { RevertTask } from './revert-task';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
@@ -583,6 +584,7 @@ export function PipelinePanel({
       {tab === 'changes' && <Changes taskId={task.id} />}
       {tab === 'checks' && (
         <>
+          {task.pipeline.ci && <CiResultCard ci={task.pipeline.ci} />}
           {task.pipeline.browserCheck && (
             <BrowserCheckCard taskId={task.id} check={task.pipeline.browserCheck} />
           )}

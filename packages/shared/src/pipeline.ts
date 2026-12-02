@@ -16,12 +16,32 @@ export const FIX_SOURCES = [
   'test_review',
   'human',
   'failure',
+  'ci',
 ] as const;
 export type FixSource = (typeof FIX_SOURCES)[number];
 
 /** What a review looked at: the change itself, or (after testing) the tests for it. */
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
+
+/** One CI check on the task branch's head commit (a GitHub check run or commit status). */
+export interface CiCheckDto {
+  name: string;
+  /** success, failure, neutral, skipped, cancelled, timed_out, action_required… or pending. */
+  conclusion: string;
+  url: string | null;
+  /** Why it failed: the check's output summary and annotations (failed checks only). */
+  details: string | null;
+}
+
+/** Outcome of waiting for CI on the task branch before merging. */
+export interface CiResultDto {
+  /** `none`: no checks showed up (no workflows for this branch), so it wasn't gated. */
+  status: 'passed' | 'failed' | 'timeout' | 'none';
+  sha: string;
+  checks: CiCheckDto[];
+  at: number;
+}
 
 /** Outcome of opening the app in a headless browser after the tests pass. */
 export type BrowserCheckDto =
@@ -88,6 +108,10 @@ export interface PipelineState {
   costAllowanceUsd?: number;
   /** Latest browser check of the running app. */
   browserCheck?: BrowserCheckDto | null;
+  /** HEAD commit the Documenter last documented; a resume at the same commit skips re-documenting. */
+  documentedAt?: string | null;
+  /** Latest CI result on GitHub for the task branch. */
+  ci?: CiResultDto | null;
   /** Set when the task's merge was reverted on the working branch. */
   reverted?: { commit: string; branch: string; at: number } | null;
   /** Set when resuming after a pause: continue the interrupted role's session. */
@@ -114,6 +138,7 @@ export interface TaskPipelineDto {
   costUsd: number;
   lastError: string | null;
   browserCheck: BrowserCheckDto | null;
+  ci: CiResultDto | null;
   /** The merge was undone by this revert commit. */
   reverted: { commit: string; branch: string; at: number } | null;
   /** Merged locally into the working branch, so it can be reverted. */

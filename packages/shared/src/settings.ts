@@ -170,6 +170,15 @@ export const AppSettingsSchema = z.object({
      * when no browser is installed.
      */
     browserCheck: z.boolean(),
+    /**
+     * Before merging, push the task branch to GitHub and wait for its checks (GitHub Actions).
+     * Failures go to the Fixer. GitHub projects only; uses Actions minutes.
+     */
+    ciGate: z.boolean(),
+    /** Minutes to wait for CI before the task stops and asks you. */
+    ciTimeoutMin: z.number().int().min(5).max(240),
+    /** After a task needed fixes, the Documenter records the lessons as project pitfalls. */
+    learnFromFixes: z.boolean(),
   }),
   health: z.object({
     engineCheckIntervalSec: z.number().int().min(15).max(3600),
@@ -236,6 +245,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     reviewTests: true,
     autoPushWorkingBranch: false,
     browserCheck: true,
+    ciGate: false,
+    ciTimeoutMin: 30,
+    learnFromFixes: true,
   },
   health: { engineCheckIntervalSec: 120 },
   quota: { probeInitialBackoffSec: 300, probeMaxBackoffSec: 3 * 3600, fallbackEnabled: false },

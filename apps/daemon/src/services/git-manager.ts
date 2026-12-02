@@ -796,8 +796,11 @@ export class GitManager {
       .map((t) => {
         const st = t.status as TaskStatus;
         const mergedInto = t.pipelineState.mergedInto ?? null;
+        const reverted = t.pipelineState.reverted ?? null;
         const state: GitTaskRefDto['state'] = mergedInto
-          ? 'merged'
+          ? reverted
+            ? 'reverted'
+            : 'merged'
           : t.pullRequestUrl
             ? 'pull_request'
             : st === 'CANCELLED'
@@ -816,6 +819,7 @@ export class GitManager {
           mergeCommit: t.pipelineState.mergeCommit ?? null,
           pullRequestUrl: t.pullRequestUrl,
           state,
+          revertCommit: reverted?.commit ?? null,
           completedAt: t.completedAt,
           updatedAt: t.updatedAt,
         };

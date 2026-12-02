@@ -1204,6 +1204,7 @@ export class TaskService {
         costUsd: Number(usage.get(r.id)?.cost ?? 0),
         lastError: r.pipelineState.lastError?.message ?? null,
         browserCheck: r.pipelineState.browserCheck ?? null,
+        ci: r.pipelineState.ci ?? null,
         reverted: r.pipelineState.reverted ?? null,
         revertible:
           r.status === 'DONE' &&

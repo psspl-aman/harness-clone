@@ -155,6 +155,7 @@ export class ProjectService {
         mergeStrategy: settings?.mergeStrategy ?? null,
         autoPush: settings?.autoPush ?? null,
         browserCheck: settings?.browserCheck ?? null,
+        ciGate: settings?.ciGate ?? null,
         maxTaskCostUsd: settings?.maxTaskCostUsd ?? null,
         fallbackEnabled: settings?.fallbackEnabled ?? false,
         engineFallback: settings?.engineFallback ?? {},

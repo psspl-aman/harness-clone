@@ -1,4 +1,4 @@
-import type { GithubOwner, GithubRepo, GithubStatus } from '@ai-harness/shared';
+import type { CiCheckDto, GithubOwner, GithubRepo, GithubStatus } from '@ai-harness/shared';
 import { Octokit } from '@octokit/rest';
 import { execa } from 'execa';
 import type { Db } from '../db/client';
@@ -262,13 +262,23 @@ export class GithubService {
     }
   }
 
-  /** Push a branch to the repo on GitHub (token via env, like clone). */
-  async push(repoDir: string, fullName: string, branch: string): Promise<void> {
+  /**
+   * Push a branch to the repo on GitHub (token via env, like clone). `fastForward` pushes
+   * normally, for branches that only move forward and are pushed repeatedly (the CI gate):
+   * a lease against a bare URL has no tracking ref, so a second push would be rejected.
+   */
+  async push(
+    repoDir: string,
+    fullName: string,
+    branch: string,
+    opts: { fastForward?: boolean } = {},
+  ): Promise<void> {
     const url = this.opts.cloneUrlFor?.(fullName) ?? `https://github.com/${fullName}.git`;
     const token = this.secrets.get(TOKEN_SECRET);
     const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', ...this.authEnv(url, token) };
+    const mode = opts.fastForward ? [] : ['--force-with-lease'];
     try {
-      await execa('git', ['push', '--force-with-lease', url, `${branch}:refs/heads/${branch}`], {
+      await execa('git', ['push', ...mode, url, `${branch}:refs/heads/${branch}`], {
         cwd: repoDir,
         env,
         timeout: 10 * 60_000,
@@ -297,6 +307,66 @@ export class GithubService {
       return { url: res.data.html_url, number: res.data.number };
     } catch (err) {
       throw ghError(err, `open a pull request on ${fullName}`);
+    }
+  }
+
+  /**
+   * CI checks on a commit: GitHub check runs (Actions and apps) plus legacy commit statuses.
+   * Failed checks carry their output summary and annotations, which the Fixer reads.
+   */
+  async ciChecks(fullName: string, sha: string): Promise<CiCheckDto[]> {
+    const [owner, repo] = fullName.split('/') as [string, string];
+    try {
+      const gh = this.client();
+      const [runs, combined] = await Promise.all([
+        gh.request('GET /repos/{owner}/{repo}/commits/{ref}/check-runs', {
+          owner,
+          repo,
+          ref: sha,
+          per_page: 100,
+        }),
+        gh.request('GET /repos/{owner}/{repo}/commits/{ref}/status', { owner, repo, ref: sha }),
+      ]);
+      const failed = (c: string | null) => !!c && !['success', 'neutral', 'skipped'].includes(c);
+      const checks: CiCheckDto[] = await Promise.all(
+        runs.data.check_runs.map(async (r) => {
+          const conclusion = r.status === 'completed' ? (r.conclusion ?? 'neutral') : 'pending';
+          let details: string | null = null;
+          if (failed(conclusion) && conclusion !== 'pending') {
+            const notes = await gh
+              .request('GET /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations', {
+                owner,
+                repo,
+                check_run_id: r.id,
+                per_page: 20,
+              })
+              .then((a) =>
+                a.data.map(
+                  (n) => `${n.path}${n.start_line ? `:${n.start_line}` : ''} ${n.message ?? ''}`,
+                ),
+              )
+              .catch(() => [] as string[]);
+            details =
+              [r.output?.title, r.output?.summary, r.output?.text, ...notes]
+                .filter(Boolean)
+                .join('\n')
+                .slice(0, 6_000) || null;
+          }
+          return { name: r.name, conclusion, url: r.html_url ?? null, details };
+        }),
+      );
+      for (const st of combined.data.statuses ?? [])
+        checks.push({
+          name: st.context,
+          conclusion:
+            st.state === 'pending' ? 'pending' : st.state === 'success' ? 'success' : 'failure',
+          url: st.target_url ?? null,
+          details:
+            st.state === 'success' || st.state === 'pending' ? null : (st.description ?? null),
+        });
+      return checks;
+    } catch (err) {
+      throw ghError(err, `read CI checks on ${fullName}`);
     }
   }
 
