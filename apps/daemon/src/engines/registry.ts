@@ -7,7 +7,7 @@ import {
   type AgentEvent,
   type AuthStatus,
   type EngineInfo,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { eq } from 'drizzle-orm';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import type { EventBus } from '../events/bus';
 import { AppError, badRequest, conflict, notFound } from '../http/errors';
 import { costOf } from '../lib/cost';
 import { newId } from '../lib/id';
+import type { ProjectEnvProvider } from '../services/project-secrets';
 import type { SecretStore } from '../services/secrets';
 import type { SettingsService } from '../services/settings';
 import type { TerminalService } from '../services/terminals';
@@ -47,6 +48,8 @@ export interface EngineRegistryOptions {
   autoRefresh?: boolean;
   /** Extra binary search dirs (tests). */
   extraPath?: string[];
+  /** The project's secrets for agent runs (only those the user opted in for agents). */
+  projectEnv?: ProjectEnvProvider;
 }
 
 const apiKeyName = (id: string) => `engine.${id}.apiKey`;
@@ -95,6 +98,11 @@ export class EngineRegistry {
   private stopped = false;
   private readonly testRuns = new Map<string, AbortController>();
   private readonly testRunPromises = new Set<Promise<void>>();
+  // A real run's sign-in failure is persisted on `engines.run_auth_error` (survives restart):
+  // the engine holds at EXPIRED even when the CLI's auth probe says "logged in", until a run
+  // succeeds or the user logs in / changes the key.
+  /** Finished test runs (most recent last), so a client that missed the live event can fetch it. */
+  private readonly testResults = new Map<string, AgentRunResult>();
 
   constructor(private readonly o: EngineRegistryOptions) {}
 
@@ -189,9 +197,15 @@ export class EngineRegistry {
         before.resetAt !== null &&
         before.resetAt > Date.now() &&
         auth.status === 'ACTIVE';
+      const runAuthError = before.runAuthError;
+      const authFailHolds = !quotaHolds && auth.status === 'ACTIVE' && !!runAuthError;
       Object.assign(patch, {
-        authStatus: quotaHolds ? 'QUOTA_EXHAUSTED' : auth.status,
-        authDetail: quotaHolds ? before.authDetail : (auth.detail ?? null),
+        authStatus: quotaHolds ? 'QUOTA_EXHAUSTED' : authFailHolds ? 'EXPIRED' : auth.status,
+        authDetail: quotaHolds
+          ? before.authDetail
+          : authFailHolds
+            ? `Agent runs fail to sign in: ${runAuthError}`
+            : (auth.detail ?? null),
         accountLabel: 'accountLabel' in auth ? (auth.accountLabel ?? null) : null,
         resetAt: quotaHolds ? before.resetAt : 'resetAt' in auth ? (auth.resetAt ?? null) : null,
       });
@@ -237,12 +251,14 @@ export class EngineRegistry {
     if (!this.adapter(id).capabilities.apiKey)
       throw badRequest('This engine does not use API keys');
     this.o.secrets.set(apiKeyName(id), apiKey);
+    this.clearRunAuthError(id);
     return this.refresh(id);
   }
 
   clearApiKey(id: string): Promise<EngineInfo> {
     this.adapter(id);
     this.o.secrets.delete(apiKeyName(id));
+    this.clearRunAuthError(id);
     return this.refresh(id);
   }
 
@@ -303,7 +319,11 @@ export class EngineRegistry {
       args: flow.args,
       env: flow.env,
       engineId: id,
-      onExit: () => void this.refresh(id),
+      onExit: () => {
+        // Logged in again: let the next run prove it (a still-broken login fails again).
+        this.clearRunAuthError(id);
+        void this.refresh(id);
+      },
     });
     return { terminal, hint: flow.hint };
   }
@@ -315,6 +335,7 @@ export class EngineRegistry {
     } catch (err) {
       throw new AppError(409, 'LOGOUT_UNSUPPORTED', (err as Error).message);
     }
+    this.clearRunAuthError(id);
     return this.refresh(id);
   }
 
@@ -346,8 +367,15 @@ export class EngineRegistry {
       ? (this.guardProvider?.({ engineId: id, root: input.cwd, ...input.context }) ?? null)
       : null;
     try {
+      const projectId = input.context?.projectId;
+      const env = projectId ? this.o.projectEnv?.(projectId, 'agent') : undefined;
       const result = await adapter.run(
-        { ...input, model: input.model ?? row.defaultModel, guard: guard?.config },
+        {
+          ...input,
+          model: input.model ?? row.defaultModel,
+          guard: guard?.config,
+          env: { ...env, ...input.env },
+        },
         (e) => {
           if (e.kind === 'rate_limit' && e.windows.length)
             this.apply(id, { usageWindows: e.windows });
@@ -362,9 +390,16 @@ export class EngineRegistry {
     }
   }
 
+  /** Clear a persisted run-sign-in failure (after a successful run, login, logout or new key). */
+  private clearRunAuthError(id: string): void {
+    const row = this.o.db.select().from(engines).where(eq(engines.id, id)).get();
+    if (row?.runAuthError) this.apply(id, { runAuthError: null });
+  }
+
   private applyRunOutcome(id: string, result: AgentRunResult) {
     const e = result.error;
     if (!e) {
+      this.clearRunAuthError(id);
       const row = this.row(id);
       if (row.authStatus !== 'ACTIVE' && row.installed)
         this.apply(id, { authStatus: 'ACTIVE', authDetail: row.authDetail, resetAt: null });
@@ -373,7 +408,12 @@ export class EngineRegistry {
     if (e.kind === 'QUOTA_EXPIRED' || e.kind === 'RATE_LIMIT') {
       this.apply(id, { authStatus: 'QUOTA_EXHAUSTED', authDetail: e.message, resetAt: e.resetAt });
     } else if (e.kind === 'AUTH_EXPIRED') {
-      this.apply(id, { authStatus: 'EXPIRED', authDetail: e.message, resetAt: null });
+      this.apply(id, {
+        authStatus: 'EXPIRED',
+        authDetail: `Agent runs fail to sign in: ${e.message}`,
+        runAuthError: e.message,
+        resetAt: null,
+      });
     }
   }
 
@@ -428,11 +468,21 @@ export class EngineRegistry {
             })
             .run();
         }
+        this.testResults.set(runId, result);
+        if (this.testResults.size > 50)
+          this.testResults.delete(this.testResults.keys().next().value!);
         this.o.bus.emit('run.finished', { runId, result }, topics);
       })
       .finally(() => this.testRunPromises.delete(done));
     this.testRunPromises.add(done);
     return { runId };
+  }
+
+  /** A test run's state: still running, or its result. */
+  testRunResult(runId: string): { running: boolean; result: AgentRunResult | null } {
+    const result = this.testResults.get(runId) ?? null;
+    if (!result && !this.testRuns.has(runId)) throw notFound('Run');
+    return { running: !result, result };
   }
 
   cancelTestRun(runId: string): void {

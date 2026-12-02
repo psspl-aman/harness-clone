@@ -7,7 +7,7 @@ import {
   ROLE_LABELS,
   type AppSettings,
   type DeepPartial,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, RotateCcw, Save } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
@@ -22,6 +22,7 @@ import {
 } from '@/components/settings/fields';
 import { PricingEditor } from '@/components/settings/pricing';
 import { RoutingEditor } from '@/components/settings/routing-editor';
+import { EffortSelect } from '@/components/projects/engine-roles';
 import { PageHeader } from '@/components/shell/page-header';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -69,6 +70,10 @@ export default function SettingsPage() {
       d = { ...d, roleModels: edits.roleModels };
     if (JSON.stringify(edits.routing) !== JSON.stringify(settings.data.routing))
       d = { ...d, routing: edits.routing };
+    // Scalars that can be set back to null (diff helpers often drop null).
+    if (edits.effort !== settings.data.effort) d = { ...d, effort: edits.effort };
+    if (edits.monthlyBudgetUsd !== settings.data.monthlyBudgetUsd)
+      d = { ...d, monthlyBudgetUsd: edits.monthlyBudgetUsd };
     return d;
   }, [edits, settings.data]);
   const dirty = patch !== undefined;
@@ -108,7 +113,7 @@ export default function SettingsPage() {
     });
 
   return (
-    <div className="portal-content max-w-3xl py-8 pb-28">
+    <div className="portal-content mx-auto max-w-3xl py-8 pb-28">
       <PageHeader
         title="Settings"
         description="Global defaults for every project. Projects can override most of these."
@@ -127,7 +132,8 @@ export default function SettingsPage() {
             description="Which engine and model run each role unless a project or task overrides it. Leave the model on “Engine default” to use the engine’s own default."
           >
             {AGENT_ROLES.map((role) => (
-              <div key={role} className="space-y-1 py-1 first:pt-0 last:pb-0">
+              // Group each role's engine + model tightly; the divider separates roles.
+              <div key={role} className="space-y-2 py-3 first:pt-0 last:pb-0 [&>div]:py-0">
                 <EngineField
                   id={`engine-${role}`}
                   label={ROLE_LABELS[role]}
@@ -155,10 +161,35 @@ export default function SettingsPage() {
           </Section>
 
           <Section
+            title="Reasoning effort"
+            description="Default thinking effort for every project, on engines that support it (Claude Code, Codex). Tasks, projects and complexity routing can override it."
+          >
+            <div className="rounded-xl border">
+              <EffortSelect value={draft.effort} onChange={(v) => set('effort', v)} />
+            </div>
+          </Section>
+
+          <Section
             title="Complexity routing"
             description="Send simple tasks through a lighter pipeline and a faster model, and hard tasks through the full pipeline with a stronger one. Projects can override this."
           >
             <RoutingEditor value={draft.routing} onChange={(r) => set('routing', r)} />
+          </Section>
+
+          <Section
+            title="Monthly budget"
+            description="A soft spend cap across all projects. When a project’s month-to-date cost reaches it, new tasks stop starting (running tasks finish). A project can set its own cap. 0 = no cap."
+          >
+            <NumberField
+              id="monthlyBudgetUsd"
+              label="Monthly budget"
+              suffix="USD / project / month"
+              value={draft.monthlyBudgetUsd ?? 0}
+              min={0}
+              max={1_000_000}
+              hint="Estimated and reported costs both count. 0 turns the cap off."
+              onChange={(v) => set('monthlyBudgetUsd', v > 0 ? v : null)}
+            />
           </Section>
 
           <Section
@@ -184,7 +215,7 @@ export default function SettingsPage() {
             <SwitchField
               id="checkTestsFailWithoutChange"
               label="Check that tests fail without the change"
-              hint="For features and bug fixes, AgentForge runs the tests again with the task's code changes reverted. If they still pass, they don't test the change and go back to be improved. Needs a Test command; uses no AI tokens."
+              hint="For features and bug fixes, AI Harness runs the tests again with the task's code changes reverted. If they still pass, they don't test the change and go back to be improved. Needs a Test command; uses no AI tokens."
               checked={draft.pipeline.checkTestsFailWithoutChange}
               onChange={(v) => set('pipeline', { checkTestsFailWithoutChange: v })}
             />
@@ -211,6 +242,13 @@ export default function SettingsPage() {
                 { value: 'pull_request', label: 'Open a GitHub PR' },
               ]}
               onChange={(v) => set('pipeline', { mergeStrategy: v })}
+            />
+            <SwitchField
+              id="autoPushWorkingBranch"
+              label="Push after each merge"
+              hint="When a task merges into the working branch, push that branch to its remote so the work isn’t only on this machine. A normal push — it never overwrites the remote."
+              checked={draft.pipeline.autoPushWorkingBranch}
+              onChange={(v) => set('pipeline', { autoPushWorkingBranch: v })}
             />
           </Section>
 
@@ -301,7 +339,7 @@ export default function SettingsPage() {
             />
             <SwitchField
               id="mirrorFile"
-              label="Mirror memory to .agentforge/memory.md"
+              label="Mirror memory to .ai-harness/memory.md"
               hint="A readable copy in each project folder, kept out of git."
               checked={draft.memory.mirrorFile}
               onChange={(v) => set('memory', { mirrorFile: v })}
@@ -309,7 +347,7 @@ export default function SettingsPage() {
             <SwitchField
               id="handoffFiles"
               label="Keep handoff notes for agents"
-              hint="Writes .agentforge/PROJECT.md and tasks/<KEY>.md (out of git): project status, each task's history, reviews and tests — so any agent, on any engine, can pick up where another left off."
+              hint="Writes .ai-harness/PROJECT.md and tasks/<KEY>.md (out of git): project status, each task's history, reviews and tests — so any agent, on any engine, can pick up where another left off."
               checked={draft.memory.handoffFiles}
               onChange={(v) => set('memory', { handoffFiles: v })}
             />
@@ -348,7 +386,7 @@ export default function SettingsPage() {
           </Section>
 
           {system.data && (
-            <Section title="System" description="The local AgentForge daemon.">
+            <Section title="System" description="The local AI Harness daemon.">
               {[
                 ['Version', system.data.version],
                 ['Data directory', system.data.homeDir],

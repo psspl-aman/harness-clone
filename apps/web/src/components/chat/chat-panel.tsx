@@ -1,6 +1,6 @@
 'use client';
 
-import type { ChatMessageDto, TaskDto } from '@agentforge/shared';
+import type { ChatMessageDto, TaskDto } from '@ai-harness/shared';
 import { describeEvent } from '@/lib/agent-events';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
@@ -24,7 +24,9 @@ import { useNow } from '@/hooks/use-now';
 import { api, qk } from '@/lib/api';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { SheetTasksStrip } from './sheet-tasks';
 import { Composer, type ComposerDraft } from './composer';
+import { PlannerQuestions } from './planner-questions';
 
 const INTENT_LABEL = {
   generate_plan: 'Plan',
@@ -218,45 +220,7 @@ function Message({ m, tasks, onDraft, onOpenPlan, onOpenTask, previousUser }: Me
           <div className="bg-card rounded-xl rounded-tl-sm border px-3 py-2.5 shadow-xs">
             <Markdown>{m.content}</Markdown>
             {m.kind === 'questions' && m.questions && (
-              <div className="mt-3 space-y-3">
-                {m.questions.map((q, i) => (
-                  <div key={i} className="space-y-1.5">
-                    <p className="text-sm font-medium">
-                      {i + 1}. {q.question}
-                    </p>
-                    {q.why && <p className="text-muted-foreground text-xs">{q.why}</p>}
-                    {q.options && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {q.options.map((o) => (
-                          <button
-                            key={o}
-                            onClick={() =>
-                              onDraft({ content: `${q.question}\n→ ${o}`, intent: 'generate_plan' })
-                            }
-                            className="hover:border-primary/50 hover:bg-accent rounded-full border px-2.5 py-0.5 text-xs"
-                          >
-                            {o}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7"
-                  onClick={() =>
-                    onDraft({
-                      content: 'Go ahead and plan with your best assumptions.',
-                      intent: 'generate_plan',
-                      skipQuestions: true,
-                    })
-                  }
-                >
-                  Skip questions — plan with assumptions
-                </Button>
-              </div>
+              <PlannerQuestions messageId={m.id} questions={m.questions} onDraft={onDraft} />
             )}
             {m.kind === 'plan' && (
               <Button size="sm" className="mt-2.5 h-7" onClick={onOpenPlan}>
@@ -324,6 +288,10 @@ export function ChatPanel({
               Describe the feature or product. The Planner drafts a plan and tasks — you review and
               approve before anything is built.
             </p>
+            <p className="text-xs">
+              Have a task list already? Use the spreadsheet button below to import a Google Sheet or
+              Excel file — agents work through the rows one by one, highest priority first.
+            </p>
           </div>
         ) : (
           list.map((m, i) =>
@@ -355,6 +323,7 @@ export function ChatPanel({
           )
         )}
       </div>
+      <SheetTasksStrip projectId={projectId} tasks={board.data?.tasks ?? []} />
       <Composer
         key={draft.n}
         projectId={projectId}

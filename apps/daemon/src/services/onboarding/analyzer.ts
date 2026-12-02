@@ -1,9 +1,11 @@
-import type { COMMAND_KEYS, DetectedCommand, OnboardingReport } from '@agentforge/shared';
+import type { COMMAND_KEYS, DetectedCommand, OnboardingReport } from '@ai-harness/shared';
 import { existsSync } from 'node:fs';
 import { opendir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { redactRemote } from '../../lib/paths';
+import { PROJECT_DATA_DIR_NAMES } from '../../lib/project-data-dir';
 import { git, isRepoRoot } from '../git';
+import { FLUTTER_WEB_RUN } from '../mobile/flutter';
 
 type CommandKey = (typeof COMMAND_KEYS)[number];
 
@@ -36,7 +38,7 @@ const SKIP_DIRS = new Set([
   '.dart_tool',
   'Pods',
   '.terraform',
-  '.agentforge',
+  ...PROJECT_DATA_DIR_NAMES,
 ]);
 
 const LANGUAGE_BY_EXT: Record<string, string> = {
@@ -205,21 +207,48 @@ async function walk(root: string, maxFiles = 20_000, maxDepth = 8): Promise<Walk
   return res;
 }
 
-function runner(pm: string | undefined) {
+/**
+ * Install command and script runner for a package manager. With a lockfile, install
+ * from it exactly (`npm ci`, `--frozen-lockfile`…): Run installs before starting, and a
+ * plain install can rewrite the lockfile, leaving an uncommitted change in the folder.
+ */
+function runner(pm: string | undefined, lock: { present: boolean; yarnBerry: boolean }) {
+  const frozen = lock.present;
   switch (pm) {
     case 'pnpm':
-      return { install: 'pnpm install', script: (s: string) => `pnpm ${s}` };
+      return {
+        install: frozen ? 'pnpm install --frozen-lockfile' : 'pnpm install',
+        script: (s: string) => `pnpm ${s}`,
+      };
     case 'yarn':
-      return { install: 'yarn install', script: (s: string) => `yarn ${s}` };
+      return {
+        install: !frozen
+          ? 'yarn install'
+          : lock.yarnBerry
+            ? 'yarn install --immutable'
+            : 'yarn install --frozen-lockfile',
+        script: (s: string) => `yarn ${s}`,
+      };
     case 'bun':
-      return { install: 'bun install', script: (s: string) => `bun run ${s}` };
+      return {
+        install: frozen ? 'bun install --frozen-lockfile' : 'bun install',
+        script: (s: string) => `bun run ${s}`,
+      };
     default:
       return {
-        install: 'npm install',
+        install: frozen ? 'npm ci' : 'npm install',
         script: (s: string) => (s === 'test' || s === 'start' ? `npm ${s}` : `npm run ${s}`),
       };
   }
 }
+
+/** The lockfile each JS package manager writes. */
+const LOCKFILES: Record<string, string[]> = {
+  pnpm: ['pnpm-lock.yaml'],
+  yarn: ['yarn.lock'],
+  bun: ['bun.lockb', 'bun.lock'],
+  npm: ['package-lock.json'],
+};
 
 /** Build a depth-limited outline of the tree for prompts and the UI. */
 function outline(files: string[], maxDepth = 2, maxLines = 60): string {
@@ -302,7 +331,10 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
     for (const [dep, label] of JS_FRAMEWORKS) if (dep in deps) frameworks.add(label);
     if ('typescript' in deps || has('tsconfig.json')) frameworks.add('TypeScript');
 
-    const r = runner(pm);
+    const r = runner(pm, {
+      present: (LOCKFILES[pm ?? 'npm'] ?? []).some(has),
+      yarnBerry: has('.yarnrc.yml'),
+    });
     setCmd('install', r.install, pm ? `${pm} lockfile` : 'package.json');
     const scripts = pkg.scripts ?? {};
     const pick = (key: CommandKey, names: string[]) => {
@@ -503,9 +535,16 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
   if (has('pubspec.yaml')) {
     packageManagers.push('pub');
     const pub = (await readText(join(root, 'pubspec.yaml'))) ?? '';
-    if (/\bflutter:/.test(pub)) frameworks.add('Flutter');
-    setCmd('install', /\bflutter:/.test(pub) ? 'flutter pub get' : 'dart pub get', 'pubspec.yaml');
-    setCmd('test', /\bflutter:/.test(pub) ? 'flutter test' : 'dart test', 'pubspec.yaml');
+    const flutter = /\bflutter:/.test(pub);
+    if (flutter) frameworks.add('Flutter');
+    setCmd('install', flutter ? 'flutter pub get' : 'dart pub get', 'pubspec.yaml');
+    setCmd('test', flutter ? 'flutter test' : 'dart test', 'pubspec.yaml');
+    // The web build on a local URL, so the Preview tab works with no emulator installed;
+    // Run's device picker retargets it to an emulator, simulator or phone.
+    if (flutter) {
+      setCmd('run', FLUTTER_WEB_RUN, 'pubspec.yaml');
+      setCmd('build', 'flutter build web', 'pubspec.yaml');
+    }
   }
 
   // ── Makefile fallbacks
@@ -625,12 +664,12 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
     }
   }
 
-  // Git housekeeping files (e.g. the .gitignore AgentForge writes) don't count as content.
+  // Git housekeeping files (e.g. the .gitignore AI Harness writes) don't count as content.
   const isEmpty = tree.files.every((f) => HOUSEKEEPING_FILES.has(f));
   if (isEmpty) notes.push('The folder is empty — agents will scaffold it from your requirements.');
   if (tree.truncated) notes.push('Large repository: analysis sampled the first 20,000 files.');
   if (!commands.run && !isEmpty)
-    notes.push('No run command detected — set one below so AgentForge can start the project.');
+    notes.push('No run command detected — set one below so AI Harness can start the project.');
 
   return {
     analyzedAt: Date.now(),

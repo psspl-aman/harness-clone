@@ -1,14 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { secrets } from '../db/schema';
 import { newId } from '../lib/id';
 
 /**
  * Secrets are encrypted at rest with AES-256-GCM. The 32-byte key lives in
- * `<AGENTFORGE_HOME>/secret.key` (mode 0600), separate from the database, so a
+ * `<AI_HARNESS_HOME>/secret.key` (mode 0600), separate from the database, so a
  * copied DB file alone reveals nothing. Plaintext never leaves the daemon.
  */
 export class SecretStore {
@@ -60,6 +60,17 @@ export class SecretStore {
 
   delete(name: string): void {
     this.db.delete(secrets).where(eq(secrets.name, name)).run();
+    this.cachedValues = null;
+  }
+
+  /** Delete every secret whose name starts with `prefix` (e.g. all of one project's). */
+  deleteByPrefix(prefix: string): void {
+    if (!prefix) throw new Error('deleteByPrefix needs a non-empty prefix');
+    // substr instead of LIKE: names may contain `_` / `%`, which LIKE treats as wildcards.
+    this.db
+      .delete(secrets)
+      .where(sql`substr(${secrets.name}, 1, ${prefix.length}) = ${prefix}`)
+      .run();
     this.cachedValues = null;
   }
 

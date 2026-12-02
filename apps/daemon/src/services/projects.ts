@@ -4,13 +4,17 @@ import {
   CreateProjectInputSchema,
   Topics,
   UpdateProjectInputSchema,
+  type LegacyCodebase,
   type OnboardingReport,
+  type ProjectOrigin,
   type ProjectDetail,
+  type ProjectServiceDto,
   type ProjectSummary,
   type RequirementDto,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { existsSync } from 'node:fs';
+import type { z } from 'zod';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { Db } from '../db/client';
@@ -26,14 +30,41 @@ import {
 import type { EventBus } from '../events/bus';
 import { AppError, badRequest, conflict, notFound } from '../http/errors';
 import { newId } from '../lib/id';
-import { normalizePath, slugify } from '../lib/paths';
+import { isWithin, normalizePath, slugify } from '../lib/paths';
 import type { AttachmentStore } from './attachments';
 import type { FsService } from './fs';
-import { currentBranch, initRepo, isRepoRoot } from './git';
+import { missingServiceFolders, resolveServiceCwd } from './service-folders';
+import {
+  currentBranch,
+  initRepo,
+  isRepoRoot,
+  OrphanBranchError,
+  startOrphanBranch,
+  type BranchPoint,
+} from './git';
 import type { GithubService } from './github';
 import { analyzeProject, stackFromReport } from './onboarding/analyzer';
+import { isFlutterProject } from './mobile/flutter';
 
 type ProjectRow = typeof projects.$inferSelect;
+type CreateInput = z.output<typeof CreateProjectInputSchema>;
+type RebuildApproach = Extract<
+  Extract<CreateInput, { mode: 'existing' }>['approach'],
+  { kind: 'rebuild' }
+>;
+
+/** The first requirement and stack choice of a project that starts a new codebase. */
+interface NewCodebaseFields {
+  initialRequirement?: string;
+  initialAttachmentIds: string[];
+  stackPreferences?: string;
+}
+
+/** Scratch projects and rebuilds start a new codebase; extending an existing one doesn't. */
+function newCodebaseFields(input: CreateInput): NewCodebaseFields | null {
+  if (input.mode === 'scratch') return input;
+  return input.approach.kind === 'rebuild' ? input.approach : null;
+}
 
 /** The requirement text when the wizard got files but no description. */
 const ATTACHMENTS_ONLY_REQUIREMENT = 'Build what the attached documents describe.';
@@ -107,19 +138,50 @@ export class ProjectService {
       onboardingError: row.onboardingError,
       onboardedAt: row.onboardedAt,
       onboardingReport: row.onboardingReport ?? null,
+      legacy: row.legacy ?? null,
+      hasStaticSite: !row.commands.run && existsSync(join(row.localPath, 'index.html')),
+      missingServiceFolders: missingServiceFolders(
+        row.localPath,
+        (row.commands.services ?? []).map((s) => s.cwd ?? null),
+      ),
+      isFlutter: isFlutterProject(row.localPath),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
+      effort: settings?.effort ?? null,
       pipeline: {
         maxConcurrentTasks: settings?.maxConcurrentTasks ?? null,
         maxFixLoops: settings?.maxFixLoops ?? null,
         requireHumanReview: settings?.requireHumanReview ?? null,
         mergeStrategy: settings?.mergeStrategy ?? null,
+        autoPush: settings?.autoPush ?? null,
         fallbackEnabled: settings?.fallbackEnabled ?? false,
         engineFallback: settings?.engineFallback ?? {},
         paused: settings?.pipelinePaused ?? false,
         routing: settings?.routing ?? null,
+        monthlyBudgetUsd: settings?.monthlyBudgetUsd ?? null,
       },
     };
+  }
+
+  /**
+   * Resolve a request path (e.g. "" or "css/app.css") to an absolute file inside the project
+   * root for the static Preview, with a directory default of index.html. Returns null for
+   * traversal attempts or a missing file — never serves outside the project root.
+   */
+  resolveSiteFile(id: string, rel: string): string | null {
+    const root = this.db
+      .select({ p: projects.localPath })
+      .from(projects)
+      .where(eq(projects.id, id))
+      .get()?.p;
+    if (!root) return null;
+    const clean = rel.replace(/^\/+/, '').split(/[?#]/)[0] || 'index.html';
+    const target = join(root, clean);
+    if (!isWithin(root, target)) return null;
+    let st = existsSync(target) ? statSync(target) : null;
+    const indexed = st?.isDirectory() ? join(target, 'index.html') : target;
+    st = existsSync(indexed) ? statSync(indexed) : null;
+    return st?.isFile() ? indexed : null;
   }
 
   findByPath(path: string): { id: string; localPath: string; archivedAt: number | null } | null {
@@ -162,8 +224,9 @@ export class ProjectService {
 
   async create(raw: unknown): Promise<ProjectDetail> {
     const input = CreateProjectInputSchema.parse(raw);
+    const fresh = newCodebaseFields(input);
     // Check wizard uploads before creating folders or repos, so a stale one fails cleanly.
-    const stagedIds = input.mode === 'scratch' ? input.initialAttachmentIds : [];
+    const stagedIds = fresh?.initialAttachmentIds ?? [];
     this.deps.attachments.assertStaged(stagedIds);
     let localPath: string;
     let githubRepo: string | null = null;
@@ -208,7 +271,7 @@ export class ProjectService {
       if (!(await isRepoRoot(localPath))) {
         if (!input.location.initGit) {
           throw badRequest(
-            'AgentForge needs a git repository to isolate agent work — enable “Initialise git”',
+            'AI Harness needs a git repository to isolate agent work — enable “Initialise git”',
           );
         }
         await initRepo(localPath, { commitExisting: true });
@@ -221,11 +284,15 @@ export class ProjectService {
       defaultBranch = repo.defaultBranch;
     }
 
+    const rebuild =
+      input.mode === 'existing' && input.approach.kind === 'rebuild' ? input.approach : null;
+    const legacy = rebuild ? await this.startRebuild(localPath, rebuild) : null;
+    const origin: ProjectOrigin = rebuild ? 'rebuild' : input.mode;
+
     const files = await this.deps.attachments.claim(localPath, stagedIds);
-    const requirementText =
-      input.mode === 'scratch'
-        ? input.initialRequirement?.trim() || (files.length ? ATTACHMENTS_ONLY_REQUIREMENT : '')
-        : '';
+    const requirementText = fresh
+      ? fresh.initialRequirement?.trim() || (files.length ? ATTACHMENTS_ONLY_REQUIREMENT : '')
+      : '';
     const name = input.name ?? (githubRepo ? githubRepo.split('/')[1]! : basename(localPath));
     const id = newId('prj');
     const now = Date.now();
@@ -236,20 +303,26 @@ export class ProjectService {
           name,
           slug: this.uniqueSlug(name),
           description: input.description ?? null,
-          origin: input.mode,
+          origin,
           source: githubRepo ? 'github' : 'local',
           localPath,
           githubRepo,
           defaultBranch,
-          workingBranch: defaultBranch,
-          stackPreferences:
-            input.mode === 'scratch' ? input.stackPreferences?.trim() || null : null,
+          // A rebuild keeps the old code on defaultBranch; agents work on the new branch.
+          workingBranch: rebuild ? rebuild.branch : defaultBranch,
+          stackPreferences: fresh?.stackPreferences?.trim() || null,
+          legacy,
           onboardingStatus: 'pending',
           lastActivityAt: now,
         })
         .run();
       tx.insert(projectSettings)
-        .values({ projectId: id, roleEngines: input.roleEngines ?? {} })
+        .values({
+          projectId: id,
+          roleEngines: input.roleEngines ?? {},
+          roleModels: input.roleModels ?? {},
+          effort: input.effort ?? null,
+        })
         .run();
       if (requirementText) {
         tx.insert(requirements)
@@ -280,11 +353,77 @@ export class ProjectService {
     return detail;
   }
 
+  /**
+   * Move an attached repository onto a fresh empty branch for a new codebase. The old code is
+   * analysed first (when agents may read it), because the switch takes it out of the folder.
+   */
+  private async startRebuild(localPath: string, rebuild: RebuildApproach): Promise<LegacyCodebase> {
+    let report: OnboardingReport | null = null;
+    if (rebuild.legacyAccess === 'reference') {
+      try {
+        report = await analyzeProject(localPath);
+      } catch (err) {
+        // Agents can still read the old code from git; only the summary is missing.
+        this.deps.log.warn({ err, localPath }, 'legacy code analysis failed');
+      }
+    }
+    let from: BranchPoint;
+    try {
+      from = await startOrphanBranch(localPath, rebuild.branch);
+    } catch (err) {
+      if (err instanceof OrphanBranchError)
+        throw err.reason === 'invalid_name' ? badRequest(err.message) : conflict(err.message);
+      throw new AppError(
+        500,
+        'REBUILD_FAILED',
+        `Could not start the new codebase: ${(err as Error).message}`,
+      );
+    }
+    return rebuild.legacyAccess === 'reference'
+      ? { access: 'reference', ...from, report }
+      : { access: 'ignore', ...from };
+  }
+
   // ─── Update / delete ───────────────────────────────────────────────────────
+
+  /**
+   * Services as stored, with each folder resolved against the project. Refuses folders that
+   * don't exist, so a typo surfaces on save instead of as a crash on Run.
+   */
+  private checkedServices(
+    id: string,
+    services: ProjectServiceDto[] | null | undefined,
+  ): ProjectServiceDto[] | null {
+    if (!services?.length) return null;
+    const root = this.db
+      .select({ p: projects.localPath })
+      .from(projects)
+      .where(eq(projects.id, id))
+      .get()!.p;
+    const out = services.map((s) => ({
+      name: s.name,
+      command: s.command,
+      cwd: resolveServiceCwd(root, s.cwd),
+      port: s.port ?? null,
+    }));
+    const missing = missingServiceFolders(
+      root,
+      out.map((s) => s.cwd),
+    );
+    if (missing.length)
+      throw badRequest(
+        `${missing.length === 1 ? 'Folder' : 'Folders'} not found in the project: ${missing.map((m) => `“${m}”`).join(', ')}. A service folder is relative to the project root — leave it empty for the root.`,
+      );
+    return out;
+  }
 
   update(id: string, raw: unknown): ProjectDetail {
     this.assertExists(id);
     const input = UpdateProjectInputSchema.parse(raw);
+    const services =
+      input.commands?.services !== undefined
+        ? this.checkedServices(id, input.commands.services)
+        : undefined;
     this.db.transaction((tx) => {
       const patch: Partial<typeof projects.$inferInsert> = {};
       if (input.name !== undefined) patch.name = input.name;
@@ -301,15 +440,7 @@ export class ProjectService {
           const v = input.commands[k];
           if (v !== undefined) next[k] = v?.trim() ? v.trim() : null;
         }
-        if (input.commands.services !== undefined)
-          next.services = input.commands.services?.length
-            ? input.commands.services.map((s) => ({
-                name: s.name,
-                command: s.command,
-                cwd: s.cwd?.replace(/^\.\/?/, '').replace(/\/+$/, '') || null,
-                port: s.port ?? null,
-              }))
-            : null;
+        if (services !== undefined) next.services = services;
         patch.commands = next;
       }
       if (Object.keys(patch).length)
@@ -323,6 +454,12 @@ export class ProjectService {
       if (input.roleModels !== undefined) {
         tx.update(projectSettings)
           .set({ roleModels: input.roleModels })
+          .where(eq(projectSettings.projectId, id))
+          .run();
+      }
+      if (input.effort !== undefined) {
+        tx.update(projectSettings)
+          .set({ effort: input.effort })
           .where(eq(projectSettings.projectId, id))
           .run();
       }
@@ -368,7 +505,7 @@ export class ProjectService {
     return this.get(id);
   }
 
-  /** Deletes the project and all its data from AgentForge for good. Files on disk are never touched. */
+  /** Deletes the project and all its data from AI Harness for good. Files on disk are never touched. */
   delete(id: string): void {
     this.assertExists(id);
     this.db.delete(projects).where(eq(projects.id, id)).run();

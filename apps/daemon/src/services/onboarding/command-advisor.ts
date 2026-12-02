@@ -3,7 +3,7 @@ import {
   Topics,
   type AgentRunResultDto,
   type CommandSuggestionDto,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
@@ -12,10 +12,11 @@ import type { EngineRegistry } from '../../engines/registry';
 import type { EventBus } from '../../events/bus';
 import { badRequest, conflict, notFound } from '../../http/errors';
 import type { RunRecorder } from '../runs';
+import { resolveServiceCwd, tidyServiceCwd } from '../service-folders';
 import type { SettingsService } from '../settings';
 
 const TIMEOUT_MS = 5 * 60_000;
-/** AgentForge's own daemon and web app. */
+/** AI Harness's own daemon and web app. */
 const RESERVED_PORTS = [4317, 4318];
 
 const cmd = z
@@ -71,7 +72,25 @@ export function extractJson(text: string): unknown {
   return null;
 }
 
-export function parseSuggestion(text: string) {
+/** Steps that run once and exit (migrations, seeds, builds, tests…), never a long-running server. */
+const ONE_OFF =
+  /\b(migrat\w*|seed\w*|build|test|tests|lint|typecheck|tsc|generate|db:push|install|ci)\b/i;
+/** Words that mean it does keep running, even if a one-off word appears too ("migrate && start"). */
+const LONG_RUNNING = /\b(dev|start|serve|server|watch|preview|up|run\s+-d)\b/i;
+
+/** True when a "service" command looks like a one-off step rather than a server. */
+export function isOneOffCommand(command: string): boolean {
+  return ONE_OFF.test(command) && !LONG_RUNNING.test(command);
+}
+
+/**
+ * Parse the agent's answer. `fixCwd` maps each service folder to its stored form (the
+ * daemon resolves it against the project; tests can leave it as the identity).
+ */
+export function parseSuggestion(
+  text: string,
+  fixCwd: (cwd: string | null | undefined) => string | null = tidyServiceCwd,
+) {
   const json = extractJson(text);
   if (!json) return { ok: false as const, error: 'The agent didn’t return the commands as JSON.' };
   const v = OutputSchema.safeParse(json);
@@ -83,8 +102,19 @@ export function parseSuggestion(text: string) {
         .map((i) => `${i.path.join('.')}: ${i.message}`)
         .join('; ')}`,
     };
-  // A single service is just the run command.
   const out = v.data;
+  out.services = out.services.map((s) => ({ ...s, cwd: fixCwd(s.cwd) }));
+  // A one-off step listed as a server would exit at once and "crash" Run: keep it as a note.
+  const oneOff = out.services.filter((s) => isOneOffCommand(s.command));
+  if (oneOff.length) {
+    out.services = out.services.filter((s) => !oneOff.includes(s));
+    for (const s of oneOff)
+      out.notes.push(
+        `“${s.name}” (${s.command}${s.cwd ? ` in ${s.cwd}` : ''}) looks like a one-off step, not a server — run it yourself when needed; it isn’t started by Run.`,
+      );
+    out.notes = out.notes.slice(0, 10);
+  }
+  // A single service is just the run command.
   if (out.services.length === 1) {
     const s = out.services[0]!;
     out.run ??= s.cwd ? `cd ${JSON.stringify(s.cwd)} && ${s.command}` : s.command;
@@ -109,7 +139,7 @@ Work out:
 - How the app runs in development:
   - ONE server (most apps): put its command in "run" and leave "services" empty.
   - SEVERAL processes that must run at the same time (e.g. a frontend + an API, a worker, a database container): list each in "services" with a short name ("web", "api", "worker"…), the command, "cwd" (folder relative to the project root, "" for the root) and the "port" it listens on. Put the user-facing app first. Set "run" to null.
-- Ports: every service gets a different port. Never use ${reserved.join(' or ')} (AgentForge uses them). Prefer each tool's default; if two would collide, give one another port and make the command use it (e.g. \`vite --port 5174\`, \`next dev -p 3001\`, or PORT=… where the app reads PORT). If the frontend calls the API, say in notes which env var/URL points at it.
+- Ports: every service gets a different port. Never use ${reserved.join(' or ')} (AI Harness uses them). Prefer each tool's default; if two would collide, give one another port and make the command use it (e.g. \`vite --port 5174\`, \`next dev -p 3001\`, or PORT=… where the app reads PORT). If the frontend calls the API, say in notes which env var/URL points at it.
 - notes: up to 5 short lines on anything the user must know first (required env vars, a database to start, Node/Python version, the URL to open).
 
 Commands run from the project root with bash, so they may use \`cd dir && …\`, but prefer "cwd". Don't include commands that need sudo or that deploy.
@@ -211,7 +241,10 @@ export class CommandAdvisor {
         error: { kind: 'UNKNOWN', message: (err as Error).message, resetAt: null },
       };
     }
-    const parsed = result.status === 'succeeded' ? parseSuggestion(result.finalText) : null;
+    const parsed =
+      result.status === 'succeeded'
+        ? parseSuggestion(result.finalText, (c) => resolveServiceCwd(cwd, c))
+        : null;
     this.d.runs.finish(runId, result, {
       resultJson: parsed?.ok ? parsed.data : null,
       resultSummary: parsed?.ok ? 'Suggested project commands' : (parsed?.error ?? null),

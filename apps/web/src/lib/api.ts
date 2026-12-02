@@ -1,6 +1,12 @@
 import type {
+  AgentRunResultDto,
   ApiError,
   CommandSuggestionDto,
+  DeployConfigInput,
+  DeployOverviewDto,
+  DeploymentDto,
+  TelegramConfigInput,
+  TelegramStatusDto,
   GitActionResultDto,
   GitBranchDetailDto,
   GitCreateBranchInput,
@@ -18,6 +24,7 @@ import type {
   CreateProjectInput,
   DeepPartial,
   FsBrowseResult,
+  FsRoots,
   GithubOwner,
   GithubRepo,
   GithubStatus,
@@ -59,6 +66,9 @@ import type {
   ErrorDto,
   FileContentDto,
   ProjectRunDto,
+  StartRunInput,
+  MobileDevicesDto,
+  AndroidInput,
   McpServerDto,
   McpServerInput,
   PmsConnectionDto,
@@ -78,10 +88,17 @@ import type {
   MemoryScope,
   SafetyApprovalDto,
   PausedTaskDto,
-} from '@agentforge/shared';
+  ImportProjectSecretsInput,
+  ImportProjectSecretsResult,
+  ProjectSecretDto,
+  UpsertProjectSecretInput,
+} from '@ai-harness/shared';
 
+// NEXT_PUBLIC_AGENTFORGE_DAEMON_URL is the pre-rename name, still honoured for existing builds.
 export const DAEMON_URL = (
-  process.env.NEXT_PUBLIC_AGENTFORGE_DAEMON_URL ?? 'http://127.0.0.1:4317'
+  process.env.NEXT_PUBLIC_AI_HARNESS_DAEMON_URL ??
+  process.env.NEXT_PUBLIC_AGENTFORGE_DAEMON_URL ??
+  'http://127.0.0.1:4317'
 ).replace(/\/$/, '');
 
 export const DAEMON_WS_URL = `${DAEMON_URL.replace(/^http/, 'ws')}/ws`;
@@ -114,7 +131,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiClientError(
       0,
       'DAEMON_UNREACHABLE',
-      `Cannot reach the AgentForge daemon at ${DAEMON_URL}`,
+      `Cannot reach the AI Harness daemon at ${DAEMON_URL}`,
     );
   }
   if (res.status === 204) return undefined as T;
@@ -143,7 +160,7 @@ async function uploadFiles<T>(path: string, files: File[]): Promise<T> {
     throw new ApiClientError(
       0,
       'DAEMON_UNREACHABLE',
-      `Cannot reach the AgentForge daemon at ${DAEMON_URL}`,
+      `Cannot reach the AI Harness daemon at ${DAEMON_URL}`,
     );
   }
   const data = (await res.json()) as unknown;
@@ -193,6 +210,7 @@ export const api = {
     cost: (id: string) => request<ProjectCostDto>('GET', `/api/projects/${id}/cost`),
   },
   fs: {
+    roots: () => request<FsRoots>('GET', '/api/fs/roots'),
     browse: (path?: string, hidden = false) =>
       request<FsBrowseResult>(
         'GET',
@@ -218,6 +236,11 @@ export const api = {
     test: (id: string, body: { prompt?: string; model?: string }) =>
       request<{ runId: string }>('POST', `/api/engines/${id}/test`, body),
     cancelRun: (runId: string) => request<{ ok: true }>('POST', `/api/runs/${runId}/cancel`),
+    runResult: (runId: string) =>
+      request<{ running: boolean; result: AgentRunResultDto | null }>(
+        'GET',
+        `/api/engines/test-runs/${runId}`,
+      ),
     createCustom: (input: { slug: string; displayName: string; config: CustomEngineConfig }) =>
       request<EngineInfo>('POST', '/api/engines/custom', input),
     updateCustom: (id: string, input: { displayName: string; config: CustomEngineConfig }) =>
@@ -320,14 +343,53 @@ export const api = {
         events: { seq: number; event: AgentEvent }[];
       }>('GET', `/api/runs/${id}`),
   },
+  mobile: {
+    devices: () => request<MobileDevicesDto>('GET', '/api/mobile/devices'),
+    launchEmulator: (id: string) =>
+      request<{ launched: true }>('POST', `/api/mobile/emulators/${encodeURIComponent(id)}/launch`),
+    screenUrl: (serial: string) =>
+      `${DAEMON_URL}/api/mobile/android/${encodeURIComponent(serial)}/screen`,
+    input: (serial: string, input: AndroidInput) =>
+      request<{ ok: true }>(
+        'POST',
+        `/api/mobile/android/${encodeURIComponent(serial)}/input`,
+        input,
+      ),
+  },
+  telegram: {
+    status: () => request<TelegramStatusDto>('GET', '/api/telegram'),
+    configure: (input: TelegramConfigInput) =>
+      request<TelegramStatusDto>('PUT', '/api/telegram', input),
+    link: () => request<TelegramStatusDto>('POST', '/api/telegram/link'),
+    test: () => request<{ sent: number }>('POST', '/api/telegram/test'),
+    unlink: (chatId: string) =>
+      request<TelegramStatusDto>('DELETE', `/api/telegram/chats/${encodeURIComponent(chatId)}`),
+  },
+  deploy: {
+    overview: (projectId: string) =>
+      request<DeployOverviewDto>('GET', `/api/projects/${projectId}/deploy`),
+    saveConfig: (projectId: string, input: DeployConfigInput) =>
+      request<DeployOverviewDto>('PUT', `/api/projects/${projectId}/deploy/config`, input),
+    removeConfig: (projectId: string) =>
+      request<DeployOverviewDto>('DELETE', `/api/projects/${projectId}/deploy/config`),
+    start: (projectId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy`),
+    cancel: (projectId: string, deploymentId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
+    log: (projectId: string, deploymentId: string) =>
+      request<{ log: string }>('GET', `/api/projects/${projectId}/deploy/${deploymentId}/log`),
+  },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),
-    start: (projectId: string) =>
-      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/start`),
+    start: (projectId: string, input: StartRunInput = {}) =>
+      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/start`, input),
     stop: (projectId: string) =>
       request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/stop`),
-    restart: (projectId: string) =>
-      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/restart`),
+    restart: (projectId: string, input: StartRunInput = {}) =>
+      request<ProjectRunDto>('POST', `/api/projects/${projectId}/run/restart`, input),
+    /** Flutter hot reload; `full` → hot restart. */
+    reload: (projectId: string, full = false) =>
+      request<{ key: 'r' | 'R' }>('POST', `/api/projects/${projectId}/run/reload`, { full }),
     oneShot: (projectId: string, kind: 'build' | 'test' | 'install') =>
       request<TerminalInfo>('POST', `/api/projects/${projectId}/run/${kind}`),
     shell: (projectId: string) =>
@@ -370,6 +432,25 @@ export const api = {
     update: (id: string, v: Partial<MemoryInput>) =>
       request<MemoryEntryDto>('PATCH', `/api/memory/${id}`, v),
     remove: (id: string) => request<void>('DELETE', `/api/memory/${id}`),
+  },
+  /** Per-project secrets. Values are write-only — the API never returns them. */
+  projectSecrets: {
+    list: (projectId: string) =>
+      request<ProjectSecretDto[]>('GET', `/api/projects/${projectId}/secrets`),
+    upsert: (projectId: string, key: string, input: UpsertProjectSecretInput) =>
+      request<ProjectSecretDto>(
+        'PUT',
+        `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`,
+        input,
+      ),
+    remove: (projectId: string, key: string) =>
+      request<void>('DELETE', `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`),
+    import: (projectId: string, input: ImportProjectSecretsInput) =>
+      request<ImportProjectSecretsResult>(
+        'POST',
+        `/api/projects/${projectId}/secrets/import`,
+        input,
+      ),
   },
   docs: {
     list: (projectId: string) => request<DocSummaryDto[]>('GET', `/api/projects/${projectId}/docs`),
@@ -489,6 +570,7 @@ export const qk = {
   project: (id: string) => ['projects', id] as const,
   archivedProjects: ['archived-projects'] as const,
   requirements: (id: string) => ['projects', id, 'requirements'] as const,
+  fsRoots: ['fs', 'roots'] as const,
   fsBrowse: (path: string | undefined, hidden: boolean) =>
     ['fs', 'browse', path ?? '~', hidden] as const,
   fsCheck: (path: string, mode: PathCheckMode) => ['fs', 'check', mode, path] as const,
@@ -506,6 +588,9 @@ export const qk = {
     ['task-detail', taskId, part] as const,
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
+  deploy: (projectId: string) => ['deploy', projectId] as const,
+  telegram: ['telegram'] as const,
+  mobileDevices: ['mobile-devices'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,
   terminals: (projectId: string) => ['terminals', projectId] as const,
@@ -515,6 +600,7 @@ export const qk = {
   pausedTasks: ['tasks', 'paused'] as const,
   memory: (projectId: string | null) => ['memory', projectId ?? 'global'] as const,
   docs: (projectId: string) => ['docs', projectId] as const,
+  projectSecrets: (projectId: string) => ['project-secrets', projectId] as const,
   doc: (projectId: string, doc: string) => ['docs', projectId, doc] as const,
   mcpServers: ['mcp', 'servers'] as const,
   pmsProviders: ['pms', 'providers'] as const,

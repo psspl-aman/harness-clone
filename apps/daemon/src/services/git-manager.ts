@@ -18,7 +18,7 @@ import {
   type GitTaskRefDto,
   type GitWorkGroupDto,
   type TaskStatus,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { eq } from 'drizzle-orm';
 import { execa } from 'execa';
 import { existsSync } from 'node:fs';
@@ -428,7 +428,7 @@ export class GitManager {
       );
     if (outcome.status === 'dirty')
       throw conflict(
-        `${target} is checked out in ${outcome.path} with uncommitted changes — commit them first.`,
+        `${target} is checked out in ${outcome.path}, and its uncommitted changes to ${gitops.listFiles(outcome.files)} would be overwritten. Commit or discard them first.`,
       );
     return this.done(projectId, 'merge', `Merged ${input.source} into ${target}`);
   }
@@ -571,6 +571,16 @@ export class GitManager {
     return this.done(projectId, 'push', `Pushed ${branch}`);
   }
 
+  /**
+   * Push a branch for the orchestrator's auto-push. Same rules as the Push button (a normal,
+   * fast-forward-only push); open Git tabs are told to refresh.
+   */
+  async publish(projectId: string, branch: string): Promise<void> {
+    const p = this.d.projects.get(projectId);
+    await this.pushBranch(this.repoDir(p.localPath), p.githubRepo, branch);
+    this.d.bus.emit('project.git', { projectId, action: 'push' }, [Topics.project(projectId)]);
+  }
+
   async pullRequest(projectId: string, raw: unknown): Promise<GitActionResultDto> {
     const input = GitPullRequestInputSchema.parse(raw);
     const p = this.d.projects.get(projectId);
@@ -588,7 +598,7 @@ export class GitManager {
       head: input.branch,
       base: baseBranch,
       title: input.title ?? (task ? `${task.key}: ${task.title}` : titleFromBranch(input.branch)),
-      body: input.body ?? (task ? task.description : `Opened from AgentForge.`),
+      body: input.body ?? (task ? task.description : `Opened from AI Harness.`),
     });
     if (task && !task.pullRequestUrl)
       this.d.db.update(tasks).set({ pullRequestUrl: pr.url }).where(eq(tasks.id, task.id)).run();

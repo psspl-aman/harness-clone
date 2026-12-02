@@ -5,7 +5,8 @@ import { E2E } from '../playwright.config';
 
 test('welcome and the portal link to each other', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Welcome', exact: true }).click();
+  await page.getByRole('button', { name: 'Help', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'About AI Harness' }).click();
   await expect(page).toHaveURL(/\/welcome$/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('merged code');
   await page.getByRole('link', { name: 'Open portal', exact: true }).first().click();

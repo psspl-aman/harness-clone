@@ -4,8 +4,14 @@ import { registerPlanningRoutes } from './routes/planning';
 import { registerPipelineRoutes } from './routes/pipeline';
 import { registerUsageRoutes } from './routes/usage';
 import { registerRuntimeRoutes } from './routes/runtime';
+import { registerMobileRoutes } from './routes/mobile';
+import { registerDeployRoutes } from './routes/deploy';
+import { registerTelegramRoutes } from './routes/telegram';
 import { ErrorService } from './services/errors/error-service';
 import { RunService } from './services/run-service';
+import { MobileService } from './services/mobile/mobile-service';
+import { DeployService } from './services/deploy-service';
+import { TelegramService } from './services/telegram/telegram-service';
 import { FileService } from './services/files';
 import { registerIntegrationRoutes } from './routes/integrations';
 import { McpService } from './services/mcp/mcp-service';
@@ -23,6 +29,7 @@ import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
 import { Orchestrator } from './services/orchestrator/orchestrator';
 import { PlannerService } from './services/planner/service';
+import type { TicketReference } from './services/planner/tickets';
 import { RunRecorder } from './services/runs';
 import { TaskService } from './services/tasks';
 import websocket from '@fastify/websocket';
@@ -52,6 +59,8 @@ import { GithubService, type GithubServiceOptions } from './services/github';
 import { AttachmentStore } from './services/attachments';
 import { ProjectService } from './services/projects';
 import { SecretStore } from './services/secrets';
+import { ProjectSecretsService } from './services/project-secrets';
+import { registerProjectSecretRoutes } from './routes/project-secrets';
 import { SettingsService } from './services/settings';
 import { WsGateway } from './ws/gateway';
 
@@ -61,6 +70,10 @@ export interface BuildOptions {
   orchestrator?: { autoStart?: boolean };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
+  /** How often auto deploy looks for new commits (0 = only on git/task events). */
+  deploy?: { pollMs?: number };
+  /** Telegram Bot API base URL (tests use a fake) and whether to connect on start. */
+  telegram?: { apiBase?: string; autoStart?: boolean };
 }
 
 export interface BuiltApp {
@@ -98,10 +111,17 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
 
   const settings = new SettingsService(dbHandle.db, bus, app.log);
   const secrets = new SecretStore(dbHandle.db, config.home);
+  const projectSecrets = new ProjectSecretsService({
+    db: dbHandle.db,
+    bus,
+    store: secrets,
+    log: app.log,
+  });
+  projectSecrets.attach();
   const workspaceRoot = () => settings.get().workspaceRoot ?? join(config.home, 'workspaces');
   const github = new GithubService(dbHandle.db, secrets, bus, opts.github);
   const fs = new FsService({
-    agentforgeHome: config.home,
+    aiHarnessHome: config.home,
     workspaceRoot,
     projectAtPath: (p) =>
       dbHandle.db
@@ -141,6 +161,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     log: app.log,
     autoRefresh: opts.engines?.autoRefresh ?? process.env.NODE_ENV !== 'test',
     extraPath: opts.engines?.extraPath,
+    projectEnv: projectSecrets.envFor,
   });
   engineRegistry.init();
   bus.subscribe((e) => {
@@ -178,6 +199,11 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     settings,
     memory,
     attachments,
+    // PmsService is built later (it depends on the Planner); resolved per lookup.
+    tickets: {
+      lookup: (projectId: string, keys: string[]): Promise<TicketReference[]> =>
+        pms.lookupTickets(projectId, keys),
+    },
     log: app.log,
   });
   const orchestrator = new Orchestrator({
@@ -191,9 +217,20 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     github,
     home: config.home,
     log: app.log,
+    projectEnv: projectSecrets.envFor,
+    redact: redactor,
+    // Late-bound: the git manager is built below and itself uses the orchestrator's merge lock.
+    publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
   });
-  // Markdown handoff notes (.agentforge/PROJECT.md, tasks/<KEY>.md) so any agent can pick up a task.
+  const gitManager: GitManager = new GitManager({
+    db: dbHandle.db,
+    bus,
+    projects,
+    github,
+    lock: (projectId, fn) => orchestrator.withMergeLock(projectId, fn),
+  });
+  // Markdown handoff notes (.ai-harness/PROJECT.md, tasks/<KEY>.md) so any agent can pick up a task.
   const handoff = new HandoffService({
     db: dbHandle.db,
     bus,
@@ -209,9 +246,41 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   const errorService = new ErrorService(dbHandle.db, bus, taskService, terminals);
   errorService.attach();
   errorService.setTaskFixer((id) => orchestrator.fixFailed(id));
-  const runner = new RunService(dbHandle.db, bus, terminals, projects, errorService);
+  const runner = new RunService(
+    dbHandle.db,
+    bus,
+    terminals,
+    projects,
+    errorService,
+    projectSecrets.envFor,
+  );
   runner.attach();
+  const deploys = new DeployService({
+    db: dbHandle.db,
+    bus,
+    terminals,
+    secrets,
+    github,
+    errors: errorService,
+    home: config.home,
+  });
+  deploys.attach(opts.deploy?.pollMs ?? (process.env.NODE_ENV === 'test' ? 0 : 20_000));
   const mcp = new McpService(dbHandle.db, bus, secrets);
+  const telegram = new TelegramService({
+    db: dbHandle.db,
+    bus,
+    secrets,
+    projects,
+    tasks: taskService,
+    orchestrator,
+    planner,
+    safety,
+    deploys,
+    runner,
+    log: app.log,
+    apiBase: opts.telegram?.apiBase,
+  });
+  telegram.attach();
   const pms = new PmsService({
     db: dbHandle.db,
     bus,
@@ -283,6 +352,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     gateway,
     settings,
     secrets,
+    projectSecrets,
     fs,
     github,
     projects,
@@ -292,9 +362,12 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     planner,
     runs,
     orchestrator,
-    usage: new UsageService(dbHandle.db, engineRegistry),
+    usage: new UsageService(dbHandle.db, engineRegistry, () => settings.get().pricing),
     errors: errorService,
     runner,
+    mobile: new MobileService(),
+    deploys,
+    telegram,
     files,
     docs: new DocsService(dbHandle.db, files),
     safety,
@@ -303,13 +376,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     sheets,
     commandAdvisor,
     memory,
-    git: new GitManager({
-      db: dbHandle.db,
-      bus,
-      projects,
-      github,
-      lock: (projectId, fn) => orchestrator.withMergeLock(projectId, fn),
-    }),
+    git: gitManager,
     workspaceRoot,
     startedAt: Date.now(),
   };
@@ -338,16 +405,21 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerPipelineRoutes(app, ctx);
   registerUsageRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
+  registerMobileRoutes(app, ctx);
+  registerDeployRoutes(app, ctx);
+  registerTelegramRoutes(app, ctx);
   registerIntegrationRoutes(app, ctx);
   registerMemoryDocsRoutes(app, ctx);
   registerSafetyRoutes(app, ctx);
   registerAgentMcpRoutes(app, ctx);
+  registerProjectSecretRoutes(app, ctx);
 
   app.addHook('onReady', async () => {
     attachments.sweepStaging();
     projects.resumeInterruptedOnboarding();
     orchestrator.start();
     mcp.start();
+    if (opts.telegram?.autoStart ?? process.env.NODE_ENV !== 'test') void telegram.start();
   });
 
   app.addHook('onClose', async () => {
@@ -360,6 +432,8 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     safety.stop();
     await planner.stop();
     await engineRegistry.stop();
+    deploys.close();
+    await telegram.stop();
     runner.stopAll();
     terminals.closeAll();
     await projects.drain();

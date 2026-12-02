@@ -7,7 +7,7 @@ import {
   type PmsProvider,
   type PmsProviderPreset,
   type PmsToolMap,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, Eye, Loader2, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useState } from 'react';
@@ -36,7 +36,7 @@ import { api, ApiClientError, qk } from '@/lib/api';
 import { McpServerDialog, McpStatus, useMcpServers, type McpServerDraft } from './mcp-servers';
 
 const errMsg = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
-type OpKey = 'list' | 'get' | 'updateStatus' | 'comment';
+type OpKey = 'list' | 'get' | 'updateStatus' | 'transitions' | 'comment';
 const OPS: { key: OpKey; label: string; hint: string }[] = [
   {
     key: 'list',
@@ -47,7 +47,12 @@ const OPS: { key: OpKey; label: string; hint: string }[] = [
   {
     key: 'updateStatus',
     label: 'Change status',
-    hint: 'For write-back. Vars: {{issueId}}, {{status}}',
+    hint: 'For write-back. Vars: {{issueId}}, {{status}}, {{transitionId}}',
+  },
+  {
+    key: 'transitions',
+    label: 'List transitions',
+    hint: 'Optional, for Jira-style workflows: finds the {{transitionId}} that moves a ticket to the mapped status. Vars: {{issueId}}',
   },
   { key: 'comment', label: 'Add a comment', hint: 'For write-back. Vars: {{issueId}}, {{body}}' },
 ];
@@ -147,9 +152,9 @@ export function PmsConnectionDialog({
       setOps(toDraft(m));
       setFields(m.fields);
       const found = OPS.filter((o) => m[o.key]).length;
-      toast.success(`Found ${found} of 4 operations`, {
+      toast.success(`Found ${found} of ${OPS.length} operations`, {
         description:
-          found < 4 ? 'Pick the missing tools by hand if the server has them.' : undefined,
+          found < OPS.length ? 'Pick the missing tools by hand if the server has them.' : undefined,
       });
     },
     onError: (e) => toast.error('Could not read the server’s tools', { description: errMsg(e) }),
@@ -197,7 +202,7 @@ export function PmsConnectionDialog({
             {connection ? `Edit ${connection.name}` : 'Connect an issue tracker'}
           </DialogTitle>
           <DialogDescription>
-            Pick the MCP server that talks to your tracker, then tell AgentForge which of its tools
+            Pick the MCP server that talks to your tracker, then tell AI Harness which of its tools
             list issues, change status and comment.
           </DialogDescription>
         </DialogHeader>

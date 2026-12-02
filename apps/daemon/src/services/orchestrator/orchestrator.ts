@@ -3,13 +3,14 @@ import {
   DocOutputSchema,
   RequestChangesInputSchema,
   ReviewOutputSchema,
-  resolveRoleModel,
   resolveRouting,
+  ROLE_LABELS,
   routingRuleFor,
   SteerInputSchema,
   TestOutputSchema,
   Topics,
   type AgentRole,
+  type Effort,
   type AgentRunResultDto,
   type CheckpointDto,
   type DocOutput,
@@ -28,7 +29,7 @@ import {
   type TaskStatusChangeDto,
   type TaskType,
   type TestResultDto,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,6 +47,7 @@ import {
   taskDependencies,
   tasks,
   testResults,
+  usageRecords,
 } from '../../db/schema';
 import type { EngineRegistry } from '../../engines/registry';
 import type { EventBus } from '../../events/bus';
@@ -76,7 +78,9 @@ import {
   isTestPath,
   type TestsCatchChangeResult,
 } from './tests-catch-change';
-import { formatChecks, runProjectChecks } from './verify';
+import { formatChecks, runProjectChecks, type CheckOptions } from './verify';
+import type { ProjectEnvProvider } from '../project-secrets';
+import type { Redactor } from '../../safety/redact';
 
 type TaskRow = typeof tasks.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
@@ -85,6 +89,8 @@ const STEP_TIMEOUT_MS = 45 * 60_000;
 /** Task types with no behaviour of their own to test, so their tests aren't reviewed. */
 const NO_TEST_REVIEW_TYPES: ReadonlySet<TaskType> = new Set(['docs', 'chore']);
 const MAX_JSON_ATTEMPTS = 3;
+/** Automatic resumes of an auth-paused task before it waits for the user. */
+const MAX_AUTH_RESUMES = 2;
 const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 
 interface Driver {
@@ -118,6 +124,15 @@ export interface OrchestratorDeps {
     warn: (o: unknown, m?: string) => void;
     error: (o: unknown, m?: string) => void;
   };
+  /** The project's secrets for install/build/test checks. */
+  projectEnv?: ProjectEnvProvider;
+  /** Masks secrets in check output before it is stored or shown to agents. */
+  redact?: Redactor;
+  /**
+   * Push a branch to the project's remote (a normal push, never forced). Used to publish the
+   * working branch after a merge when auto-push is on; without it, auto-push is skipped.
+   */
+  publish?: (projectId: string, branch: string) => Promise<void>;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -142,6 +157,11 @@ export class Orchestrator {
   } | null = null;
 
   constructor(private readonly d: OrchestratorDeps) {}
+
+  /** Options for running the project's own commands: its secrets in, secrets masked out. */
+  private checkOptions(projectId: string, signal: AbortSignal): CheckOptions {
+    return { signal, env: this.d.projectEnv?.(projectId, 'checks'), redact: this.d.redact };
+  }
 
   /** Handoff notes written before each agent run (see HandoffService). */
   setHandoff(h: NonNullable<Orchestrator['handoff']>): void {
@@ -380,6 +400,22 @@ export class Orchestrator {
         (a, b) =>
           PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.orderIndex - b.orderIndex,
       );
+    // Soft monthly budget: don't start new tasks once the project is over its cap (running tasks
+    // finish their current step). Already-running work isn't interrupted.
+    const budget = this.budgetFor(projectId);
+    if (budget !== null && queued.length) {
+      const spent = this.monthToDateCostUsd(projectId);
+      if (spent >= budget) {
+        const reason = `Monthly budget reached ($${spent.toFixed(2)} of $${budget.toFixed(2)}) — raise it in project settings to continue`;
+        for (const t of queued) {
+          if (t.statusReason !== reason) {
+            this.d.db.update(tasks).set({ statusReason: reason }).where(eq(tasks.id, t.id)).run();
+            this.d.tasks.touch(t.id);
+          }
+        }
+        return;
+      }
+    }
     for (const t of queued) {
       if (free <= 0) break;
       const engine = this.safeEngine(this.engineFor(t, this.roleFor('IN_DEVELOPMENT', t)));
@@ -521,7 +557,7 @@ export class Orchestrator {
    * when that is on, so a human can approve or request changes before it lands.
    */
   private async mergeLite(taskId: string): Promise<void> {
-    this.patchState(taskId, { lastError: null, quotaProbe: 0 }, false);
+    this.patchState(taskId, { lastError: null, quotaProbe: 0, authResumes: 0 }, false);
     const task = this.row(taskId);
     if (this.projectConfig(task.projectId).requireHumanReview) {
       this.patchState(taskId, { awaitingMergeReview: true });
@@ -598,7 +634,8 @@ export class Orchestrator {
     if (!out) return;
     const agent = out.value!;
     const signal = driver.controller.signal;
-    const checks = await runProjectChecks(task.worktreePath!, project.commands, { signal });
+    const checkOpts = this.checkOptions(task.projectId, signal);
+    const checks = await runProjectChecks(task.worktreePath!, project.commands, checkOpts);
     if (signal.aborted) return;
     const ranChecks = checks.steps.length > 0;
     const passed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
@@ -612,15 +649,15 @@ export class Orchestrator {
               testCommand: project.commands.test,
               taskType: task.type,
             },
-            { signal },
+            checkOpts,
           )
         : null;
     if (signal.aborted) return;
     const missed = failBefore?.kind === 'missed';
     const log = [
       ranChecks
-        ? `## AgentForge checks\n${formatChecks(checks.steps)}`
-        : '## AgentForge checks\nNo build/test commands are configured for this project — relying on the Tester’s report.',
+        ? `## AI Harness checks\n${formatChecks(checks.steps)}`
+        : '## AI Harness checks\nNo build/test commands are configured for this project — relying on the Tester’s report.',
       failBefore ? formatTestsCatchChange(failBefore) : '',
       agent.failures.length
         ? `## Failures reported by the Tester\n${agent.failures.map((f) => `- ${f}`).join('\n')}`
@@ -630,7 +667,7 @@ export class Orchestrator {
       .join('\n\n');
     const summary =
       ranChecks && !checks.ok && agent.passed
-        ? `${agent.summary}\n\nAgentForge's own checks failed: \`${checks.steps.at(-1)!.command}\` exited ${checks.steps.at(-1)!.exitCode}.`
+        ? `${agent.summary}\n\nAI Harness's own checks failed: \`${checks.steps.at(-1)!.command}\` exited ${checks.steps.at(-1)!.exitCode}.`
         : missed
           ? `${agent.summary}\n\nThe tests also pass without this task's change, so they don't test it.`
           : agent.summary;
@@ -859,7 +896,7 @@ export class Orchestrator {
       project.localPath,
       task.branchName!,
       working,
-      `Merge ${task.key}: ${task.title}\n\nBuilt by AgentForge.`,
+      `Merge ${task.key}: ${task.title}\n\nBuilt by AI Harness.`,
     );
     if (outcome.status === 'merged') {
       await gitops.removeWorktree(project.localPath, task.worktreePath!);
@@ -867,6 +904,7 @@ export class Orchestrator {
       this.patchState(taskId, { mergeCommit: outcome.commit, mergedInto: working });
       done(`Merged into ${working}`);
       this.notify(task, 'success', `${task.key} done`, `Merged into ${working}.`);
+      if (cfg.autoPush) void this.publishWorking(task, working);
       // A conflict-resolution task carries its original task home.
       const originalId = task.pipelineState.conflictOf;
       if (originalId) {
@@ -899,7 +937,7 @@ export class Orchestrator {
     if (outcome.status === 'dirty') {
       this.needsHuman(
         task,
-        `Your working copy (${outcome.path}) has uncommitted changes. Commit or stash them, then approve the merge.`,
+        `Your working copy (${outcome.path}) has uncommitted changes to ${gitops.listFiles(outcome.files)}, which this merge also changes. Commit or discard them, then approve the merge.`,
         { awaitingMergeReview: true },
       );
       return;
@@ -954,6 +992,8 @@ export class Orchestrator {
     if (!['PAUSED_MANUAL', 'PAUSED_QUOTA', 'PAUSED_AUTH'].includes(t.status))
       throw conflict(`${t.key} isn't paused`);
     const to = t.resumeToStatus ?? 'QUEUED';
+    // A manual resume gets a fresh budget of automatic auth resumes.
+    if (t.pipelineState.authResumes) this.patchState(taskId, { authResumes: 0 }, false);
     this.d.tasks.transition(taskId, to, 'Resumed', 'user');
     this.d.db
       .update(tasks)
@@ -1328,9 +1368,9 @@ export class Orchestrator {
       this.patchState(task.id, { resumeHint: null }, false);
       if (hint.sessionId && this.d.engines.adapter(engineId).capabilities.resume) {
         resume = hint.sessionId;
-        nextPrompt = `You were interrupted (usage limit, login or an AgentForge restart) before finishing. Continue exactly where you left off and complete the task as originally instructed.${schema ? ' Finish with the JSON object described earlier.' : ''}`;
+        nextPrompt = `You were interrupted (usage limit, login or an AI Harness restart) before finishing. Continue exactly where you left off and complete the task as originally instructed.${schema ? ' Finish with the JSON object described earlier.' : ''}`;
       } else if (hint.summary) {
-        nextPrompt = `${prompt}\n\n## Progress before an interruption\nA previous attempt was interrupted (usage limit, login or an AgentForge restart). Its partial output:\n${hint.summary.slice(0, 6000)}\n\nCheck the working directory for work already done and continue from there.`;
+        nextPrompt = `${prompt}\n\n## Progress before an interruption\nA previous attempt was interrupted (usage limit, login or an AI Harness restart). Its partial output:\n${hint.summary.slice(0, 6000)}\n\nCheck the working directory for work already done and continue from there.`;
       }
     }
     let jsonAttempts = 0;
@@ -1357,6 +1397,16 @@ export class Orchestrator {
         attempt,
       });
       this.patchState(task.id, { activeRole: role, activeEngine: engineId, activeRunId: runId });
+      // A "— resuming" reason from a pause is stale once a run starts (maybe on another engine).
+      const reasonNow = this.row(task.id).statusReason;
+      if (reasonNow?.endsWith('— resuming')) {
+        this.d.db
+          .update(tasks)
+          .set({ statusReason: `${ROLE_LABELS[role]} running on ${this.engineName(engineId)}` })
+          .where(eq(tasks.id, task.id))
+          .run();
+        this.d.tasks.touch(task.id);
+      }
       const runController = new AbortController();
       driver.runController = runController;
       const onAbort = () => runController.abort();
@@ -1370,6 +1420,7 @@ export class Orchestrator {
             cwd,
             permission,
             model: this.modelFor(task, role, engineId),
+            effort: this.effortFor(task, engineId),
             resumeSessionId: resume,
             timeoutMs: STEP_TIMEOUT_MS,
             signal: runController.signal,
@@ -1506,7 +1557,15 @@ export class Orchestrator {
           );
           return null;
         }
-        if (++failures < 2) {
+        // A transient network error gets more attempts and a short backoff; a hard failure
+        // (bad tool, crash) fails after the usual 2 so it doesn't spin.
+        const transient = e?.kind === 'NETWORK';
+        const maxAttempts = transient ? 3 : 2;
+        if (++failures < maxAttempts) {
+          if (transient) {
+            await new Promise((r) => setTimeout(r, Math.min(2000 * 2 ** (failures - 1), 15_000)));
+            if (signal.aborted) return null;
+          }
           resume = null;
           nextPrompt = prompt;
           continue;
@@ -1684,8 +1743,22 @@ export class Orchestrator {
           this.d.tasks.touch(t.id);
           continue;
         }
-      } else if (this.safeEngine(engineId)?.authStatus !== 'ACTIVE') {
-        continue;
+      } else {
+        // The engine shows ACTIVE only after its CLI probe passes and no real run has failed
+        // sign-in since (see EngineRegistry.runAuthFailed). Still cap automatic resumes, so a
+        // credential the probe can't see as broken doesn't loop pause → resume → 401 forever.
+        const engine = this.safeEngine(engineId);
+        if (engine?.authStatus !== 'ACTIVE') continue;
+        const resumes = t.pipelineState.authResumes ?? 0;
+        if (resumes >= MAX_AUTH_RESUMES) {
+          const reason = `${engine.displayName} keeps failing to sign in — fix the login, run Test on the Agents page, then resume the task`;
+          if (t.statusReason !== reason) {
+            this.d.db.update(tasks).set({ statusReason: reason }).where(eq(tasks.id, t.id)).run();
+            this.d.tasks.touch(t.id);
+          }
+          continue;
+        }
+        this.patchState(t.id, { authResumes: resumes + 1 }, false);
       }
       this.d.tasks.transition(
         t.id,
@@ -1846,6 +1919,7 @@ export class Orchestrator {
         stack: project.stack,
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
+        legacy: project.legacy ?? null,
       },
       memory,
       memoryBudget: this.d.settings.get().memory.maxPromptChars,
@@ -2087,7 +2161,7 @@ export class Orchestrator {
 
   /**
    * The model for a role on a task:
-   *   task.roleModels[role] → project.roleModels[role] → routing-profile model → null.
+   *   task.roleModels[role] → project.roleModels[role] → global roleModels[role] → routing model → null.
    * A null result lets the engine fall back to its own default model (then the CLI default).
    * The routing-profile model is only used when the chosen engine actually offers it, so a
    * profile tuned for one engine never hands an unknown model id to another.
@@ -2098,15 +2172,103 @@ export class Orchestrator {
       .from(projectSettings)
       .where(eq(projectSettings.projectId, task.projectId))
       .get();
-    const explicit = resolveRoleModel(task.roleModels, ps?.m, role);
-    if (explicit) return explicit;
+    // Task → project. A model that belongs to another engine (project on "haiku", task
+    // routed to Codex) is skipped with a warning instead of being passed as `--model haiku`.
+    for (const model of [
+      task.roleModels[role],
+      ps?.m[role],
+      this.d.settings.get().roleModels[role],
+    ]) {
+      if (!model) continue;
+      if (!this.modelForeignTo(engineId, model)) return model;
+      this.warnSkippedModel(task, role, engineId, model);
+    }
     const rule = this.routingRule(task);
     if (rule?.model && this.engineOffersModel(engineId, rule.model)) return rule.model;
     return null;
   }
 
+  /** Reasoning effort: task → project → null (CLI default); dropped for engines without it. */
+  private effortFor(task: TaskRow, engineId: string): Effort | null {
+    if (!this.safeEngine(engineId)?.capabilities.effort) return null;
+    // task → project → routing (by complexity) → global default → CLI default.
+    if (task.effort) return task.effort;
+    const projectEffort = this.d.db
+      .select({ e: projectSettings.effort })
+      .from(projectSettings)
+      .where(eq(projectSettings.projectId, task.projectId))
+      .get()?.e;
+    if (projectEffort) return projectEffort;
+    const rule = this.routingRule(task);
+    if (rule?.effort) return rule.effort;
+    return this.d.settings.get().effort ?? null;
+  }
+
+  /** Effective monthly budget (USD) for a project: its own cap, else the global cap, else null (off). */
+  private budgetFor(projectId: string): number | null {
+    const p = this.d.db
+      .select({ b: projectSettings.monthlyBudgetUsd })
+      .from(projectSettings)
+      .where(eq(projectSettings.projectId, projectId))
+      .get()?.b;
+    const global = this.d.settings.get().monthlyBudgetUsd;
+    const cap = p ?? global ?? null;
+    return cap && cap > 0 ? cap : null;
+  }
+
+  /** This project's recorded spend (USD) since the start of the current month. */
+  private monthToDateCostUsd(projectId: string): number {
+    const d = new Date();
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    return (
+      this.d.db
+        .select({ c: sql<number>`coalesce(sum(${usageRecords.costUsd}), 0)` })
+        .from(usageRecords)
+        .where(
+          and(
+            eq(usageRecords.projectId, projectId),
+            sql`${usageRecords.recordedAt} >= ${monthStart}`,
+          ),
+        )
+        .get()?.c ?? 0
+    );
+  }
+
   private engineOffersModel(engineId: string, model: string): boolean {
     return this.safeEngine(engineId)?.models.some((m) => m.id === model) ?? false;
+  }
+
+  /**
+   * True when `model` is clearly meant for a different engine: this engine lists its models,
+   * doesn't list this one, and another engine does. Unknown ids (a custom model typed by hand)
+   * are passed through so a newer model than the static list still works.
+   */
+  private modelForeignTo(engineId: string, model: string): boolean {
+    const engine = this.safeEngine(engineId);
+    if (!engine?.models.length || this.engineOffersModel(engineId, model)) return false;
+    return this.d.engines
+      .list()
+      .some((e) => e.id !== engineId && e.models.some((m) => m.id === model));
+  }
+
+  private readonly skippedModelWarnings = new Set<string>();
+  private warnSkippedModel(task: TaskRow, role: AgentRole, engineId: string, model: string) {
+    const key = `${task.id}:${role}:${engineId}:${model}`;
+    if (this.skippedModelWarnings.has(key)) return;
+    this.skippedModelWarnings.add(key);
+    const label = (
+      this.d.engines
+        .list()
+        .flatMap((e) => e.models)
+        .find((m) => m.id === model)?.label ?? model
+    ).replace(/\s*\(latest\)$/, '');
+    const engine = this.engineName(engineId);
+    this.notify(
+      task,
+      'warning',
+      `${label} isn’t available on ${engine}`,
+      `${task.key} ${role}: using the ${engine} default model instead.`,
+    );
   }
 
   /** The complexity-routing rule for a task, or null when routing is off (full pipeline). */
@@ -2150,9 +2312,27 @@ export class Orchestrator {
       maxFixLoops: ps?.maxFixLoops ?? s.pipeline.maxFixLoops,
       requireHumanReview: ps?.requireHumanReview ?? s.pipeline.requireHumanReviewBeforeMerge,
       mergeStrategy: ps?.mergeStrategy ?? s.pipeline.mergeStrategy,
+      autoPush: ps?.autoPush ?? s.pipeline.autoPushWorkingBranch,
       checkTestsFailWithoutChange: s.pipeline.checkTestsFailWithoutChange,
       reviewTests: s.pipeline.reviewTests,
     };
+  }
+
+  /** Auto-push after a merge. Never fails the task: a failed push is reported and left to you. */
+  private async publishWorking(task: TaskRow, working: string): Promise<void> {
+    if (!this.d.publish) return;
+    try {
+      await this.d.publish(task.projectId, working);
+      this.d.log.info({ taskId: task.id, branch: working }, 'auto-pushed working branch');
+    } catch (err) {
+      this.d.log.warn({ err, taskId: task.id, branch: working }, 'auto-push failed');
+      this.notify(
+        task,
+        'warning',
+        `Couldn’t push ${working}`,
+        `${task.key} is merged locally. ${(err as Error).message}`,
+      );
+    }
   }
 
   private notify(

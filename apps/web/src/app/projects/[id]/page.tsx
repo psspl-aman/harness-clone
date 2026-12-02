@@ -1,11 +1,13 @@
 'use client';
 
+import type { ProjectOrigin } from '@ai-harness/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   ChevronRight,
   Copy,
   GitBranch,
   HardDrive,
+  History,
   Loader2,
   MessageSquare,
   PanelLeftClose,
@@ -18,6 +20,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ChatPanel } from '@/components/chat/chat-panel';
+import { useAutoTour } from '@/components/help/tour';
 import { GithubIcon } from '@/components/icons';
 import { useLiveTopic } from '@/components/live-provider';
 import { PlanTab } from '@/components/plan/plan-tab';
@@ -26,6 +29,7 @@ import { ProjectOverview } from '@/components/projects/overview';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { DeployButton, DeployTab } from '@/components/deploy/deploy-tab';
 import { DocsTab } from '@/components/docs/docs-tab';
 import { GitTab } from '@/components/git/git-tab';
 import { MemoryList } from '@/components/memory/memory-list';
@@ -33,17 +37,25 @@ import { BottomPanel } from '@/components/workspace/bottom-panel';
 import { CodeTab } from '@/components/workspace/code-tab';
 import { PreviewTab } from '@/components/workspace/preview-tab';
 import { RunControls } from '@/components/workspace/run-controls';
+import { runDeviceFor, useRunDevice } from '@/components/workspace/device-store';
 import { useWorkspaceUi } from '@/components/workspace/store';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
-type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'docs' | 'memory';
+const ORIGIN_LABEL: Record<ProjectOrigin, string> = {
+  scratch: 'From scratch',
+  existing: 'Existing',
+  rebuild: 'Rebuild',
+};
+
+type Tab = 'plan' | 'overview' | 'chat' | 'preview' | 'code' | 'git' | 'deploy' | 'docs' | 'memory';
 const TAB_SHORTCUTS: Tab[] = ['plan', 'preview', 'code', 'docs', 'memory', 'overview', 'git'];
 
 export default function ProjectWorkspace() {
   const { id } = useParams<{ id: string }>();
   useLiveTopic(`project:${id}`);
   const project = useQuery({ queryKey: qk.project(id), queryFn: () => api.projects.get(id) });
+  useAutoTour('project', !!project.data && !project.data.archivedAt);
   const [tab, setTab] = useState<Tab>('plan');
   const [chatOpen, setChatOpen] = useState(true);
   const [openTask, setOpenTask] = useState<string | null>(null);
@@ -54,12 +66,15 @@ export default function ProjectWorkspace() {
   });
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const settings = useQuery({ queryKey: qk.settings, queryFn: api.settings.get });
+  const picked = useRunDevice(id, project.data?.isFlutter ?? false);
   const start = useMutation({
-    mutationFn: () => api.runtime.start(id),
+    mutationFn: () =>
+      api.runtime.start(id, { device: project.data ? runDeviceFor(project.data, picked) : null }),
     onSuccess: (r) => r.terminalId && showTerminal(r.terminalId),
     onError: (e) =>
       toast.error('Could not start the project', {
         description: e instanceof ApiClientError ? e.message : String(e),
+        action: { label: 'Open Commands', onClick: () => setTab('overview') },
       }),
   });
   const analyze = useMutation({
@@ -125,6 +140,7 @@ export default function ProjectWorkspace() {
     { id: 'preview', label: 'Preview' },
     { id: 'code', label: 'Code' },
     { id: 'git', label: 'Git' },
+    { id: 'deploy', label: 'Deploy' },
     { id: 'docs', label: 'Docs' },
     { id: 'memory', label: 'Memory' },
     { id: 'overview', label: 'Overview' },
@@ -148,9 +164,7 @@ export default function ProjectWorkspace() {
           </nav>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{p.name}</h1>
-            <Badge variant="secondary">
-              {p.origin === 'scratch' ? 'From scratch' : 'Existing'}
-            </Badge>
+            <Badge variant="secondary">{ORIGIN_LABEL[p.origin]}</Badge>
             {p.stack.slice(0, 4).map((s) => (
               <Badge key={s} variant="outline" className="hidden font-normal lg:inline-flex">
                 {s}
@@ -187,10 +201,30 @@ export default function ProjectWorkspace() {
                 <GitBranch className="size-3.5" /> {p.workingBranch}
               </button>
             )}
+            {p.legacy && (
+              <span
+                className="flex items-center gap-1.5"
+                title={
+                  p.legacy.access === 'reference'
+                    ? 'The old code, kept untouched. Agents may read it as a reference.'
+                    : 'The old code, kept untouched. Agents ignore it.'
+                }
+              >
+                <History className="size-3.5" /> Old code:{' '}
+                <span className="font-mono">
+                  {p.legacy.branch ?? 'detached'}@{p.legacy.commit.slice(0, 7)}
+                </span>
+              </span>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <RunControls project={p} onConfigure={() => setTab('overview')} />
+          <div data-tour="run">
+            <RunControls project={p} onConfigure={() => setTab('overview')} />
+          </div>
+          <div data-tour="deploy">
+            <DeployButton projectId={id} onConfigure={() => setTab('deploy')} />
+          </div>
           <Button variant="outline" size="sm" onClick={() => analyze.mutate()} disabled={analysing}>
             {analysing ? <Loader2 className="animate-spin" /> : <ScanSearch />} Re-analyse
           </Button>
@@ -203,9 +237,10 @@ export default function ProjectWorkspace() {
       <div className="flex min-h-0 flex-1">
         <aside
           aria-label="Requirement chat"
+          data-tour="chat"
           className={cn(
             'bg-background hidden min-h-0 shrink-0 flex-col border-r md:flex',
-            chatOpen ? 'w-[clamp(16rem,23vw,21rem)]' : 'w-0 border-r-0',
+            chatOpen ? 'w-[clamp(18rem,26vw,24rem)]' : 'w-0 border-r-0',
           )}
         >
           {chatOpen && (
@@ -255,6 +290,7 @@ export default function ProjectWorkspace() {
               <button
                 key={t.id}
                 role="tab"
+                data-tour={`tab-${t.id}`}
                 title={
                   TAB_SHORTCUTS.includes(t.id)
                     ? `Alt+${TAB_SHORTCUTS.indexOf(t.id) + 1}`
@@ -302,13 +338,14 @@ export default function ProjectWorkspace() {
               <PreviewTab
                 projectId={id}
                 onStart={() =>
-                  p.commands.run || p.commands.services?.length
+                  p.commands.run || p.commands.services?.length || p.isFlutter
                     ? start.mutate()
                     : setTab('overview')
                 }
               />
             )}
             {tab === 'git' && <GitTab projectId={id} onOpenTask={openTaskInPlan} />}
+            {tab === 'deploy' && <DeployTab project={p} />}
             {tab === 'docs' && <DocsTab projectId={id} />}
             {tab === 'memory' && (
               <div className="mx-auto max-w-4xl p-4 md:p-6">

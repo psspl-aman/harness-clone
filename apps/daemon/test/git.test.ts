@@ -1,6 +1,6 @@
-import type { GitActionResultDto, GitBranchDetailDto, GitOverviewDto } from '@agentforge/shared';
+import type { GitActionResultDto, GitBranchDetailDto, GitOverviewDto } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -234,6 +234,42 @@ describe('git tab', () => {
       (await req<{ workingBranch: string }>('GET', `/api/projects/${id}`)).body.workingBranch,
     ).toBe('develop');
     expect((await post('working-branch', { branch: 'nope' })).status).toBe(400);
+  });
+
+  it('merges past unrelated uncommitted files but refuses when they overlap', async () => {
+    const dir = repo();
+    writeTree(dir, { 'package-lock.json': '{"v":1}\n' });
+    sh(dir, 'add', '-A');
+    sh(dir, 'commit', '-m', 'lockfile');
+    const branch = (name: string, files: Record<string, string>) => {
+      sh(dir, 'switch', '-c', name);
+      writeTree(dir, files);
+      sh(dir, 'add', '-A');
+      sh(dir, 'commit', '-m', name);
+      sh(dir, 'switch', 'main');
+    };
+    branch('feature/ui', { 'src/ui.js': 'export const ui = 1;\n' });
+    branch('feature/deps', { 'package-lock.json': '{"v":2}\n' });
+    const id = await project(dir);
+    const post = (body: unknown) =>
+      req<GitActionResultDto>('POST', `/api/projects/${id}/git/merge`, body);
+
+    // An install rewrote the lockfile: work that doesn't touch it still merges, and the
+    // local change is kept.
+    writeTree(dir, { 'package-lock.json': '{"v":1,"local":true}\n' });
+    const ok = await post({ source: 'feature/ui', target: 'main' });
+    expect(ok.status).toBe(200);
+    expect(sh(dir, 'log', '-1', '--format=%s')).toBe('Merge feature/ui into main');
+    expect(sh(dir, 'status', '--porcelain')).toBe('M package-lock.json');
+
+    // Work that changes the lockfile too is refused, naming the file, and nothing moves.
+    const before = sh(dir, 'rev-parse', 'main');
+    const no = await post({ source: 'feature/deps', target: 'main' });
+    expect(no.status).toBe(409);
+    expect(no.body.error!.message).toContain('package-lock.json');
+    expect(sh(dir, 'rev-parse', 'main')).toBe(before);
+    expect(sh(dir, 'status', '--porcelain')).toBe('M package-lock.json');
+    expect(existsSync(join(dir, '.git', 'MERGE_HEAD'))).toBe(false);
   });
 
   it('fetches, pulls and pushes through a remote', async () => {

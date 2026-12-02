@@ -1,4 +1,4 @@
-import type { AgentEvent, CustomEngineConfig } from '@agentforge/shared';
+import type { AgentEvent, CustomEngineConfig } from '@ai-harness/shared';
 import { classifyEngineError } from '../errors';
 import {
   CliAdapter,
@@ -51,6 +51,7 @@ export class CustomCliAdapter extends CliAdapter {
       apiKey: !!config.apiKeyEnv,
       resume: config.args.some((a) => a.includes('{{sessionId}}')),
       modelList: false,
+      effort: false,
     };
   }
 

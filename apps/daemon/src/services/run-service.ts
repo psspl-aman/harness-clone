@@ -3,11 +3,13 @@ import {
   type ProcessStatus,
   type ProjectRunDto,
   type ProjectServiceDto,
+  type RunDeviceDto,
   type RunKind,
   type ServiceRunDto,
+  type StartRunInput,
   type TerminalInfo,
-} from '@agentforge/shared';
-import { eq } from 'drizzle-orm';
+} from '@ai-harness/shared';
+import { eq, ne } from 'drizzle-orm';
 import { statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { relative, resolve } from 'node:path';
@@ -16,8 +18,11 @@ import { projects } from '../db/schema';
 import type { EventBus } from '../events/bus';
 import { badRequest, conflict, notFound } from '../http/errors';
 import { interactiveShell, shellCommand } from '../lib/platform';
+import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
 import type { ErrorService } from './errors/error-service';
+import type { ProjectEnvProvider } from './project-secrets';
+import { isFlutterProject, isFlutterRun, withDevice } from './mobile/flutter';
 import type { ProjectService } from './projects';
 import type { TerminalService } from './terminals';
 
@@ -32,20 +37,41 @@ const TITLES: Record<RunKind, string> = {
   test: 'Tests',
   install: 'Install',
 };
-/** Ports AgentForge itself uses. */
+/** Ports AI Harness itself uses. */
 const RESERVED = new Set([4317, 4318]);
 const SETTLE_MS = 4000;
 const MAIN_SERVICE = /^(web|frontend|front|client|ui|app|site|www)$/i;
+/** `flutter run` on a phone/emulator/desktop is up once it prints its key commands. */
+const FLUTTER_READY_RE = /Flutter run key commands|To hot reload changes|Syncing files to device/;
 
 interface ServiceState extends ServiceRunDto {
   stopping: boolean;
+}
+
+/** A server waiting to start, with its resolved folder. */
+interface Launch {
+  s: ServiceState;
+  cwd: string;
+}
+
+/** The install command running before the servers start. */
+interface PendingInstall {
+  terminalId: string;
+  stopping: boolean;
+  launches: Launch[];
 }
 
 interface ProjectRun {
   projectId: string;
   startedAt: number;
   services: ServiceState[];
+  install: PendingInstall | null;
+  /** Flutter: the device picked in Run (null → the command's own `-d`). */
+  device: RunDeviceDto | null;
 }
+
+/** A Flutter run on a native device (phone, emulator, simulator, desktop) — no URL to preview. */
+const onNativeDevice = (run: ProjectRun) => !!run.device && run.device.kind !== 'web';
 
 /** Is something already listening on this port (IPv4 or IPv6 loopback)? */
 export function portInUse(port: number, timeoutMs = 600): Promise<boolean> {
@@ -87,9 +113,12 @@ export class RunService {
     private readonly terminals: TerminalService,
     private readonly projectsSvc: ProjectService,
     private readonly errors: ErrorService,
+    /** The project's secrets, injected into the processes started here. */
+    private readonly projectEnv: ProjectEnvProvider,
   ) {}
 
   attach(): void {
+    this.resetStaleStatuses();
     this.bus.subscribe((e) => {
       if (e.type === 'terminal.output') this.onOutput(e.payload.terminalId, e.payload.data);
       if (e.type === 'terminal.exit') this.onExit(e.payload.terminalId, e.payload.exitCode);
@@ -124,6 +153,7 @@ export class RunService {
     );
     const main = withUrl.find((s) => MAIN_SERVICE.test(s.name)) ?? withUrl[0] ?? null;
     const crashed = services.find((s) => s.status === 'crashed');
+    const installTerminalId = r?.install?.terminalId ?? null;
     return {
       projectId,
       status,
@@ -131,43 +161,73 @@ export class RunService {
         services.length > 1
           ? services.map((s) => s.name).join(' + ')
           : (services[0]?.command ?? null),
-      terminalId: services.find((s) => s.terminalId)?.terminalId ?? null,
+      terminalId: installTerminalId ?? services.find((s) => s.terminalId)?.terminalId ?? null,
+      installTerminalId,
       previewUrl: main?.url ?? null,
       startedAt: r?.startedAt ?? null,
       exitCode: crashed?.exitCode ?? null,
       services,
+      device: r?.device ?? null,
     };
   }
 
-  /** The services Run would start: the configured list, or the single run command. */
-  private definitions(p: typeof projects.$inferSelect): ProjectServiceDto[] {
+  /**
+   * The services Run would start: the configured list, or the single run command. With a
+   * device (Flutter), each `flutter run …` is pointed at it; a Flutter app with no run command
+   * yet just runs `flutter run -d <device>`.
+   */
+  private definitions(
+    p: typeof projects.$inferSelect,
+    device: RunDeviceDto | null,
+  ): ProjectServiceDto[] {
     const list = p.commands.services?.filter((s) => s.command.trim()) ?? [];
-    if (list.length) return list;
-    const command = p.commands.run?.trim();
-    if (!command) throw badRequest('No run command configured — set one under Overview → Commands');
-    return [{ name: 'app', command, cwd: null, port: null }];
+    const command = p.commands.run?.trim() || (device ? 'flutter run' : '');
+    const defs = list.length
+      ? list
+      : command
+        ? [{ name: 'app', command, cwd: null, port: null }]
+        : [];
+    if (!defs.length)
+      throw badRequest('No run command configured — set one under Overview → Commands');
+    if (!device) return defs;
+    if (!isFlutterProject(p.localPath))
+      throw badRequest('Running on a device is only available for Flutter projects');
+    if (!defs.some((d) => isFlutterRun(d.command)))
+      throw badRequest(
+        `The run command isn’t “flutter run …”, so it can’t target ${device.name} — change it in Overview → Commands`,
+      );
+    return defs.map((d) =>
+      isFlutterRun(d.command) ? { ...d, command: withDevice(d.command, device.id) } : d,
+    );
   }
 
-  async start(projectId: string): Promise<ProjectRunDto> {
+  async start(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
     const p = this.runnable(projectId);
     const current = this.runs.get(projectId);
     if (current?.services.some((s) => s.status === 'running' || s.status === 'starting'))
       throw conflict('The project is already running — stop or restart it');
-    const defs = this.definitions(p);
+    const device = input.device ?? null;
+    const defs = this.definitions(p, device);
     // Check every declared port first, so a clash is reported before anything starts.
     const busy = await Promise.all(
       defs.map(async (d) => {
         if (!d.port) return null;
         if (RESERVED.has(d.port))
-          return `Port ${d.port} is used by AgentForge itself — give “${d.name}” another port in Overview → Commands.`;
+          return `Port ${d.port} is used by AI Harness itself — give “${d.name}” another port in Overview → Commands.`;
         return (await portInUse(d.port))
           ? `Port ${d.port} is already in use (another app, or an earlier run that’s still going). Stop that process or give “${d.name}” another port in Overview → Commands.`
           : null;
       }),
     );
-    const run: ProjectRun = { projectId, startedAt: Date.now(), services: [] };
+    const run: ProjectRun = {
+      projectId,
+      startedAt: Date.now(),
+      services: [],
+      install: null,
+      device,
+    };
     this.runs.set(projectId, run);
-    const multi = defs.length > 1;
+    const launches: Launch[] = [];
     defs.forEach((d, i) => {
       const s: ServiceState = {
         name: d.name,
@@ -187,32 +247,18 @@ export class RunService {
         s.status = 'crashed';
         return;
       }
-      let cwd: string;
       try {
-        cwd = this.serviceCwd(p.localPath, d.cwd);
+        launches.push({ s, cwd: this.serviceCwd(p.localPath, d.cwd) });
       } catch (err) {
         s.status = 'crashed';
         s.error = (err as Error).message;
-        return;
       }
-      const term = this.spawn(p, 'run', d.command, {
-        cwd,
-        title: multi ? `${TITLES.run} · ${d.name}` : TITLES.run,
-        env: d.port ? { PORT: String(d.port) } : {},
-      });
-      s.terminalId = term.id;
-      // No URL printed? Consider it running once it has stayed up for a few seconds.
-      this.settle.set(
-        term.id,
-        setTimeout(() => {
-          if (s.status !== 'starting') return;
-          this.patch(projectId, s, {
-            status: 'running',
-            url: s.url ?? (s.port ? `http://localhost:${s.port}` : null),
-          });
-        }, SETTLE_MS).unref(),
-      );
     });
+    const install = launches.length ? this.installFirst(p, launches) : null;
+    if (install) {
+      const term = this.spawn(p, 'install', install);
+      run.install = { terminalId: term.id, stopping: false, launches };
+    } else this.launch(p, run, launches);
     this.update(projectId);
     if (run.services.every((s) => s.status === 'crashed'))
       throw badRequest(
@@ -226,37 +272,68 @@ export class RunService {
 
   async stop(projectId: string): Promise<ProjectRunDto> {
     const r = this.runs.get(projectId);
-    const live = r?.services.filter(
-      (s) => s.terminalId && (s.status === 'running' || s.status === 'starting'),
-    );
-    if (!live?.length) return this.status(projectId);
-    await Promise.all(
-      live.map((s) => {
-        s.stopping = true;
-        const id = s.terminalId!;
-        this.errors.expectExit(id);
-        const exited = new Promise<void>((done) => {
-          const off = this.bus.subscribe((e) => {
-            if (e.type === 'terminal.exit' && e.payload.terminalId === id) {
-              off();
-              done();
-            }
-          });
-          setTimeout(() => {
-            off();
-            done();
-          }, 5000).unref();
-        });
-        this.terminals.kill(id);
-        return exited;
-      }),
-    );
+    const live =
+      r?.services.filter(
+        (s) => s.terminalId && (s.status === 'running' || s.status === 'starting'),
+      ) ?? [];
+    const install = r?.install;
+    if (!live.length && !install) return this.status(projectId);
+    const ids = live.map((s) => {
+      s.stopping = true;
+      return s.terminalId!;
+    });
+    if (install) {
+      // Servers still waiting on the install never started: stopping them is immediate.
+      install.stopping = true;
+      for (const { s } of install.launches) s.status = 'stopped';
+      ids.push(install.terminalId);
+      this.update(projectId);
+    }
+    await Promise.all(ids.map((id) => this.terminate(id)));
     return this.status(projectId);
   }
 
-  async restart(projectId: string): Promise<ProjectRunDto> {
+  /** Kill a terminal and wait (briefly) for it to exit; a deliberate stop isn't an error. */
+  private terminate(id: string): Promise<void> {
+    this.errors.expectExit(id);
+    const exited = new Promise<void>((done) => {
+      const off = this.bus.subscribe((e) => {
+        if (e.type === 'terminal.exit' && e.payload.terminalId === id) {
+          off();
+          done();
+        }
+      });
+      setTimeout(() => {
+        off();
+        done();
+      }, 5000).unref();
+    });
+    this.terminals.kill(id);
+    return exited;
+  }
+
+  /** Restart on the given device, or on the one the last run used. */
+  async restart(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
+    const device =
+      input.device !== undefined ? input.device : (this.runs.get(projectId)?.device ?? null);
     await this.stop(projectId);
-    return this.start(projectId);
+    return this.start(projectId, { device });
+  }
+
+  /** Hot reload (`r`) a running `flutter run`, or hot restart (`R`) with `full`. */
+  reload(projectId: string, full = false): { key: 'r' | 'R' } {
+    this.project(projectId);
+    const run = this.runs.get(projectId);
+    const s = run?.services.find(
+      (x) =>
+        x.terminalId &&
+        isFlutterRun(x.command) &&
+        (x.status === 'running' || x.status === 'starting'),
+    );
+    if (!run || !s?.terminalId) throw conflict('No Flutter app is running — start it first');
+    const key = full ? 'R' : 'r';
+    this.terminals.write(s.terminalId, key);
+    return { key };
   }
 
   /** One-shot build/test/install in a fresh terminal; errors are detected like any run output. */
@@ -280,11 +357,82 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId,
+      env: this.projectEnv(projectId, 'terminal'),
     });
+  }
+
+  /**
+   * Run state lives in memory: processes this daemon started don't outlive it, so after a
+   * restart no project can be running. Clear statuses saved by the previous process, or
+   * project cards keep showing "Running" for apps that are long gone.
+   */
+  private resetStaleStatuses(): void {
+    this.db
+      .update(projects)
+      .set({ runningStatus: 'stopped' })
+      .where(ne(projects.runningStatus, 'stopped'))
+      .run();
   }
 
   stopAll(): void {
     for (const t of this.settle.values()) clearTimeout(t);
+  }
+
+  /**
+   * The install command to run before the servers, when it's set and the project's
+   * packages are missing or older than its manifest/lockfile; otherwise null.
+   */
+  private installFirst(p: typeof projects.$inferSelect, launches: Launch[]): string | null {
+    const command = p.commands.install?.trim();
+    if (!command) return null;
+    return needsInstall(
+      p.localPath,
+      launches.map((l) => l.cwd),
+    )
+      ? command
+      : null;
+  }
+
+  /** Start each server in its own terminal. */
+  private launch(p: typeof projects.$inferSelect, run: ProjectRun, launches: Launch[]) {
+    const multi = run.services.length > 1;
+    for (const { s, cwd } of launches) {
+      s.startedAt = Date.now();
+      const term = this.spawn(p, 'run', s.command, {
+        cwd,
+        title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
+        env: s.port ? { PORT: String(s.port) } : {},
+      });
+      s.terminalId = term.id;
+      // A Flutter build for a device can take minutes: it's running once flutter says so.
+      if (onNativeDevice(run) && isFlutterRun(s.command)) continue;
+      // No URL printed? Consider it running once it has stayed up for a few seconds.
+      this.settle.set(
+        term.id,
+        setTimeout(() => {
+          if (s.status !== 'starting') return;
+          this.patch(run.projectId, s, {
+            status: 'running',
+            url: s.url ?? (s.port ? `http://localhost:${s.port}` : null),
+          });
+        }, SETTLE_MS).unref(),
+      );
+    }
+  }
+
+  /** The install before a run finished: start the servers, or explain why they can't. */
+  private onInstalled(run: ProjectRun, install: PendingInstall, code: number | null) {
+    run.install = null;
+    if (install.stopping) return;
+    const p = this.db.select().from(projects).where(eq(projects.id, run.projectId)).get();
+    if (code === 0 && p && !p.archivedAt) {
+      this.launch(p, run, install.launches);
+    } else {
+      const error = `Installing dependencies failed${code !== null ? ` (exit ${code})` : ''} — see the “${TITLES.install}” terminal, or fix the install command in Overview → Commands.`;
+      for (const { s } of install.launches)
+        Object.assign(s, { status: 'crashed', exitCode: code, error });
+    }
+    this.update(run.projectId);
   }
 
   private serviceCwd(root: string, dir: string | null | undefined): string {
@@ -315,7 +463,12 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId: p.id,
-      env: { FORCE_COLOR: '1', BROWSER: 'none', ...opts.env },
+      env: {
+        ...this.projectEnv(p.id, kind === 'run' ? 'run' : 'checks'),
+        FORCE_COLOR: '1',
+        BROWSER: 'none',
+        ...opts.env,
+      },
     });
   }
 
@@ -343,6 +496,12 @@ export class RunService {
         });
       }
     }
+    if (onNativeDevice(run) && isFlutterRun(s.command)) {
+      // The URLs a device run prints are DevTools / the VM service, not the app.
+      if (s.status === 'starting' && FLUTTER_READY_RE.test(text))
+        this.patch(run.projectId, s, { status: 'running' });
+      return;
+    }
     if (s.url) return;
     // Ports declared by the other services aren't this one's URL (e.g. an API URL in the web log).
     const others = new Set(run.services.filter((x) => x !== s && x.port).map((x) => x.port));
@@ -357,6 +516,9 @@ export class RunService {
   }
 
   private onExit(terminalId: string, code: number | null) {
+    for (const run of this.runs.values()) {
+      if (run.install?.terminalId === terminalId) return this.onInstalled(run, run.install, code);
+    }
     const hit = this.find(terminalId);
     if (!hit) return;
     this.clearSettle(terminalId);

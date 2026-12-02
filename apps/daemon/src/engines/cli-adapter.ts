@@ -1,4 +1,4 @@
-import type { AgentEvent, EngineCapabilities, EngineError, UsageDelta } from '@agentforge/shared';
+import type { AgentEvent, EngineCapabilities, EngineError, UsageDelta } from '@ai-harness/shared';
 import { execa } from 'execa';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -190,7 +190,7 @@ export abstract class CliAdapter implements AgentEngineAdapter {
     const child = execa(bin, cmd.args, {
       cwd: input.cwd,
       input: cmd.stdin ?? '',
-      env: { ...this.apiKeyEnv(), ...cmd.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+      env: { ...input.env, ...this.apiKeyEnv(), ...cmd.env, NO_COLOR: '1', FORCE_COLOR: '0' },
       reject: false,
       buffer: false,
       // On Windows we own cancellation below (execa would kill only cmd.exe and

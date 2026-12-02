@@ -1,5 +1,5 @@
 /**
- * AgentForge SQLite schema (Drizzle). All timestamps are epoch milliseconds.
+ * AI Harness SQLite schema (Drizzle). All timestamps are epoch milliseconds.
  * After changing this file run `pnpm db:generate` to emit a SQL migration.
  */
 import { sql } from 'drizzle-orm';
@@ -18,6 +18,7 @@ import type {
   PlannerQuestion,
   CustomEngineConfig,
   UsageWindow,
+  LegacyCodebase,
   OnboardingReport,
   AgentRole,
   AppSettings,
@@ -40,15 +41,21 @@ import type {
   ReviewScope,
   RoleEngines,
   RoleModels,
+  Effort,
+  DeployConfig,
+  DeployStatus,
+  DeployTarget,
+  DeployTrigger,
   Routing,
   RunStatus,
+  SecretTarget,
   ProjectServiceDto,
   SheetField,
   SheetKind,
   SheetSyncResultDto,
   TaskStatus,
   TaskType,
-} from '@agentforge/shared';
+} from '@ai-harness/shared';
 
 const now = () => Date.now();
 const createdAt = () => integer('created_at').notNull().$defaultFn(now);
@@ -94,6 +101,8 @@ export const projects = sqliteTable(
     onboardingReport: json<OnboardingReport>('onboarding_report'),
     onboardingError: text('onboarding_error'),
     onboardedAt: integer('onboarded_at'),
+    /** Rebuild projects only: the old code agents replace (left untouched on its branch). */
+    legacy: json<LegacyCodebase>('legacy'),
     runningStatus: text('running_status')
       .$type<'stopped' | 'starting' | 'running' | 'crashed'>()
       .notNull()
@@ -122,12 +131,18 @@ export const projectSettings = sqliteTable('project_settings', {
   roleModels: json<RoleModels>('role_models')
     .notNull()
     .default(sql`'{}'`),
+  /** Reasoning effort for every role's runs; null = the CLI default. */
+  effort: text('effort').$type<Effort>(),
   /** Complexity→pipeline routing override; null falls back to the global routing setting. */
   routing: json<Routing>('routing'),
+  /** Monthly spend cap (USD); null falls back to the global cap. */
+  monthlyBudgetUsd: real('monthly_budget_usd'),
   maxConcurrentTasks: integer('max_concurrent_tasks'),
   maxFixLoops: integer('max_fix_loops'),
   requireHumanReview: bool('require_human_review'),
   mergeStrategy: text('merge_strategy').$type<AppSettings['pipeline']['mergeStrategy']>(),
+  /** Push the working branch after each local merge; null falls back to the global setting. */
+  autoPush: bool('auto_push'),
   /** e.g. { "claude-code": "codex" } — continue with Y when X is exhausted. */
   engineFallback: json<Record<string, string>>('engine_fallback')
     .notNull()
@@ -147,7 +162,7 @@ export interface Attachment {
   name: string;
   mime: string;
   size: number;
-  /** Path relative to AGENTFORGE_HOME/attachments. */
+  /** Path relative to AI_HARNESS_HOME/attachments. */
   storagePath: string;
 }
 
@@ -252,6 +267,8 @@ export const tasks = sqliteTable(
     roleModels: json<RoleModels>('role_models')
       .notNull()
       .default(sql`'{}'`),
+    /** Reasoning effort override; null falls back to the project's effort. */
+    effort: text('effort').$type<Effort>(),
     orderIndex: real('order_index').notNull().default(0),
     fixLoopCount: integer('fix_loop_count').notNull().default(0),
     pipelineState: json<PipelineState>('pipeline_state')
@@ -533,6 +550,8 @@ export const engines = sqliteTable('engines', {
   authStatus: text('auth_status').$type<AuthStatus>().notNull().default('UNKNOWN'),
   authDetail: text('auth_detail'),
   accountLabel: text('account_label'),
+  /** Last real agent run's sign-in failure; holds the engine at EXPIRED across restarts even when the CLI's auth probe passes. Cleared on a successful run or re-login. */
+  runAuthError: text('run_auth_error'),
   resetAt: integer('reset_at'),
   models: json<{ id: string; label: string }[]>('models')
     .notNull()
@@ -766,6 +785,46 @@ export const terminalSessions = sqliteTable(
   (t) => [index('terminal_sessions_project_idx').on(t.projectId)],
 );
 
+// ─── Deploys ─────────────────────────────────────────────────────────────────
+
+/** How a project deploys (one per project). */
+export const deployConfigs = sqliteTable('deploy_configs', {
+  projectId: text('project_id')
+    .primaryKey()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  config: json<DeployConfig>('config').notNull(),
+  /** Auto deploy: the last commit of the watched branch it has seen (deployed or baseline). */
+  autoCommit: text('auto_commit'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const deployments = sqliteTable(
+  'deployments',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    target: text('target').$type<DeployTarget>().notNull(),
+    trigger: text('trigger').$type<DeployTrigger>().notNull(),
+    status: text('status').$type<DeployStatus>().notNull(),
+    branch: text('branch'),
+    commit: text('commit'),
+    commitMessage: text('commit_message'),
+    dirty: bool('dirty').notNull().default(false),
+    command: text('command').notNull(),
+    url: text('url'),
+    terminalId: text('terminal_id'),
+    error: text('error'),
+    /** The tail of the (redacted) output, kept after the terminal is gone. */
+    log: text('log'),
+    startedAt: integer('started_at').notNull(),
+    finishedAt: integer('finished_at'),
+  },
+  (t) => [index('deployments_project_idx').on(t.projectId, t.startedAt)],
+);
+
 // ─── Settings ────────────────────────────────────────────────────────────────
 
 export const settings = sqliteTable('settings', {
@@ -786,3 +845,25 @@ export const secrets = sqliteTable('secrets', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/**
+ * Per-project environment secrets. Metadata only — the value lives encrypted in `secrets`
+ * under `project:<projectId>:<key>` (see ProjectSecretsService), so the ciphertext is bound
+ * to its project and can't be replayed into another one.
+ */
+export const projectSecrets = sqliteTable(
+  'project_secrets',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    /** Environment variable name, e.g. "DATABASE_URL". */
+    key: text('key').notNull(),
+    description: text('description'),
+    targets: json<SecretTarget[]>('targets').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('project_secrets_project_key_uq').on(t.projectId, t.key)],
+);

@@ -1,6 +1,6 @@
 'use client';
 
-import { DEFAULT_ROUTING, type ProjectDetail } from '@agentforge/shared';
+import { DEFAULT_ROUTING, type ProjectDetail } from '@ai-harness/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Save, Workflow } from 'lucide-react';
 import { RoutingEditor } from '@/components/settings/routing-editor';
@@ -99,6 +99,22 @@ export function PipelineSettingsCard({ project }: { project: ProjectDetail }) {
             />
           </div>
           <div className="space-y-1.5">
+            <Label htmlFor="pp-budget">Monthly budget ($)</Label>
+            <Input
+              id="pp-budget"
+              type="number"
+              min={0}
+              max={1000000}
+              step={1}
+              placeholder={g?.monthlyBudgetUsd ? `Default ($${g.monthlyBudgetUsd})` : 'No cap'}
+              value={v.monthlyBudgetUsd ?? ''}
+              onChange={(e) =>
+                set({ monthlyBudgetUsd: e.target.value ? Number(e.target.value) : null })
+              }
+              className="h-8"
+            />
+          </div>
+          <div className="space-y-1.5">
             <Label htmlFor="pp-review">Review before merge</Label>
             <Select
               value={v.requireHumanReview === null ? DEFAULT : v.requireHumanReview ? 'on' : 'off'}
@@ -135,6 +151,24 @@ export function PipelineSettingsCard({ project }: { project: ProjectDetail }) {
                 <SelectItem value="pull_request" disabled={!project.githubRepo}>
                   Open a GitHub PR{project.githubRepo ? '' : ' (GitHub projects only)'}
                 </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="pp-push">Push after merge</Label>
+            <Select
+              value={v.autoPush === null ? DEFAULT : v.autoPush ? 'on' : 'off'}
+              onValueChange={(x) => set({ autoPush: x === DEFAULT ? null : x === 'on' })}
+            >
+              <SelectTrigger id="pp-push" size="sm" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>
+                  Default ({g?.pipeline.autoPushWorkingBranch ? 'on' : 'off'})
+                </SelectItem>
+                <SelectItem value="on">Push the working branch</SelectItem>
+                <SelectItem value="off">Keep it local</SelectItem>
               </SelectContent>
             </Select>
           </div>

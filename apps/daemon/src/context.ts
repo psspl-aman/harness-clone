@@ -5,6 +5,7 @@ import type { FsService } from './services/fs';
 import type { GithubService } from './services/github';
 import type { ProjectService } from './services/projects';
 import type { SecretStore } from './services/secrets';
+import type { ProjectSecretsService } from './services/project-secrets';
 import type { SettingsService } from './services/settings';
 import type { WsGateway } from './ws/gateway';
 import type { EngineRegistry } from './engines/registry';
@@ -26,6 +27,9 @@ import type { MemoryService } from './services/memory';
 import type { DocsService } from './services/docs';
 import type { SafetyService } from './services/safety';
 import type { GitManager } from './services/git-manager';
+import type { MobileService } from './services/mobile/mobile-service';
+import type { DeployService } from './services/deploy-service';
+import type { TelegramService } from './services/telegram/telegram-service';
 
 /** Everything route handlers and services need; built once in `buildApp`. */
 export interface AppContext {
@@ -35,6 +39,7 @@ export interface AppContext {
   gateway: WsGateway;
   settings: SettingsService;
   secrets: SecretStore;
+  projectSecrets: ProjectSecretsService;
   fs: FsService;
   github: GithubService;
   projects: ProjectService;
@@ -48,6 +53,9 @@ export interface AppContext {
   usage: UsageService;
   errors: ErrorService;
   runner: RunService;
+  mobile: MobileService;
+  deploys: DeployService;
+  telegram: TelegramService;
   files: FileService;
   mcp: McpService;
   pms: PmsService;
