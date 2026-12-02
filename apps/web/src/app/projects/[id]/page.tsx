@@ -20,6 +20,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ChatPanel } from '@/components/chat/chat-panel';
+import { useAutoTour } from '@/components/help/tour';
 import { GithubIcon } from '@/components/icons';
 import { useLiveTopic } from '@/components/live-provider';
 import { PlanTab } from '@/components/plan/plan-tab';
@@ -54,6 +55,7 @@ export default function ProjectWorkspace() {
   const { id } = useParams<{ id: string }>();
   useLiveTopic(`project:${id}`);
   const project = useQuery({ queryKey: qk.project(id), queryFn: () => api.projects.get(id) });
+  useAutoTour('project', !!project.data && !project.data.archivedAt);
   const [tab, setTab] = useState<Tab>('plan');
   const [chatOpen, setChatOpen] = useState(true);
   const [openTask, setOpenTask] = useState<string | null>(null);
@@ -217,8 +219,12 @@ export default function ProjectWorkspace() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <RunControls project={p} onConfigure={() => setTab('overview')} />
-          <DeployButton projectId={id} onConfigure={() => setTab('deploy')} />
+          <div data-tour="run">
+            <RunControls project={p} onConfigure={() => setTab('overview')} />
+          </div>
+          <div data-tour="deploy">
+            <DeployButton projectId={id} onConfigure={() => setTab('deploy')} />
+          </div>
           <Button variant="outline" size="sm" onClick={() => analyze.mutate()} disabled={analysing}>
             {analysing ? <Loader2 className="animate-spin" /> : <ScanSearch />} Re-analyse
           </Button>
@@ -231,6 +237,7 @@ export default function ProjectWorkspace() {
       <div className="flex min-h-0 flex-1">
         <aside
           aria-label="Requirement chat"
+          data-tour="chat"
           className={cn(
             'bg-background hidden min-h-0 shrink-0 flex-col border-r md:flex',
             chatOpen ? 'w-[clamp(18rem,26vw,24rem)]' : 'w-0 border-r-0',
@@ -283,6 +290,7 @@ export default function ProjectWorkspace() {
               <button
                 key={t.id}
                 role="tab"
+                data-tour={`tab-${t.id}`}
                 title={
                   TAB_SHORTCUTS.includes(t.id)
                     ? `Alt+${TAB_SHORTCUTS.indexOf(t.id) + 1}`

@@ -1,9 +1,20 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { FolderGit2, FolderOpen, Laptop, Moon, PanelLeft, Plus, Sun } from 'lucide-react';
+import {
+  BookOpen,
+  Compass,
+  FolderGit2,
+  FolderKanban,
+  FolderOpen,
+  Laptop,
+  Moon,
+  PanelLeft,
+  Plus,
+  Sun,
+} from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import {
   CommandDialog,
@@ -15,17 +26,21 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from '@/components/ui/command';
+import { useTour } from '@/components/help/tours';
 import { api, qk } from '@/lib/api';
 import { useUi } from '@/lib/stores';
-import { NAV_ITEMS } from './nav';
+import { isProjectPath, NAV_ITEMS } from './nav';
 
 const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
   (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
-/** ⌘K palette plus global shortcuts: ⌘B sidebar, "g p" / "g s" navigation. */
+/** ⌘K palette plus global shortcuts: ⌘B sidebar, "g p" / "g s" navigation, "?" help. */
 export function CommandPalette() {
   const router = useRouter();
+  const pathname = usePathname();
+  const startTour = useTour((s) => s.start);
+  const inProject = isProjectPath(pathname);
   const { setTheme } = useTheme();
   const open = useUi((s) => s.paletteOpen);
   const setOpen = useUi((s) => s.setPaletteOpen);
@@ -47,6 +62,11 @@ export function CommandPalette() {
         return;
       }
       if (mod || e.altKey || isTyping(e.target)) return;
+      if (e.key === '?') {
+        e.preventDefault();
+        router.push('/help');
+        return;
+      }
       if (e.key === 'g') {
         gPressedAt.current = Date.now();
         return;
@@ -117,6 +137,34 @@ export function CommandPalette() {
             ))}
           </CommandGroup>
         )}
+        <CommandGroup heading="Help">
+          <CommandItem
+            value="help center guide docs"
+            onSelect={() => run(() => router.push('/help'))}
+          >
+            <BookOpen /> Help center
+            <CommandShortcut>?</CommandShortcut>
+          </CommandItem>
+          <CommandItem
+            value="welcome tour walkthrough"
+            onSelect={() =>
+              run(() => {
+                router.push('/');
+                startTour('app');
+              })
+            }
+          >
+            <Compass /> Take the welcome tour
+          </CommandItem>
+          {inProject && (
+            <CommandItem
+              value="project tour walkthrough"
+              onSelect={() => run(() => startTour('project'))}
+            >
+              <FolderKanban /> Tour this project
+            </CommandItem>
+          )}
+        </CommandGroup>
         <CommandSeparator />
         <CommandGroup heading="Preferences">
           <CommandItem value="theme light" onSelect={() => run(() => setTheme('light'))}>
