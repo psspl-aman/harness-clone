@@ -108,8 +108,8 @@ describe('project secrets API', () => {
       payload: {
         dotenv: [
           '# comment',
-          'export API_URL="https://api.example.com"',
-          "STRIPE_KEY='sk_test_abc'",
+          'export API_URL="https://api.example.com" # API endpoint',
+          "STRIPE_KEY='sk_test_abc' # test credential",
           'KEEP_TARGETS=new-value # inline comment',
           'PATH=/evil',
           'EMPTY=',
@@ -226,6 +226,19 @@ describe('injection', () => {
 });
 
 describe('parseDotenv', () => {
+  it.each([
+    ['"value # inside" # trailing comment', 'value # inside'],
+    ["'value # inside' # trailing comment", 'value # inside'],
+    ['"value"#trailing comment', 'value'],
+    ['"line\\nbreak\\" # inside" # trailing comment', 'line\nbreak" # inside'],
+    ["'raw\\n # inside' # trailing comment", 'raw\\n # inside'],
+  ])('preserves the quoted value in %j', (value, expected) => {
+    expect(parseDotenv(`KEY=${value}\r\n`)).toEqual({
+      entries: [{ key: 'KEY', value: expected }],
+      invalidLines: [],
+    });
+  });
+
   it('handles quotes, escapes, export and duplicates', () => {
     const { entries, invalidLines } = parseDotenv(
       'A=1\nexport B="line\\nbreak"\nC=\'raw\\n\'\nA=2\n\n#x\nbad line\nD=x #c',

@@ -28,6 +28,9 @@ export function parseDotenv(text: string): { entries: DotenvEntry[]; invalidLine
 }
 
 function unquote(v: string): string {
+  // Keep hashes inside quotes and remove comments after the closing quote.
+  const quoted = /^("(?:\\.|[^"\\])*"|'[^']*')\s*(?:#.*)?$/.exec(v);
+  if (quoted) v = quoted[1]!;
   const q = v[0];
   if ((q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)) {
     const inner = v.slice(1, -1);
