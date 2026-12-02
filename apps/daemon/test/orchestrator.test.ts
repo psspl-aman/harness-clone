@@ -1,6 +1,6 @@
 import type { AnyAppEvent, PlannerTask } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -961,16 +961,56 @@ describe('pipeline: merging', () => {
 
   it('never merges over uncommitted work in your checkout', async () => {
     script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
-    writeFileSync(join(repo, 'wip.txt'), 'my unsaved work');
+    // One file the task also writes, one it doesn't.
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    writeFileSync(join(repo, 'src/a.txt'), 'my unsaved work');
+    writeFileSync(join(repo, 'notes.txt'), 'unrelated');
     const { planId, tasks } = plan(pt('T1', 'A'));
     await approveAll(planId);
     await t.ctx.orchestrator.idle();
     const id = tasks[0]!.id;
     expect(task(id).status).toBe('NEEDS_HUMAN');
-    expect(task(id).statusReason).toMatch(/has uncommitted changes/);
-    rmSync(join(repo, 'wip.txt'));
+    expect(task(id).statusReason).toMatch(/uncommitted changes to src\/a\.txt/);
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('my unsaved work');
+    rmSync(join(repo, 'src/a.txt'));
     await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/approve-merge` });
     expect(task(id).status).toBe('DONE');
+    // The unrelated file didn't block the merge and is left as it was.
+    expect(readFileSync(join(repo, 'notes.txt'), 'utf8')).toBe('unrelated');
+  });
+
+  it('merges past uncommitted files the task doesn’t touch, such as a rewritten lockfile', async () => {
+    writeFileSync(join(repo, 'package-lock.json'), '{"rewritten":true}');
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    expect(task(tasks[0]!.id).status).toBe('DONE');
+    expect(git(repo, 'show', 'main:src/a.txt')).toBe('a');
+    expect(readFileSync(join(repo, 'package-lock.json'), 'utf8')).toBe('{"rewritten":true}');
+  });
+
+  it('pushes the working branch after a merge when auto-push is on', async () => {
+    const remote = tempDir('af-orch-remote-');
+    git(remote, 'init', '-q', '--bare');
+    git(repo, 'remote', 'add', 'origin', remote);
+    const remoteHas = (path: string) => {
+      try {
+        return git(remote, 'show', `main:${path}`) !== null;
+      } catch {
+        return false;
+      }
+    };
+    expect((await setProject({ pipeline: { autoPush: true } })).json().pipeline.autoPush).toBe(
+      true,
+    );
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    expect(task(tasks[0]!.id).status).toBe('DONE');
+    await waitFor(() => remoteHas('src/a.txt'));
+    expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'main'));
   });
 
   it('merges without touching your files when the working branch is not checked out', async () => {

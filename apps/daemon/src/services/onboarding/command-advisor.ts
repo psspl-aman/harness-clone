@@ -12,6 +12,7 @@ import type { EngineRegistry } from '../../engines/registry';
 import type { EventBus } from '../../events/bus';
 import { badRequest, conflict, notFound } from '../../http/errors';
 import type { RunRecorder } from '../runs';
+import { resolveServiceCwd, tidyServiceCwd } from '../service-folders';
 import type { SettingsService } from '../settings';
 
 const TIMEOUT_MS = 5 * 60_000;
@@ -71,7 +72,25 @@ export function extractJson(text: string): unknown {
   return null;
 }
 
-export function parseSuggestion(text: string) {
+/** Steps that run once and exit (migrations, seeds, builds, tests…), never a long-running server. */
+const ONE_OFF =
+  /\b(migrat\w*|seed\w*|build|test|tests|lint|typecheck|tsc|generate|db:push|install|ci)\b/i;
+/** Words that mean it does keep running, even if a one-off word appears too ("migrate && start"). */
+const LONG_RUNNING = /\b(dev|start|serve|server|watch|preview|up|run\s+-d)\b/i;
+
+/** True when a "service" command looks like a one-off step rather than a server. */
+export function isOneOffCommand(command: string): boolean {
+  return ONE_OFF.test(command) && !LONG_RUNNING.test(command);
+}
+
+/**
+ * Parse the agent's answer. `fixCwd` maps each service folder to its stored form (the
+ * daemon resolves it against the project; tests can leave it as the identity).
+ */
+export function parseSuggestion(
+  text: string,
+  fixCwd: (cwd: string | null | undefined) => string | null = tidyServiceCwd,
+) {
   const json = extractJson(text);
   if (!json) return { ok: false as const, error: 'The agent didn’t return the commands as JSON.' };
   const v = OutputSchema.safeParse(json);
@@ -83,8 +102,19 @@ export function parseSuggestion(text: string) {
         .map((i) => `${i.path.join('.')}: ${i.message}`)
         .join('; ')}`,
     };
-  // A single service is just the run command.
   const out = v.data;
+  out.services = out.services.map((s) => ({ ...s, cwd: fixCwd(s.cwd) }));
+  // A one-off step listed as a server would exit at once and "crash" Run: keep it as a note.
+  const oneOff = out.services.filter((s) => isOneOffCommand(s.command));
+  if (oneOff.length) {
+    out.services = out.services.filter((s) => !oneOff.includes(s));
+    for (const s of oneOff)
+      out.notes.push(
+        `“${s.name}” (${s.command}${s.cwd ? ` in ${s.cwd}` : ''}) looks like a one-off step, not a server — run it yourself when needed; it isn’t started by Run.`,
+      );
+    out.notes = out.notes.slice(0, 10);
+  }
+  // A single service is just the run command.
   if (out.services.length === 1) {
     const s = out.services[0]!;
     out.run ??= s.cwd ? `cd ${JSON.stringify(s.cwd)} && ${s.command}` : s.command;
@@ -211,7 +241,10 @@ export class CommandAdvisor {
         error: { kind: 'UNKNOWN', message: (err as Error).message, resetAt: null },
       };
     }
-    const parsed = result.status === 'succeeded' ? parseSuggestion(result.finalText) : null;
+    const parsed =
+      result.status === 'succeeded'
+        ? parseSuggestion(result.finalText, (c) => resolveServiceCwd(cwd, c))
+        : null;
     this.d.runs.finish(runId, result, {
       resultJson: parsed?.ok ? parsed.data : null,
       resultSummary: parsed?.ok ? 'Suggested project commands' : (parsed?.error ?? null),

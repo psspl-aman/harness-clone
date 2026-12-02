@@ -16,6 +16,7 @@ export * from './estimate';
 export * from './sheets';
 export * from './git';
 export * from './prices';
+export * from './project-secrets';
 export * from './mobile';
 export * from './deploy';
 export * from './telegram';

@@ -1,4 +1,5 @@
 import { execa } from 'execa';
+import type { Redactor } from '../../safety/redact';
 
 export interface VerifyStep {
   name: 'install' | 'build' | 'test';
@@ -14,6 +15,10 @@ const TAIL = 12_000;
 export interface CheckOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Extra environment (the project's secrets); the CI/colour variables below always win. */
+  env?: Record<string, string>;
+  /** Masks secrets in the captured output, which is stored and shown to agents. */
+  redact?: Redactor;
 }
 
 /** Run one project command through a shell, capturing the tail of its output. */
@@ -31,10 +36,11 @@ export async function runCheck(
     all: true,
     timeout: opts.timeoutMs ?? 15 * 60_000,
     cancelSignal: opts.signal,
-    env: { CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
+    env: { ...opts.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
     stdin: 'ignore',
   });
-  const output = String(r.all ?? '');
+  const raw = String(r.all ?? '');
+  const output = opts.redact ? opts.redact(raw) : raw;
   return {
     name,
     command,

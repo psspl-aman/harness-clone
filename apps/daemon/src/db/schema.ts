@@ -18,6 +18,7 @@ import type {
   PlannerQuestion,
   CustomEngineConfig,
   UsageWindow,
+  LegacyCodebase,
   OnboardingReport,
   AgentRole,
   AppSettings,
@@ -47,6 +48,7 @@ import type {
   DeployTrigger,
   Routing,
   RunStatus,
+  SecretTarget,
   ProjectServiceDto,
   SheetField,
   SheetKind,
@@ -99,6 +101,8 @@ export const projects = sqliteTable(
     onboardingReport: json<OnboardingReport>('onboarding_report'),
     onboardingError: text('onboarding_error'),
     onboardedAt: integer('onboarded_at'),
+    /** Rebuild projects only: the old code agents replace (left untouched on its branch). */
+    legacy: json<LegacyCodebase>('legacy'),
     runningStatus: text('running_status')
       .$type<'stopped' | 'starting' | 'running' | 'crashed'>()
       .notNull()
@@ -137,6 +141,8 @@ export const projectSettings = sqliteTable('project_settings', {
   maxFixLoops: integer('max_fix_loops'),
   requireHumanReview: bool('require_human_review'),
   mergeStrategy: text('merge_strategy').$type<AppSettings['pipeline']['mergeStrategy']>(),
+  /** Push the working branch after each local merge; null falls back to the global setting. */
+  autoPush: bool('auto_push'),
   /** e.g. { "claude-code": "codex" } — continue with Y when X is exhausted. */
   engineFallback: json<Record<string, string>>('engine_fallback')
     .notNull()
@@ -839,3 +845,25 @@ export const secrets = sqliteTable('secrets', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/**
+ * Per-project environment secrets. Metadata only — the value lives encrypted in `secrets`
+ * under `project:<projectId>:<key>` (see ProjectSecretsService), so the ciphertext is bound
+ * to its project and can't be replayed into another one.
+ */
+export const projectSecrets = sqliteTable(
+  'project_secrets',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    /** Environment variable name, e.g. "DATABASE_URL". */
+    key: text('key').notNull(),
+    description: text('description'),
+    targets: json<SecretTarget[]>('targets').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('project_secrets_project_key_uq').on(t.projectId, t.key)],
+);

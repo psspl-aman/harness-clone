@@ -81,12 +81,20 @@ test('shows install and sign-in status for every engine', async ({ page }) => {
 test('test run streams events and shows usage windows', async ({ page }) => {
   await page.goto('/agents');
   const claude = page.getByRole('article', { name: 'Claude Code' });
+  // Test runs a quick prompt straight away and shows the result on the card…
   await claude.getByRole('button', { name: 'Test' }).click();
+  await expect(
+    claude.getByRole('status').filter({ hasText: 'Test passed — answered “DONE”' }),
+  ).toBeVisible();
+  // …and Details opens that same run in the full test dialog, with its streamed events.
+  await claude.getByRole('button', { name: 'Details' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: 'Run' }).click();
   await expect(dialog.getByText('Works — answered “DONE”')).toBeVisible();
   await expect(dialog.getByText(/^→ Bash/)).toBeVisible();
   await expect(dialog.getByText(/tokens: 1,195 in · 196 out/)).toBeVisible();
+  // Running it again from the dialog works too.
+  await dialog.getByRole('button', { name: 'Run' }).click();
+  await expect(dialog.getByText('Works — answered “DONE”')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(claude.getByText('5-hour window')).toBeVisible();
   await expect(claude.getByRole('progressbar', { name: '5-hour window' })).toHaveAttribute(

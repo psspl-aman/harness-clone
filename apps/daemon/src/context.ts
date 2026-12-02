@@ -5,6 +5,7 @@ import type { FsService } from './services/fs';
 import type { GithubService } from './services/github';
 import type { ProjectService } from './services/projects';
 import type { SecretStore } from './services/secrets';
+import type { ProjectSecretsService } from './services/project-secrets';
 import type { SettingsService } from './services/settings';
 import type { WsGateway } from './ws/gateway';
 import type { EngineRegistry } from './engines/registry';
@@ -38,6 +39,7 @@ export interface AppContext {
   gateway: WsGateway;
   settings: SettingsService;
   secrets: SecretStore;
+  projectSecrets: ProjectSecretsService;
   fs: FsService;
   github: GithubService;
   projects: ProjectService;

@@ -88,3 +88,30 @@ test('git tab: commit, branch, merge and delete without leaving the app', async 
   await page.getByRole('tab', { name: /Work by branch/ }).click();
   await expect(page.getByText('No agent work yet.', { exact: false })).toBeVisible();
 });
+
+test('git tab warns when the folder is on a different branch than agents merge into', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Branch Mismatch');
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' }).trim();
+  // The working branch (main) gets a commit the side branch doesn't have, then the folder moves.
+  git('switch', '-q', '-c', 'side');
+  git('switch', '-q', 'main');
+  writeFileSync(join(project.localPath, 'agent-work.txt'), 'done\n');
+  git('add', 'agent-work.txt');
+  git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'Agent work');
+  git('switch', '-q', 'side');
+
+  await page.goto(`/projects/${project.id}`);
+  await page.getByRole('tab', { name: 'Git', exact: true }).click();
+  const notice = page.getByTestId('git-notice-folder');
+  await expect(notice).toContainText('Agents merge into main, but the folder is on side');
+  await expect(notice).toContainText('main has 1 commit that side doesn’t');
+
+  await notice.getByRole('button', { name: 'Switch folder to main' }).click();
+  await expect(page.getByTestId('git-current')).toHaveText('main');
+  await expect(notice).toBeHidden();
+  expect(git('branch', '--show-current')).toBe('main');
+});

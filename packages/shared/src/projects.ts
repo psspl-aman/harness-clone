@@ -45,6 +45,11 @@ export interface PathCheckResult {
   empty: boolean;
   writable: boolean;
   isGitRepo: boolean;
+  /**
+   * `existing` mode on a git repository: whether it has uncommitted or untracked files
+   * (a rebuild refuses those). Null when not checked or git could not tell.
+   */
+  hasUncommittedChanges: boolean | null;
   /** Human-readable reason when `ok` is false. */
   reason: string | null;
   /** Non-blocking notes (e.g. "not a git repository"). */
@@ -106,6 +111,57 @@ export const ExistingLocationSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('github'), fullName: RepoFullNameSchema }),
 ]);
 
+/** The first requirement of a project that starts a new codebase (scratch or rebuild). */
+const initialRequirementFields = {
+  initialRequirement: z.string().max(50_000).optional(),
+  /** Files staged with POST /api/attachments/staged, attached to the initial requirement. */
+  initialAttachmentIds: z
+    .array(z.string().regex(/^stg_[a-z0-9]+$/, 'Invalid upload id'))
+    .max(10, 'Attach at most 10 files')
+    .default([]),
+};
+
+/** A local branch name (git check-ref-format still has the final say). */
+export const BranchNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'Branch name is required')
+  .max(100)
+  .regex(/^[A-Za-z0-9._/-]+$/, 'Use letters, numbers, dot, dash, underscore or slash')
+  .refine(
+    (b) =>
+      !b.startsWith('-') &&
+      !b.startsWith('/') &&
+      !b.endsWith('/') &&
+      !b.endsWith('.') &&
+      !b.endsWith('.lock') &&
+      !b.includes('..') &&
+      !b.includes('//'),
+    'Not a valid branch name',
+  );
+
+export const DEFAULT_REBUILD_BRANCH = 'rebuild/main';
+
+/** Whether agents may read the old code of a rebuilt repository. */
+export const LEGACY_ACCESS = ['reference', 'ignore'] as const;
+export type LegacyAccess = (typeof LEGACY_ACCESS)[number];
+
+/**
+ * What agents do with an attached repository: work on its code (`extend`), or build a new
+ * codebase on a fresh empty branch while the old code stays untouched on its branch (`rebuild`).
+ */
+export const ExistingApproachSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('extend') }),
+  z.object({
+    kind: z.literal('rebuild'),
+    branch: BranchNameSchema.default(DEFAULT_REBUILD_BRANCH),
+    legacyAccess: z.enum(LEGACY_ACCESS),
+    stackPreferences: z.string().max(4000).optional(),
+    ...initialRequirementFields,
+  }),
+]);
+export type ExistingApproach = z.input<typeof ExistingApproachSchema>;
+
 export const CreateProjectInputSchema = z.discriminatedUnion('mode', [
   z.object({
     mode: z.literal('scratch'),
@@ -116,18 +172,15 @@ export const CreateProjectInputSchema = z.discriminatedUnion('mode', [
     roleEngines: RoleEnginesSchema.partial().optional(),
     roleModels: RoleModelsSchema.optional(),
     effort: EffortSchema.nullable().optional(),
-    initialRequirement: z.string().max(50_000).optional(),
-    /** Files staged with POST /api/attachments/staged, attached to the initial requirement. */
-    initialAttachmentIds: z
-      .array(z.string().regex(/^stg_[a-z0-9]+$/, 'Invalid upload id'))
-      .max(10, 'Attach at most 10 files')
-      .default([]),
+    ...initialRequirementFields,
   }),
   z.object({
     mode: z.literal('existing'),
     name: name.optional(),
     description: z.string().max(2000).optional(),
     location: ExistingLocationSchema,
+    /** Omitted by older clients, which means `extend`. */
+    approach: ExistingApproachSchema.default({ kind: 'extend' }),
     roleEngines: RoleEnginesSchema.partial().optional(),
     roleModels: RoleModelsSchema.optional(),
     effort: EffortSchema.nullable().optional(),
@@ -235,6 +288,21 @@ export interface OnboardingReport {
   notes: string[];
 }
 
+/** Where the old code of a rebuilt project lives (it is never modified). */
+interface LegacyBase {
+  /** The branch the old code is on; null when the repository was on a detached HEAD. */
+  branch: string | null;
+  /** Full commit hash of the old code when the rebuild started. */
+  commit: string;
+}
+export type LegacyCodebase =
+  | (LegacyBase & {
+      access: 'reference';
+      /** Analysis of the old code; null when it could not be analysed. */
+      report: OnboardingReport | null;
+    })
+  | (LegacyBase & { access: 'ignore' });
+
 // ─── Project detail ──────────────────────────────────────────────────────────
 
 export const ONBOARDING_STATUSES = ['pending', 'running', 'done', 'failed', 'skipped'] as const;
@@ -248,6 +316,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
   commands: ProjectCommandsSchema,
   /** The project root has an index.html, so the Preview tab can serve it statically (no run command needed). */
   hasStaticSite: z.boolean(),
+  /** Saved service folders that don't exist in the project (Run would fail on them). */
+  missingServiceFolders: z.array(z.string()),
   /** A Flutter app (pubspec.yaml depends on flutter): Run can target a device and Preview shows a phone. */
   isFlutter: z.boolean(),
   onboardingStatus: z.enum(ONBOARDING_STATUSES),
@@ -262,6 +332,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
     maxFixLoops: z.number().nullable(),
     requireHumanReview: z.boolean().nullable(),
     mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
+    /** Push the working branch after each local merge; null uses the global setting. */
+    autoPush: z.boolean().nullable(),
     fallbackEnabled: z.boolean(),
     engineFallback: z.record(z.string(), z.string()),
     paused: z.boolean(),
@@ -272,6 +344,8 @@ export const ProjectDetailSchema = ProjectSummarySchema.extend({
   }),
   /** Full analysis; typed as OnboardingReport on the client. */
   onboardingReport: z.custom<OnboardingReport>().nullable(),
+  /** Set only for `rebuild` projects: the old code agents replace. */
+  legacy: z.custom<LegacyCodebase>().nullable(),
 });
 export type ProjectDetail = z.infer<typeof ProjectDetailSchema>;
 
@@ -291,6 +365,8 @@ export const UpdateProjectInputSchema = z
         maxFixLoops: z.number().int().min(0).max(10).nullable(),
         requireHumanReview: z.boolean().nullable(),
         mergeStrategy: z.enum(['merge', 'pull_request']).nullable(),
+        /** null clears the override (back to the global setting). */
+        autoPush: z.boolean().nullable(),
         fallbackEnabled: z.boolean(),
         engineFallback: z.record(z.string().max(80), z.string().max(80)),
         /** null clears the override (back to the global routing setting). */

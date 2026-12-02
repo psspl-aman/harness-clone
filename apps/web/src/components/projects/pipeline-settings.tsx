@@ -154,6 +154,24 @@ export function PipelineSettingsCard({ project }: { project: ProjectDetail }) {
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="pp-push">Push after merge</Label>
+            <Select
+              value={v.autoPush === null ? DEFAULT : v.autoPush ? 'on' : 'off'}
+              onValueChange={(x) => set({ autoPush: x === DEFAULT ? null : x === 'on' })}
+            >
+              <SelectTrigger id="pp-push" size="sm" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>
+                  Default ({g?.pipeline.autoPushWorkingBranch ? 'on' : 'off'})
+                </SelectItem>
+                <SelectItem value="on">Push the working branch</SelectItem>
+                <SelectItem value="off">Keep it local</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         <div className="space-y-3 rounded-lg border p-3">

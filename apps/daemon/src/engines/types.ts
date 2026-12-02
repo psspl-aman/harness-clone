@@ -12,6 +12,11 @@ export interface AgentRunInput extends AgentRunInputDto {
   signal?: AbortSignal;
   /** Who is running (shown when a tool call needs your approval). */
   context?: { projectId?: string | null; taskId?: string | null; role?: string | null };
+  /**
+   * Extra environment for the engine process (the project's secrets, set by the registry).
+   * Variables the adapter itself sets (API keys, guard hooks) take precedence.
+   */
+  env?: Record<string, string>;
   /** Pre-tool-use safety hook, for engines that support one (set by the registry). */
   guard?: {
     hookCommand: string;

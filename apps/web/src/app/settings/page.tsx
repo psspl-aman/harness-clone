@@ -243,6 +243,13 @@ export default function SettingsPage() {
               ]}
               onChange={(v) => set('pipeline', { mergeStrategy: v })}
             />
+            <SwitchField
+              id="autoPushWorkingBranch"
+              label="Push after each merge"
+              hint="When a task merges into the working branch, push that branch to its remote so the work isn’t only on this machine. A normal push — it never overwrites the remote."
+              checked={draft.pipeline.autoPushWorkingBranch}
+              onChange={(v) => set('pipeline', { autoPushWorkingBranch: v })}
+            />
           </Section>
 
           <Section

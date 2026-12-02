@@ -219,7 +219,9 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await expect(d.getByText('+Hello from GRE-1')).toBeVisible();
   await d.getByRole('tab', { name: 'Review & tests' }).click();
   await expect(d.getByText('Reviewer: approved')).toBeVisible();
-  await expect(d.getByText('Nice and short')).toBeVisible();
+  await expect(d.getByText('Reviewer (tests): approved')).toBeVisible();
+  // The fake Reviewer gives the same answer to the code review and the test review.
+  await expect(d.getByText('Nice and short')).toHaveCount(2);
   await d.getByRole('button', { name: 'Show log' }).click();
   await expect(d.getByText('$ ls *.txt')).toBeVisible();
   await d.getByRole('tab', { name: 'Report' }).click();
@@ -262,4 +264,67 @@ test('review before merge: request changes, then approve the merge', async ({ pa
   await request.patch(`${E2E.daemonUrl}/api/settings`, {
     data: { pipeline: { requireHumanReviewBeforeMerge: false } },
   });
+});
+
+test('git tab: carry agent work to a new working branch, merge it back and push it', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Branches');
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' }).trim();
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  await expect(page.getByRole('list', { name: 'Tasks' }).getByText('Done')).toHaveCount(2, {
+    timeout: 60_000,
+  });
+
+  // Two branches from before the agents' work.
+  const root = git('rev-list', '--max-parents=0', 'HEAD');
+  git('branch', 'develop', root);
+  git('branch', 'release', root);
+  await page.getByRole('tab', { name: 'Git', exact: true }).click();
+  const pickWorking = async (branch: string) => {
+    await page.getByLabel('Working branch').click();
+    await page.getByRole('option', { name: branch, exact: true }).click();
+  };
+
+  // Moving off main asks first; switching without the work warns that it was left behind.
+  await pickWorking('develop');
+  let dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Bring agent work over to develop?');
+  await expect(dialog).toContainText('from 2 finished tasks');
+  await dialog.getByRole('button', { name: 'Switch without it' }).click();
+  await expect(page.getByLabel('Working branch')).toHaveText('develop');
+  const work = page.getByTestId('git-notice-work');
+  await expect(work).toContainText('2 finished tasks merged into main, not develop');
+  await work.getByRole('button', { name: 'Merge main into develop' }).click();
+  await expect(work).toBeHidden();
+  // develop started empty, so after the merge its files match main's exactly.
+  expect(git('diff', '--name-only', 'main', 'develop')).toBe('');
+
+  // Back to main (nothing to carry), then to release, bringing the work along.
+  await pickWorking('main');
+  await expect(page.getByLabel('Working branch')).toHaveText('main');
+  await pickWorking('release');
+  dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Bring it over and switch' }).click();
+  await expect(page.getByText('Brought main into release; agents now use release')).toBeVisible();
+  expect(git('diff', '--name-only', 'main', 'release')).toBe('');
+
+  // With a remote, unpushed agent work is called out and can be pushed from the warning.
+  const remote = join(WORK, `remote-${Date.now() % 100000}.git`);
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  git('remote', 'add', 'origin', remote);
+  await page.getByRole('button', { name: 'Fetch' }).click();
+  const unpushed = page.getByTestId('git-notice-unpushed').filter({ hasText: 'main' });
+  await expect(unpushed).toContainText('Agent work on main is only on this machine');
+  await unpushed.getByRole('button', { name: 'Push main' }).click();
+  await expect(unpushed).toBeHidden();
+  expect(execFileSync('git', ['rev-parse', 'main'], { cwd: remote, encoding: 'utf8' }).trim()).toBe(
+    git('rev-parse', 'main'),
+  );
 });

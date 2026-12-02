@@ -20,12 +20,12 @@ test('create a project from scratch through the wizard', async ({ page }) => {
   await page.getByRole('button', { name: 'Next', exact: true }).click();
 
   // Location: use the folder picker to choose the parent.
-  await page.getByPlaceholder('/home/you/code').fill(parent);
+  await page.getByLabel('Parent folder').fill(parent);
   await page.getByRole('button', { name: 'Browse' }).click();
   const picker = page.getByRole('dialog');
   await picker.getByRole('button', { name: 'Select this folder' }).click();
   await expect(picker).toBeHidden();
-  await expect(page.getByPlaceholder('/home/you/code')).toHaveValue(parent);
+  await expect(page.getByLabel('Parent folder')).toHaveValue(parent);
   await expect(page.getByText('Folder will be created')).toBeVisible();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
 
@@ -101,7 +101,7 @@ test('attach an existing folder, confirm commands, archive, restore and delete i
 
   await page.goto('/projects/new');
   await page.getByRole('link', { name: /Attach existing project/ }).click();
-  await page.getByPlaceholder('/home/you/code').fill(dir);
+  await page.getByLabel('Project folder').fill(dir);
   await expect(
     page.getByText('Not a git repository — AI Harness will initialise one'),
   ).toBeVisible();
@@ -130,6 +130,14 @@ test('attach an existing folder, confirm commands, archive, restore and delete i
   await page.getByRole('tab', { name: 'Overview' }).click();
   await expect(page.getByLabel('Run (dev server)')).toHaveValue('npm run dev -- --port 5999');
   await expect(page.getByRole('button', { name: /use npm run dev/ })).toBeVisible();
+
+  // A server whose folder doesn't exist is refused on save, not left to crash Run.
+  await page.getByRole('button', { name: 'Add server' }).click();
+  await page.getByLabel('Command', { exact: true }).fill('npm run dev');
+  await page.getByLabel('Folder', { exact: true }).fill('nope');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Could not save commands')).toBeVisible();
+  await expect(page.getByText(/Folder not found in the project: “nope”/)).toBeVisible();
 
   const id = page.url().split('/').pop()!;
   const projectName = (await (await request.get(`${E2E.daemonUrl}/api/projects/${id}`)).json())
@@ -168,8 +176,9 @@ test('wizard blocks invalid locations', async ({ page }) => {
   await page.goto('/projects/new?mode=scratch');
   await page.getByLabel('Project name').fill('taken');
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await page.getByPlaceholder('/home/you/code').fill(dir);
-  await expect(page.getByText(/Folder is not empty/)).toBeVisible();
+  await page.getByLabel('Parent folder').fill(dir);
+  // The reason shows both under the folder check and as the hint beside the disabled Next button.
+  await expect(page.getByRole('status').filter({ hasText: /Folder is not empty/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
 });
 
@@ -221,4 +230,108 @@ test('connecting GitHub inside the new-project wizard keeps the wizard open', as
   await expect(page.getByText('GitHub rejected this token')).toBeVisible();
   await expect(page).toHaveURL(/mode=existing/);
   expect(connectCalls).toBe(1);
+});
+
+/** A git repository on main with one commit of old code (and optional extra files left uncommitted). */
+function legacyRepo(prefix: string): { dir: string; commit: string } {
+  const dir = join(WORK, `${prefix}-${uid()}`);
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'shop', scripts: { dev: 'vite' }, devDependencies: { vite: '7' } }),
+  );
+  writeFileSync(join(dir, 'src/cart.js'), 'export const total = () => 0;\n');
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=E2E',
+        '-c',
+        'user.email=e2e@localhost',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ],
+      { cwd: dir, encoding: 'utf8' },
+    ).trim();
+  git('init', '-q', '--initial-branch=main');
+  git('add', '-A');
+  git('commit', '-qm', 'old code');
+  return { dir, commit: git('rev-parse', 'HEAD') };
+}
+
+test('rebuild an existing repository as a new codebase on an empty branch', async ({
+  page,
+  request,
+}) => {
+  const { dir, commit } = legacyRepo('rebuild');
+  const next = page.getByRole('button', { name: 'Next', exact: true });
+
+  await page.goto('/projects/new?mode=existing');
+  await page.getByLabel('Project folder').fill(dir);
+  await page.getByRole('button', { name: /Build a new codebase/ }).click();
+
+  // The branch name is validated before Next is allowed.
+  const branch = page.getByLabel('New branch');
+  await expect(branch).toHaveValue('rebuild/main');
+  await branch.fill('bad..name');
+  await expect(page.getByText('Not a valid branch name')).toBeVisible();
+  await expect(next).toBeDisabled();
+  await branch.fill('v2');
+  await expect(
+    page.getByRole('radio', { name: /Agents may read it as a reference/ }),
+  ).toBeChecked();
+  await next.click();
+
+  // Rebuild adds the scratch flow's Stack and Requirement steps.
+  await expect(page.getByLabel('Project name')).toHaveValue(/rebuild-/);
+  await next.click();
+  await page.getByRole('button', { name: 'Next.js' }).click();
+  await next.click();
+  await next.click(); // engines: keep defaults
+  await page.getByLabel('What should we build?').fill('Rebuild the shop as a Next.js app.');
+  await next.click();
+
+  await expect(page.getByText('New codebase on branch v2')).toBeVisible();
+  await expect(page.getByText('Kept on its branch; agents may read it')).toBeVisible();
+  await page.getByRole('button', { name: 'Attach and start fresh' }).click();
+
+  await expect(page).toHaveURL(/\/projects\/prj_/);
+  await expect(page.getByText('Rebuild', { exact: true })).toBeVisible();
+  await expect(page.getByText(`main@${commit.slice(0, 7)}`)).toBeVisible();
+  await expect(page.getByText('Rebuild the shop as a Next.js app.')).toBeVisible();
+
+  // The repo is on the new, empty branch; the old code is untouched on main.
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  expect(git('branch', '--show-current')).toBe('v2');
+  expect(git('ls-files')).toBe('.gitignore');
+  expect(existsSync(join(dir, 'src/cart.js'))).toBe(false);
+  expect(git('rev-parse', 'main')).toBe(commit);
+
+  const id = page.url().split('/').pop()!;
+  const project = await (await request.get(`${E2E.daemonUrl}/api/projects/${id}`)).json();
+  expect(project).toMatchObject({
+    origin: 'rebuild',
+    workingBranch: 'v2',
+    stackPreferences: 'Next.js',
+    legacy: { access: 'reference', branch: 'main', commit },
+  });
+});
+
+test('rebuild is blocked while the repository has uncommitted files', async ({ page }) => {
+  const { dir } = legacyRepo('rebuild-dirty');
+  writeFileSync(join(dir, 'notes.txt'), 'not committed');
+
+  await page.goto('/projects/new?mode=existing');
+  await page.getByLabel('Project folder').fill(dir);
+  // Extending the code is still fine with local changes…
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
+  // …but a rebuild would carry them into the new codebase.
+  await page.getByRole('button', { name: /Build a new codebase/ }).click();
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'uncommitted or untracked files' }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
 });

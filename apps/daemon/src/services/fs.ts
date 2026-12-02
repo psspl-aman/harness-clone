@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import { AppError, badRequest } from '../http/errors';
 import { isWithin, normalizePath } from '../lib/paths';
+import { git } from './git';
 
 const MAX_ENTRIES = 1000;
 /** Places a project may never live: system dirs and the user's home itself. */
@@ -184,6 +185,7 @@ export class FsService {
       empty: true,
       writable: false,
       isGitRepo: false,
+      hasUncommittedChanges: null,
       reason: null,
       warnings: [],
       existingProjectId: null,
@@ -247,6 +249,11 @@ export class FsService {
       if (result.empty) result.warnings.push('Folder is empty');
       if (!result.isGitRepo)
         result.warnings.push('Not a git repository — AI Harness will initialise one');
+      else
+        result.hasUncommittedChanges = await git(path)
+          .status()
+          .then((st) => !st.isClean())
+          .catch(() => null);
     }
     return { ...result, ok: true };
   }

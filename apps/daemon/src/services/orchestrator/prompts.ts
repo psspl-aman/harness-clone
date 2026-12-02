@@ -1,4 +1,5 @@
-import type { FixSource, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import type { FixSource, LegacyCodebase, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import { legacyInstructions } from '../legacy';
 
 export interface RoleContext {
   project: {
@@ -7,6 +8,8 @@ export interface RoleContext {
     stack: string[];
     commands: Record<string, string | null | undefined>;
     conventions: string[];
+    /** Rebuild projects only: the old code being replaced. */
+    legacy: LegacyCodebase | null;
   };
   memory: { title: string; content: string; pinned: boolean }[];
   memoryBudget: number;
@@ -43,6 +46,7 @@ function contextBlock(ctx: RoleContext): string {
     ctx.project.conventions.length
       ? `Conventions:\n${ctx.project.conventions.map((c) => `- ${c}`).join('\n')}`
       : '',
+    ctx.project.legacy ? `## Old codebase\n${legacyInstructions(ctx.project.legacy)}` : '',
     `## Project memory\n${memoryBlock(ctx)}`,
     `## Task ${t.key}: ${t.title}`,
     `Type: ${t.type} · Priority: ${t.priority} · Complexity: ${t.complexity}`,

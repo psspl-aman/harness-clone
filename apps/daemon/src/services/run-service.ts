@@ -9,7 +9,7 @@ import {
   type StartRunInput,
   type TerminalInfo,
 } from '@ai-harness/shared';
-import { eq } from 'drizzle-orm';
+import { eq, ne } from 'drizzle-orm';
 import { statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { relative, resolve } from 'node:path';
@@ -21,6 +21,7 @@ import { interactiveShell, shellCommand } from '../lib/platform';
 import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
 import type { ErrorService } from './errors/error-service';
+import type { ProjectEnvProvider } from './project-secrets';
 import { isFlutterProject, isFlutterRun, withDevice } from './mobile/flutter';
 import type { ProjectService } from './projects';
 import type { TerminalService } from './terminals';
@@ -112,9 +113,12 @@ export class RunService {
     private readonly terminals: TerminalService,
     private readonly projectsSvc: ProjectService,
     private readonly errors: ErrorService,
+    /** The project's secrets, injected into the processes started here. */
+    private readonly projectEnv: ProjectEnvProvider,
   ) {}
 
   attach(): void {
+    this.resetStaleStatuses();
     this.bus.subscribe((e) => {
       if (e.type === 'terminal.output') this.onOutput(e.payload.terminalId, e.payload.data);
       if (e.type === 'terminal.exit') this.onExit(e.payload.terminalId, e.payload.exitCode);
@@ -353,7 +357,21 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId,
+      env: this.projectEnv(projectId, 'terminal'),
     });
+  }
+
+  /**
+   * Run state lives in memory: processes this daemon started don't outlive it, so after a
+   * restart no project can be running. Clear statuses saved by the previous process, or
+   * project cards keep showing "Running" for apps that are long gone.
+   */
+  private resetStaleStatuses(): void {
+    this.db
+      .update(projects)
+      .set({ runningStatus: 'stopped' })
+      .where(ne(projects.runningStatus, 'stopped'))
+      .run();
   }
 
   stopAll(): void {
@@ -445,7 +463,12 @@ export class RunService {
       command: sh.file,
       args: sh.args,
       projectId: p.id,
-      env: { FORCE_COLOR: '1', BROWSER: 'none', ...opts.env },
+      env: {
+        ...this.projectEnv(p.id, kind === 'run' ? 'run' : 'checks'),
+        FORCE_COLOR: '1',
+        BROWSER: 'none',
+        ...opts.env,
+      },
     });
   }
 

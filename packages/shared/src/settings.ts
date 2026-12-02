@@ -159,6 +159,11 @@ export const AppSettingsSchema = z.object({
     checkTestsFailWithoutChange: z.boolean(),
     /** After tests pass, the Reviewer checks the tests themselves. One extra agent run per round. */
     reviewTests: z.boolean(),
+    /**
+     * After a task merges locally, push the working branch to its remote, so finished work
+     * isn't left only on this machine. A normal push: it never overwrites the remote.
+     */
+    autoPushWorkingBranch: z.boolean(),
   }),
   health: z.object({
     engineCheckIntervalSec: z.number().int().min(15).max(3600),
@@ -218,6 +223,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     autoApprovePlans: false,
     checkTestsFailWithoutChange: true,
     reviewTests: true,
+    autoPushWorkingBranch: false,
   },
   health: { engineCheckIntervalSec: 120 },
   quota: { probeInitialBackoffSec: 300, probeMaxBackoffSec: 3 * 3600, fallbackEnabled: false },
