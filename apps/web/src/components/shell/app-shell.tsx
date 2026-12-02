@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { TourOverlay } from '@/components/help/tour';
 import { AppSidebar } from './app-sidebar';
 import { CommandPalette } from './command-palette';
 import { DaemonBanner } from './daemon-banner';
@@ -22,6 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       <CommandPalette />
       <SafetyApprovals />
+      <TourOverlay />
     </div>
   );
 }

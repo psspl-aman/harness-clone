@@ -16,8 +16,8 @@ const UI_STORAGE_KEY = 'ai-harness-ui';
 /** Pre-rename (AgentForge) key: read once so existing UI preferences carry over. */
 const LEGACY_UI_STORAGE_KEY = 'agentforge-ui';
 
-/** localStorage that falls back to the legacy key until the new one has been written. */
-const uiStorage = createJSONStorage(() => ({
+/** localStorage that falls back to the legacy key until the new one has been written. Safe when storage is blocked. */
+export const uiStorage = createJSONStorage(() => ({
   getItem: (name) => {
     try {
       return (
