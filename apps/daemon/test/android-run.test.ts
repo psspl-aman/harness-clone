@@ -111,6 +111,23 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     expect(calls[1]).toBe(
       '-s emulator-5554 shell am start -n com.example.app/com.example.app.MainActivity',
     );
+
+    // Plain native Android never sets up (or tears down) an ADB reverse mapping — it has no
+    // Metro to bridge to, unlike React Native/Expo.
+    const stop = await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    expect(stop.json().status).toBe('stopped');
+    expect(stop.json().services.every((s: { status: string }) => s.status === 'stopped')).toBe(
+      true,
+    );
+    const callsAfterStop = (await fs.readFile(adbLog, 'utf8')).trim().split('\n');
+    expect(callsAfterStop).toHaveLength(calls.length);
+    expect(callsAfterStop.some((c) => c.includes('reverse'))).toBe(false);
+
+    // The project is ready to run again — not refused as "already running" (the build's own
+    // one-shot terminal had already exited, successfully, before Stop was ever called).
+    const second = await start(device);
+    expect(second.statusCode).toBe(200);
+    await until(() => t.ctx.runner.status(projectId).status === 'running');
   });
 
   it('reports a crashed run with a structured error when the build itself fails', async () => {

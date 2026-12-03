@@ -8,6 +8,8 @@
  * that logic needs duplicating.
  */
 import type { MobileProjectInfo } from '@ai-harness/shared';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { detectNativeFolders } from '../onboarding/command-advisor';
 import type { Result } from './android';
 
@@ -37,6 +39,33 @@ export function resolveReactNativeModule(
   return { ok: true, value: apps[0]! };
 }
 
+/** The React Native/Expo project's own root folder (where its `package.json` lives). */
+export function reactNativeProjectDir(localPath: string, rn: MobileProjectInfo): string {
+  return rn.path === '.' ? localPath : join(localPath, rn.path);
+}
+
+/**
+ * Whether a prebuilt Expo project declares `expo-dev-client` — determines whether its Metro
+ * server should be started in dev-client mode (`expo start --dev-client`) or plain mode. A
+ * prebuilt app without that package is, from Metro's perspective, no different from bare React
+ * Native (no dev-client manifest/deep-link handshake to expect), so passing `--dev-client`
+ * without the package installed would be wrong, not just unnecessary.
+ */
+export async function hasExpoDevClient(projectDir: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(join(projectDir, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    return (
+      'expo-dev-client' in (pkg.dependencies ?? {}) ||
+      'expo-dev-client' in (pkg.devDependencies ?? {})
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The synthetic "Android module" for `rn`'s native `android/` folder, or a structured error
  * explaining why there isn't one to build — distinguishing a managed Expo project (no native
@@ -47,7 +76,7 @@ export async function resolveNativeAndroidModule(
   localPath: string,
   rn: MobileProjectInfo,
 ): Promise<Result<MobileProjectInfo>> {
-  const projectDir = rn.path === '.' ? localPath : `${localPath}/${rn.path}`;
+  const projectDir = reactNativeProjectDir(localPath, rn);
   const native = await detectNativeFolders(projectDir);
   if (!native.android)
     return {

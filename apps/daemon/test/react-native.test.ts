@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  hasExpoDevClient,
   reactNativeAppModules,
   resolveNativeAndroidModule,
   resolveReactNativeModule,
@@ -98,5 +99,38 @@ describe.skipIf(process.platform === 'win32')('resolveNativeAndroidModule', () =
     );
     const r = await resolveNativeAndroidModule(dir, rn({ path: '.', framework: 'Expo' }));
     expect(r).toMatchObject({ ok: true, value: { path: 'android', framework: 'Android' } });
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('hasExpoDevClient', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = tempDir('af-rn-devclient-');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  it('is false with no expo-dev-client dependency', async () => {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { expo: '~51.0.0' } }));
+    expect(await hasExpoDevClient(dir)).toBe(false);
+  });
+
+  it('is true when expo-dev-client is a dependency', async () => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ dependencies: { expo: '~51.0.0', 'expo-dev-client': '~4.0.0' } }),
+    );
+    expect(await hasExpoDevClient(dir)).toBe(true);
+  });
+
+  it('is true when expo-dev-client is a devDependency', async () => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ devDependencies: { 'expo-dev-client': '~4.0.0' } }),
+    );
+    expect(await hasExpoDevClient(dir)).toBe(true);
+  });
+
+  it('is false with no package.json at all', async () => {
+    expect(await hasExpoDevClient(dir)).toBe(false);
   });
 });

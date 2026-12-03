@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  adbReverse,
   androidAppModules,
   buildCommand,
   findDebugApk,
@@ -292,6 +293,29 @@ describe.skipIf(process.platform === 'win32')('readApkManifest / installAndLaunc
       { applicationId: 'com.example.app', activity: '.MainActivity' },
       'emulator-5554',
     );
+    expect(r).toMatchObject({ error: expect.stringContaining('adb') });
+  });
+
+  it('adbReverse runs exactly "adb -s <id> reverse tcp:<host> tcp:<device>", no shell involved', async () => {
+    const bin = join(dir, 'bin');
+    const log = join(dir, 'adb.log');
+    fakeBin(bin, 'adb', `echo "$*" >> "${log}"`);
+    process.env.PATH = `${bin}${delimiter}`;
+    const r = await adbReverse('emulator-5554', 8081, 8081);
+    expect(r).toEqual({ ok: true });
+    expect(readFileSync(log, 'utf8').trim()).toBe('-s emulator-5554 reverse tcp:8081 tcp:8081');
+  });
+
+  it('adbReverse reports a clear error when the device refuses the forward', async () => {
+    const bin = join(dir, 'bin');
+    fakeBin(bin, 'adb', 'echo "error: device offline" >&2; exit 1');
+    process.env.PATH = `${bin}${delimiter}`;
+    const r = await adbReverse('emulator-5554', 8081, 8081);
+    expect(r).toMatchObject({ error: expect.stringContaining('adb reverse tcp:8081 tcp:8081') });
+  });
+
+  it('adbReverse errors clearly when adb is not installed', async () => {
+    const r = await adbReverse('emulator-5554', 8081, 8081);
     expect(r).toMatchObject({ error: expect.stringContaining('adb') });
   });
 });

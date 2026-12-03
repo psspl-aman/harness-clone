@@ -9,6 +9,29 @@ export interface RunnerContext {
 }
 
 /**
+ * A second, independently-lifecycled process a device run needs besides the main build (e.g.
+ * React Native's Metro bundler) — run through RunService's existing multi-service mechanism
+ * (the same one ordinary non-mobile projects use for frontend+API+worker), not a new concept.
+ */
+export interface ExtraServiceDef {
+  /** Shown in the services UI, e.g. "metro". */
+  name: string;
+  command: string;
+  cwd: string | null;
+  /** Checked against RunService's existing port-conflict preflight before anything starts. */
+  port: number | null;
+  /**
+   * Resolves once this service is genuinely ready to serve the app — checked via evidence
+   * specific to it (e.g. Metro's own `/status` self-check), never a guessed output-text pattern
+   * and never a bare "something is listening on this port" check — or a structured error if it
+   * never came up. RunService awaits this before calling the strategy's `afterBuild`, and aborts
+   * `signal` the moment it tears this service down (a deliberate stop, or a sibling failure),
+   * so nothing keeps polling in the background after the run has already ended.
+   */
+  waitUntilReady(signal: AbortSignal): Promise<{ ok: true } | { error: string }>;
+}
+
+/**
  * A framework's device-run semantics, as RunService needs them. Two shapes, both optional so
  * a strategy implements whichever fits it — never both:
  *
@@ -47,11 +70,22 @@ export interface RunnerStrategy {
   buildCommandForDevice?(
     ctx: RunnerContext,
     device: RunDeviceDto,
-  ): Promise<{ command: string; cwd: string | null } | { error: string }>;
+  ): Promise<
+    { command: string; cwd: string | null; extraServices?: ExtraServiceDef[] } | { error: string }
+  >;
   /**
    * Called once the build terminal for `device` exits with code 0: installs and launches the
    * built app. Resolves `{ ok: true }` once it's running on the device, or a structured
    * `{ error }` naming which step failed.
    */
   afterBuild?(ctx: RunnerContext, device: RunDeviceDto): Promise<{ ok: true } | { error: string }>;
+
+  /**
+   * Called when a device run this strategy built stops — deliberately (`/run/stop`), or the
+   * project is archived/deleted — to undo device-side state `afterBuild` set up (e.g. React
+   * Native's `adb reverse`). Never touches the app itself (it stays installed on the device).
+   * Best-effort: must never throw or reject — a run is tearing down either way, so a cleanup
+   * failure (the device already disconnected, say) must never interrupt that.
+   */
+  afterStop?(device: RunDeviceDto): Promise<void>;
 }

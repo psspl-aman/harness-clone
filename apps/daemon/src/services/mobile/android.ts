@@ -246,3 +246,49 @@ export async function installAndLaunch(
   }
   return { ok: true };
 }
+
+/**
+ * `adb reverse tcp:<hostPort> tcp:<devicePort>` on `deviceId` — adb only, no shell. Bridges a
+ * physical device (or emulator) to a locally-running dev server over USB; used by React
+ * Native/Expo to reach Metro. Plain native Android never calls this.
+ */
+export async function adbReverse(
+  deviceId: string,
+  hostPort: number,
+  devicePort: number,
+): Promise<{ ok: true } | { error: string }> {
+  const adb = await adbPath();
+  if (!adb)
+    return {
+      error: 'Android platform-tools (adb) not found — install the Android SDK platform-tools.',
+    };
+  try {
+    await execFileAsync(adb, ['-s', deviceId, 'reverse', `tcp:${hostPort}`, `tcp:${devicePort}`], {
+      timeout: 15_000,
+    });
+  } catch (err) {
+    return {
+      error: `adb reverse tcp:${hostPort} tcp:${devicePort} failed: ${(err as Error).message}`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Undoes `adbReverse` for `hostPort` on `deviceId`: `adb reverse --remove tcp:<hostPort>` —
+ * never `--remove-all`, which would also drop any other tool's/session's mappings on the same
+ * device. Best-effort cleanup, called while a run is tearing down: the device may already be
+ * disconnected, or the mapping already gone, so this never throws — a cleanup failure must
+ * never interrupt stopping.
+ */
+export async function adbReverseRemove(deviceId: string, hostPort: number): Promise<void> {
+  const adb = await adbPath();
+  if (!adb) return;
+  try {
+    await execFileAsync(adb, ['-s', deviceId, 'reverse', '--remove', `tcp:${hostPort}`], {
+      timeout: 15_000,
+    });
+  } catch {
+    // Best-effort: the device may already be disconnected, or the mapping already gone.
+  }
+}
