@@ -17,7 +17,8 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { toast } from 'sonner';
 import { DAEMON_WS_URL, qk } from '@/lib/api';
 import { LiveClient } from '@/lib/live';
-import { useConnection } from '@/lib/stores';
+import { useConnection, useUi } from '@/lib/stores';
+import { showDesktopNotification } from '@/lib/desktop-notify';
 
 type Listener = (e: AnyAppEvent) => void;
 
@@ -300,6 +301,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             const { level, title, message } = e.payload;
             const fn = level === 'info' ? toast.info : toast[level];
             fn(title, { description: message });
+            showDesktopNotification(e.payload, useUi.getState().desktopNotify);
             break;
           }
           default:

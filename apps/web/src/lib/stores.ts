@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { DEFAULT_DESKTOP_NOTIFY, type DesktopNotifyPrefs } from './desktop-notify';
 import type { LiveStatus } from './live';
 
 interface ConnectionState {
@@ -51,6 +52,9 @@ interface UiState {
   setProjectView: (view: UiState['projectView']) => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
+  /** Desktop notifications for this browser. */
+  desktopNotify: DesktopNotifyPrefs;
+  setDesktopNotify: (prefs: DesktopNotifyPrefs) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -62,11 +66,17 @@ export const useUi = create<UiState>()(
       setProjectView: (projectView) => set({ projectView }),
       paletteOpen: false,
       setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+      desktopNotify: DEFAULT_DESKTOP_NOTIFY,
+      setDesktopNotify: (desktopNotify) => set({ desktopNotify }),
     }),
     {
       name: UI_STORAGE_KEY,
       storage: uiStorage,
-      partialize: (s) => ({ sidebarCollapsed: s.sidebarCollapsed, projectView: s.projectView }),
+      partialize: (s) => ({
+        sidebarCollapsed: s.sidebarCollapsed,
+        projectView: s.projectView,
+        desktopNotify: s.desktopNotify,
+      }),
     },
   ),
 );

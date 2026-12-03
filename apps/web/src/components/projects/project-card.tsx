@@ -9,11 +9,12 @@ import { Badge } from '@/components/ui/badge';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+/** The project's app (dev server), not its tasks: labelled so the two aren't confused. */
 const RUN_STATUS = {
-  running: { label: 'Running', cls: 'bg-success' },
-  starting: { label: 'Starting', cls: 'bg-warning motion-safe:animate-pulse' },
-  crashed: { label: 'Crashed', cls: 'bg-destructive' },
-  stopped: { label: 'Stopped', cls: 'bg-muted-foreground/40' },
+  running: { label: 'App running', cls: 'bg-success' },
+  starting: { label: 'App starting', cls: 'bg-warning motion-safe:animate-pulse' },
+  crashed: { label: 'App crashed', cls: 'bg-destructive' },
+  stopped: { label: 'App stopped', cls: 'bg-muted-foreground/40' },
 } as const;
 
 export function ProjectCard({

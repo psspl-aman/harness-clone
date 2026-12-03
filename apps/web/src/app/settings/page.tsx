@@ -1,5 +1,6 @@
 'use client';
 
+import { DesktopNotifications } from '@/components/settings/desktop-notifications';
 import { MemoryList } from '@/components/memory/memory-list';
 import {
   AGENT_ROLES,
@@ -409,6 +410,13 @@ export default function SettingsPage() {
             description="Your coding preferences, shared with every agent in every project (saved immediately)."
           >
             <MemoryList projectId={null} />
+          </Section>
+
+          <Section
+            title="Notifications"
+            description="How AI Harness reaches you when you’re not looking at it. Telegram is under Integrations."
+          >
+            <DesktopNotifications />
           </Section>
 
           <Section title="Safety" description="Guardrails applied to every agent run.">
