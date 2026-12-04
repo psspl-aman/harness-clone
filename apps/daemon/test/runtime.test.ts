@@ -796,6 +796,11 @@ describe('error detection', () => {
   it('redacts secrets before fingerprinting and handles nullable excerpts safely', async () => {
     const secretA = 'super-secret-alpha-123456'; // gforge:allow — fake secret
     const secretB = 'super-secret-bravo-789012'; // gforge:allow — fake secret
+    // 44/42-char alnum suffixes — long enough to match this repo's own ghp_ detection regex
+    // (redact.ts's `{30,}`, no upper bound) but deliberately not GitHub's real classic-PAT
+    // length (`ghp_` + exactly 36 alphanumeric chars), so these can't be mistaken for one.
+    const fakeGhTokenA = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE'; // gforge:allow — fake token shape, wrong length for a real PAT
+    const fakeGhTokenB = 'ghp_NOTREALNOTREALNOTREALNOTREALNOTREALNOTREAL'; // gforge:allow — fake token shape, wrong length for a real PAT
     t.ctx.secrets.set('test:a', secretA);
     t.ctx.secrets.set('test:b', secretB);
     events.length = 0;
@@ -815,7 +820,7 @@ describe('error detection', () => {
     // deduplicating into a single DB row with occurrences === 2 and zero secret leakage.
     const first = t.ctx.errors.record(projectId, 'run', {
       matcher: 'service-ready',
-      message: `Auth failed using ${secretA} and ghp_abcdefghijklmnopqrstuvwxyz0123456789`, // gforge:allow — fake token shape
+      message: `Auth failed using ${secretA} and ${fakeGhTokenA}`,
       filePath: null,
       line: null,
       column: null,
@@ -823,7 +828,7 @@ describe('error detection', () => {
     });
     const second = t.ctx.errors.record(projectId, 'run', {
       matcher: 'service-ready',
-      message: `Auth failed using ${secretB} and ghp_999999999999999999999999999999999999`, // gforge:allow — fake token shape
+      message: `Auth failed using ${secretB} and ${fakeGhTokenB}`,
       filePath: null,
       line: null,
       column: null,
@@ -841,14 +846,16 @@ describe('error detection', () => {
     const serializedStored = JSON.stringify(deduped);
     expect(serializedStored).not.toContain(secretA);
     expect(serializedStored).not.toContain(secretB);
-    expect(serializedStored).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789'); // gforge:allow — fake token assertion
+    expect(serializedStored).not.toContain(fakeGhTokenA);
+    expect(serializedStored).not.toContain(fakeGhTokenB);
 
     const errorEvents = events.filter((ev) => ev.type === 'error.updated');
     expect(errorEvents.length).toBeGreaterThanOrEqual(2);
     const serializedEvents = JSON.stringify(errorEvents);
     expect(serializedEvents).not.toContain(secretA);
     expect(serializedEvents).not.toContain(secretB);
-    expect(serializedEvents).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789'); // gforge:allow — fake token assertion
+    expect(serializedEvents).not.toContain(fakeGhTokenA);
+    expect(serializedEvents).not.toContain(fakeGhTokenB);
   });
 });
 

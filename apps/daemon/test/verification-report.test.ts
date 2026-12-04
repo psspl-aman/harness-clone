@@ -60,7 +60,7 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
 
   it('preserves buildPassed separately, records not_executed checkResults, handles legacy NULL rows, separates report sections, and redacts persisted reports', async () => {
     await installFakeEngine(t, 'codex');
-    const SECRET_VALUE = 'super_secret_token_987654321';
+    const SECRET_VALUE = 'super_secret_token_987654321'; // gforge:allow — fake secret value
     t.ctx.secrets.set('api.key', SECRET_VALUE);
 
     const repoDir = tempDir('af-report-repo-');
@@ -230,7 +230,7 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
   });
 
   it('redacts PR body before github.createPullRequest for both report content and task.description fallback', async () => {
-    const SECRET_VALUE = 'ghp_super_secret_pr_value_12345';
+    const SECRET_VALUE = 'ghp_super_secret_pr_value_12345'; // gforge:allow — fake secret value (redacted by exact-value match, not shape regex)
     const createdPrs: { head: string; base: string; title: string; body: string }[] = [];
     const customApp = await createTestApp(
       {},
@@ -359,7 +359,7 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       { github: { ghCommand: '/nonexistent/gh' } },
     );
     try {
-      const SECRET_VALUE = 'sk_live_very_secret_test_99887766';
+      const SECRET_VALUE = 'sk_live_very_secret_test_99887766'; // gforge:allow — fake secret value (redacted by exact-value match, not shape regex)
       customApp.ctx.secrets.set('service.secret', SECRET_VALUE);
 
       const createdPrs: { head: string; base: string; title: string; body: string }[] = [];
@@ -823,7 +823,7 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       { github: { ghCommand: '/nonexistent/gh' }, orchestrator: { autoStart: false } },
     );
     try {
-      const SECRET_VALUE = 'ghp_manual_pr_and_leak_secret_123456';
+      const SECRET_VALUE = 'ghp_manual_pr_and_leak_secret_123456'; // gforge:allow — fake secret value (redacted by exact-value match, not shape regex)
       customApp.ctx.secrets.set('git.pat', SECRET_VALUE);
 
       const createdPrs: { head: string; base: string; title: string; body: string }[] = [];
