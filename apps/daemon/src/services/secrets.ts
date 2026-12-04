@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { secrets } from '../db/schema';
 import { newId } from '../lib/id';
@@ -60,6 +60,17 @@ export class SecretStore {
 
   delete(name: string): void {
     this.db.delete(secrets).where(eq(secrets.name, name)).run();
+    this.cachedValues = null;
+  }
+
+  /** Delete every secret whose name starts with `prefix` (e.g. all of one project's). */
+  deleteByPrefix(prefix: string): void {
+    if (!prefix) throw new Error('deleteByPrefix needs a non-empty prefix');
+    // substr instead of LIKE: names may contain `_` / `%`, which LIKE treats as wildcards.
+    this.db
+      .delete(secrets)
+      .where(sql`substr(${secrets.name}, 1, ${prefix.length}) = ${prefix}`)
+      .run();
     this.cachedValues = null;
   }
 

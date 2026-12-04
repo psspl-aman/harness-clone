@@ -39,6 +39,7 @@ export function AppSidebar() {
       <nav
         className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2.5 py-3"
         aria-label="Main"
+        data-tour="nav"
       >
         {NAV_ITEMS.map((item) => {
           const active = isActivePath(pathname, item.href);
@@ -48,6 +49,7 @@ export function AppSidebar() {
               href={item.href}
               aria-current={active ? 'page' : undefined}
               aria-label={item.label}
+              data-tour={`nav-${item.id}`}
               className={cn(
                 'flex min-h-9 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors',
                 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
@@ -76,7 +78,9 @@ export function AppSidebar() {
           collapsed ? 'flex-col' : 'justify-between',
         )}
       >
-        <ConnectionStatus compact={collapsed} />
+        <div data-tour="connection" className="min-w-0">
+          <ConnectionStatus compact={collapsed} />
+        </div>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

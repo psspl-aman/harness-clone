@@ -78,7 +78,9 @@ import {
   isTestPath,
   type TestsCatchChangeResult,
 } from './tests-catch-change';
-import { formatChecks, runProjectChecks } from './verify';
+import { formatChecks, runProjectChecks, type CheckOptions } from './verify';
+import type { ProjectEnvProvider } from '../project-secrets';
+import type { Redactor } from '../../safety/redact';
 
 type TaskRow = typeof tasks.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
@@ -122,6 +124,15 @@ export interface OrchestratorDeps {
     warn: (o: unknown, m?: string) => void;
     error: (o: unknown, m?: string) => void;
   };
+  /** The project's secrets for install/build/test checks. */
+  projectEnv?: ProjectEnvProvider;
+  /** Masks secrets in check output before it is stored or shown to agents. */
+  redact?: Redactor;
+  /**
+   * Push a branch to the project's remote (a normal push, never forced). Used to publish the
+   * working branch after a merge when auto-push is on; without it, auto-push is skipped.
+   */
+  publish?: (projectId: string, branch: string) => Promise<void>;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -146,6 +157,11 @@ export class Orchestrator {
   } | null = null;
 
   constructor(private readonly d: OrchestratorDeps) {}
+
+  /** Options for running the project's own commands: its secrets in, secrets masked out. */
+  private checkOptions(projectId: string, signal: AbortSignal): CheckOptions {
+    return { signal, env: this.d.projectEnv?.(projectId, 'checks'), redact: this.d.redact };
+  }
 
   /** Handoff notes written before each agent run (see HandoffService). */
   setHandoff(h: NonNullable<Orchestrator['handoff']>): void {
@@ -618,7 +634,8 @@ export class Orchestrator {
     if (!out) return;
     const agent = out.value!;
     const signal = driver.controller.signal;
-    const checks = await runProjectChecks(task.worktreePath!, project.commands, { signal });
+    const checkOpts = this.checkOptions(task.projectId, signal);
+    const checks = await runProjectChecks(task.worktreePath!, project.commands, checkOpts);
     if (signal.aborted) return;
     const ranChecks = checks.steps.length > 0;
     const passed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
@@ -632,7 +649,7 @@ export class Orchestrator {
               testCommand: project.commands.test,
               taskType: task.type,
             },
-            { signal },
+            checkOpts,
           )
         : null;
     if (signal.aborted) return;
@@ -887,6 +904,7 @@ export class Orchestrator {
       this.patchState(taskId, { mergeCommit: outcome.commit, mergedInto: working });
       done(`Merged into ${working}`);
       this.notify(task, 'success', `${task.key} done`, `Merged into ${working}.`);
+      if (cfg.autoPush) void this.publishWorking(task, working);
       // A conflict-resolution task carries its original task home.
       const originalId = task.pipelineState.conflictOf;
       if (originalId) {
@@ -919,7 +937,7 @@ export class Orchestrator {
     if (outcome.status === 'dirty') {
       this.needsHuman(
         task,
-        `Your working copy (${outcome.path}) has uncommitted changes. Commit or stash them, then approve the merge.`,
+        `Your working copy (${outcome.path}) has uncommitted changes to ${gitops.listFiles(outcome.files)}, which this merge also changes. Commit or discard them, then approve the merge.`,
         { awaitingMergeReview: true },
       );
       return;
@@ -1904,6 +1922,7 @@ export class Orchestrator {
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
         mobileProjects: project.onboardingReport?.mobileProjects,
+        legacy: project.legacy ?? null,
       },
       memory,
       memoryBudget: this.d.settings.get().memory.maxPromptChars,
@@ -2296,9 +2315,27 @@ export class Orchestrator {
       maxFixLoops: ps?.maxFixLoops ?? s.pipeline.maxFixLoops,
       requireHumanReview: ps?.requireHumanReview ?? s.pipeline.requireHumanReviewBeforeMerge,
       mergeStrategy: ps?.mergeStrategy ?? s.pipeline.mergeStrategy,
+      autoPush: ps?.autoPush ?? s.pipeline.autoPushWorkingBranch,
       checkTestsFailWithoutChange: s.pipeline.checkTestsFailWithoutChange,
       reviewTests: s.pipeline.reviewTests,
     };
+  }
+
+  /** Auto-push after a merge. Never fails the task: a failed push is reported and left to you. */
+  private async publishWorking(task: TaskRow, working: string): Promise<void> {
+    if (!this.d.publish) return;
+    try {
+      await this.d.publish(task.projectId, working);
+      this.d.log.info({ taskId: task.id, branch: working }, 'auto-pushed working branch');
+    } catch (err) {
+      this.d.log.warn({ err, taskId: task.id, branch: working }, 'auto-push failed');
+      this.notify(
+        task,
+        'warning',
+        `Couldn’t push ${working}`,
+        `${task.key} is merged locally. ${(err as Error).message}`,
+      );
+    }
   }
 
   private notify(

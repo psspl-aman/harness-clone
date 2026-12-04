@@ -59,6 +59,7 @@ export function BottomPanel({
 
   return (
     <div
+      data-tour="bottom-panel"
       className="bg-card flex shrink-0 flex-col border-t"
       style={{ height: panelOpen ? panelHeight : undefined }}
     >

@@ -67,7 +67,8 @@ export type Complexity = (typeof COMPLEXITIES)[number];
 export const PROJECT_SOURCES = ['local', 'github'] as const;
 export type ProjectSource = (typeof PROJECT_SOURCES)[number];
 
-export const PROJECT_ORIGINS = ['scratch', 'existing'] as const;
+/** `rebuild`: an attached repository where agents build a new codebase on an empty branch. */
+export const PROJECT_ORIGINS = ['scratch', 'existing', 'rebuild'] as const;
 export type ProjectOrigin = (typeof PROJECT_ORIGINS)[number];
 
 export const RUN_STATUSES = ['RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'PAUSED'] as const;

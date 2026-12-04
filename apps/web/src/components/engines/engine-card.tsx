@@ -542,7 +542,14 @@ export function EngineCard({ engine, index }: { engine: EngineInfo; index: numbe
       </div>
 
       {loginOpen && <LoginDialog engine={engine} open={loginOpen} onOpenChange={setLoginOpen} />}
-      {testOpen && <TestRunDialog engine={engine} open={testOpen} onOpenChange={setTestOpen} />}
+      {testOpen && (
+        <TestRunDialog
+          engine={engine}
+          open={testOpen}
+          onOpenChange={setTestOpen}
+          test={quickTest}
+        />
+      )}
       {editOpen && (
         <CustomEngineDialog engine={engine} open={editOpen} onOpenChange={setEditOpen} />
       )}

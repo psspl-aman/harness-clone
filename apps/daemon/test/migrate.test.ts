@@ -1,0 +1,80 @@
+import Database from 'better-sqlite3';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { migrateByHash } from '../src/db/migrate';
+import { tempDir } from './helpers';
+
+const REAL = join(import.meta.dirname, '../drizzle');
+interface Entry {
+  idx: number;
+  tag: string;
+  when: number;
+}
+const journal = JSON.parse(readFileSync(join(REAL, 'meta/_journal.json'), 'utf8')) as {
+  entries: Entry[];
+};
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0))
+    rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+});
+
+/** A migrations folder holding only the chosen migrations, as an older or parallel branch had. */
+function folderWith(keep: (e: Entry) => boolean): string {
+  const dir = tempDir('af-migrations-');
+  dirs.push(dir);
+  mkdirSync(join(dir, 'meta'));
+  const entries = journal.entries.filter(keep);
+  for (const e of entries) copyFileSync(join(REAL, `${e.tag}.sql`), join(dir, `${e.tag}.sql`));
+  writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ ...journal, entries }));
+  return dir;
+}
+
+function database(): Database.Database {
+  const dir = tempDir('af-db-');
+  dirs.push(dir);
+  return new Database(join(dir, 'test.db'));
+}
+
+const tables = (db: Database.Database) =>
+  (db.prepare("select name from sqlite_master where type='table'").all() as { name: string }[]).map(
+    (r) => r.name,
+  );
+const columns = (db: Database.Database, table: string) =>
+  (db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+
+describe('migrations by hash', () => {
+  it('runs a parallel branch’s older migrations that a timestamp check would skip', () => {
+    // A database from dev: up to the deploy tables, without this branch's later migrations.
+    const db = database();
+    migrateByHash(
+      db,
+      folderWith((e) => e.tag <= '0012_deploys'),
+    );
+    expect(tables(db)).toContain('deployments');
+    expect(tables(db)).not.toContain('project_secrets');
+
+    const ran = migrateByHash(db, REAL);
+    expect(ran).toHaveLength(3);
+    expect(tables(db)).toContain('project_secrets');
+    expect(columns(db, 'projects')).toContain('legacy');
+    expect(columns(db, 'project_settings')).toContain('auto_push');
+  });
+
+  it('runs a migration merged in later even though newer ones already ran', () => {
+    // A database from this branch: its migrations applied, dev's deploy tables not.
+    const db = database();
+    migrateByHash(
+      db,
+      folderWith((e) => e.tag !== '0012_deploys'),
+    );
+    expect(tables(db)).not.toContain('deployments');
+
+    expect(migrateByHash(db, REAL)).toHaveLength(1);
+    expect(tables(db)).toEqual(expect.arrayContaining(['deployments', 'deploy_configs']));
+    // Nothing left to do afterwards.
+    expect(migrateByHash(db, REAL)).toEqual([]);
+  });
+});

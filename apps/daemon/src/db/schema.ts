@@ -18,6 +18,7 @@ import type {
   PlannerQuestion,
   CustomEngineConfig,
   UsageWindow,
+  LegacyCodebase,
   OnboardingReport,
   AgentRole,
   AppSettings,
@@ -41,8 +42,13 @@ import type {
   RoleEngines,
   RoleModels,
   Effort,
+  DeployConfig,
+  DeployStatus,
+  DeployTarget,
+  DeployTrigger,
   Routing,
   RunStatus,
+  SecretTarget,
   ProjectServiceDto,
   SheetField,
   SheetKind,
@@ -95,6 +101,8 @@ export const projects = sqliteTable(
     onboardingReport: json<OnboardingReport>('onboarding_report'),
     onboardingError: text('onboarding_error'),
     onboardedAt: integer('onboarded_at'),
+    /** Rebuild projects only: the old code agents replace (left untouched on its branch). */
+    legacy: json<LegacyCodebase>('legacy'),
     runningStatus: text('running_status')
       .$type<'stopped' | 'starting' | 'running' | 'crashed'>()
       .notNull()
@@ -133,6 +141,8 @@ export const projectSettings = sqliteTable('project_settings', {
   maxFixLoops: integer('max_fix_loops'),
   requireHumanReview: bool('require_human_review'),
   mergeStrategy: text('merge_strategy').$type<AppSettings['pipeline']['mergeStrategy']>(),
+  /** Push the working branch after each local merge; null falls back to the global setting. */
+  autoPush: bool('auto_push'),
   /** e.g. { "claude-code": "codex" } — continue with Y when X is exhausted. */
   engineFallback: json<Record<string, string>>('engine_fallback')
     .notNull()
@@ -775,6 +785,46 @@ export const terminalSessions = sqliteTable(
   (t) => [index('terminal_sessions_project_idx').on(t.projectId)],
 );
 
+// ─── Deploys ─────────────────────────────────────────────────────────────────
+
+/** How a project deploys (one per project). */
+export const deployConfigs = sqliteTable('deploy_configs', {
+  projectId: text('project_id')
+    .primaryKey()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  config: json<DeployConfig>('config').notNull(),
+  /** Auto deploy: the last commit of the watched branch it has seen (deployed or baseline). */
+  autoCommit: text('auto_commit'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const deployments = sqliteTable(
+  'deployments',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    target: text('target').$type<DeployTarget>().notNull(),
+    trigger: text('trigger').$type<DeployTrigger>().notNull(),
+    status: text('status').$type<DeployStatus>().notNull(),
+    branch: text('branch'),
+    commit: text('commit'),
+    commitMessage: text('commit_message'),
+    dirty: bool('dirty').notNull().default(false),
+    command: text('command').notNull(),
+    url: text('url'),
+    terminalId: text('terminal_id'),
+    error: text('error'),
+    /** The tail of the (redacted) output, kept after the terminal is gone. */
+    log: text('log'),
+    startedAt: integer('started_at').notNull(),
+    finishedAt: integer('finished_at'),
+  },
+  (t) => [index('deployments_project_idx').on(t.projectId, t.startedAt)],
+);
+
 // ─── Settings ────────────────────────────────────────────────────────────────
 
 export const settings = sqliteTable('settings', {
@@ -795,3 +845,25 @@ export const secrets = sqliteTable('secrets', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/**
+ * Per-project environment secrets. Metadata only — the value lives encrypted in `secrets`
+ * under `project:<projectId>:<key>` (see ProjectSecretsService), so the ciphertext is bound
+ * to its project and can't be replayed into another one.
+ */
+export const projectSecrets = sqliteTable(
+  'project_secrets',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    /** Environment variable name, e.g. "DATABASE_URL". */
+    key: text('key').notNull(),
+    description: text('description'),
+    targets: json<SecretTarget[]>('targets').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('project_secrets_project_key_uq').on(t.projectId, t.key)],
+);

@@ -85,6 +85,34 @@
       "when": 1795689828705,
       "tag": "0011_budget_and_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796119665409,
+      "tag": "0012_deploys",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796119665410,
+      "tag": "0013_project_secrets",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796119665411,
+      "tag": "0014_project_legacy",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1796133179330,
+      "tag": "0015_project_auto_push",
+      "breakpoints": true
     }
   ]
 }

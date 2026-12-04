@@ -47,7 +47,7 @@ const args = process.argv.slice(2);
 let stdin = '';
 if (!process.stdin.isTTY) { try { stdin = fs.readFileSync(0, 'utf8'); } catch {} }
 const env = {};
-for (const k of ['ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'MY_CLI_KEY', 'NO_COLOR']) env[k] = process.env[k];
+for (const k of ['ANTHROPIC_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'MY_CLI_KEY', 'NO_COLOR', 'HARNESS_TEST_SECRET']) env[k] = process.env[k];
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, stdin, cwd: process.cwd(), env }) + '\\n');
 const key = args.join(' ');
 const usedPath = ${JSON.stringify(cfg)} + '.used';

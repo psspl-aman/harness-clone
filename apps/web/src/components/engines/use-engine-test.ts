@@ -53,3 +53,5 @@ export function useEngineTest(engineId: string) {
     cancel: () => runId && void api.engines.cancelRun(runId),
   };
 }
+
+export type EngineTest = ReturnType<typeof useEngineTest>;

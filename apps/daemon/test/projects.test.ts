@@ -138,7 +138,7 @@ describe('attach existing (local)', () => {
     await settle(p.id);
     const d = (await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}` })).json();
     expect(d.commands).toMatchObject({
-      install: 'npm install',
+      install: 'npm ci',
       run: 'npm run dev',
       test: 'npm test',
     });
@@ -306,6 +306,111 @@ describe('attach existing (local)', () => {
       payload: { localPath: '/etc' },
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+describe('attach existing — rebuild as a new codebase', () => {
+  /** A committed repo on main with some old code. */
+  function legacyRepo(): string {
+    const dir = join(root, 'shop');
+    writeTree(dir, {
+      'package.json': JSON.stringify({ scripts: { dev: 'vite' }, devDependencies: { vite: '7' } }),
+      'src/cart.js': 'export const total = () => 0;\n',
+    });
+    execFileSync('git', ['init', '-q', '--initial-branch=main'], { cwd: dir });
+    execFileSync('git', [...GIT_ID, 'add', '-A'], { cwd: dir });
+    execFileSync('git', [...GIT_ID, 'commit', '-qm', 'old code'], { cwd: dir });
+    return dir;
+  }
+  const rebuild = (dir: string, approach: object) =>
+    post({ mode: 'existing', location: { kind: 'local', path: dir }, approach });
+
+  it('starts an empty branch, keeps the old code on main and plans the requirement', async () => {
+    const dir = legacyRepo();
+    const oldCommit = gitOut(dir, 'rev-parse', 'HEAD');
+    const res = await rebuild(dir, {
+      kind: 'rebuild',
+      legacyAccess: 'reference',
+      stackPreferences: 'Next.js',
+      initialRequirement: 'Rebuild the shop in Next.js',
+    });
+    expect(res.statusCode).toBe(201);
+    const p = res.json();
+    expect(p).toMatchObject({
+      origin: 'rebuild',
+      defaultBranch: 'main',
+      workingBranch: 'rebuild/main',
+      stackPreferences: 'Next.js',
+      legacy: { access: 'reference', branch: 'main', commit: oldCommit },
+    });
+    expect(p.legacy.report.frameworks).toContain('Vite');
+
+    expect(gitOut(dir, 'branch', '--show-current')).toBe('rebuild/main');
+    expect(gitOut(dir, 'ls-files')).toBe('.gitignore');
+    expect(existsSync(join(dir, 'src/cart.js'))).toBe(false);
+    expect(gitOut(dir, 'rev-parse', 'main')).toBe(oldCommit);
+    // No shared history: the new branch is an orphan.
+    expect(gitOut(dir, 'rev-list', '--count', 'rebuild/main')).toBe('1');
+
+    await settle(p.id);
+    const d = (await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}` })).json();
+    // Onboarding sees the empty branch, so the old commands and stack never reach agents.
+    expect(d.onboardingReport.notes.join(' ')).toMatch(/folder is empty/);
+    expect(d.commands.run ?? null).toBeNull();
+    expect(d.stack).not.toContain('Vite');
+    const reqs = (
+      await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}/requirements` })
+    ).json();
+    expect(reqs).toMatchObject([
+      { content: 'Rebuild the shop in Next.js', intent: 'generate_plan' },
+    ]);
+  });
+
+  it('stores no analysis when agents should ignore the old code, and honours the branch name', async () => {
+    const dir = legacyRepo();
+    const res = await rebuild(dir, { kind: 'rebuild', legacyAccess: 'ignore', branch: 'v2' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ workingBranch: 'v2', legacy: { access: 'ignore' } });
+    expect(res.json().legacy).not.toHaveProperty('report');
+    expect(gitOut(dir, 'branch', '--show-current')).toBe('v2');
+  });
+
+  it('refuses a dirty repository or an existing branch and leaves the repository as it was', async () => {
+    const dir = legacyRepo();
+    writeTree(dir, { 'notes.txt': 'untracked' });
+    const dirty = await rebuild(dir, { kind: 'rebuild', legacyAccess: 'ignore' });
+    expect(dirty.statusCode).toBe(409);
+    expect(dirty.json().message ?? dirty.body).toMatch(/uncommitted or untracked/);
+    rmSync(join(dir, 'notes.txt'));
+
+    execFileSync('git', ['branch', 'rebuild/main'], { cwd: dir });
+    const taken = await rebuild(dir, { kind: 'rebuild', legacyAccess: 'ignore' });
+    expect(taken.statusCode).toBe(409);
+    expect(gitOut(dir, 'branch', '--show-current')).toBe('main');
+    expect(existsSync(join(dir, 'src/cart.js'))).toBe(true);
+    expect(t.ctx.projects.listSummaries()).toHaveLength(0);
+  });
+
+  it('still extends the code when older clients send no approach', async () => {
+    const dir = legacyRepo();
+    const res = await post({ mode: 'existing', location: { kind: 'local', path: dir } });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ origin: 'existing', workingBranch: 'main', legacy: null });
+    expect(existsSync(join(dir, 'src/cart.js'))).toBe(true);
+  });
+
+  it('reports uncommitted changes in the folder check', async () => {
+    const dir = legacyRepo();
+    const check = (path: string) =>
+      t.app
+        .inject({
+          method: 'GET',
+          url: `/api/fs/check?path=${encodeURIComponent(path)}&mode=existing`,
+        })
+        .then((r) => r.json());
+    expect((await check(dir)).hasUncommittedChanges).toBe(false);
+    writeTree(dir, { 'notes.txt': 'untracked' });
+    expect((await check(dir)).hasUncommittedChanges).toBe(true);
   });
 });
 

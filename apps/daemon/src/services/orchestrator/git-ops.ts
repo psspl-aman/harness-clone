@@ -188,44 +188,23 @@ async function checkoutOf(repo: string, branch: string): Promise<string | null> 
 export type MergeOutcome =
   | { status: 'merged'; commit: string }
   | { status: 'conflict'; files: string[] }
-  | { status: 'dirty'; path: string };
+  /** Uncommitted changes in `path` touch files the merge would change (listed in `files`). */
+  | { status: 'dirty'; path: string; files: string[] };
 
-/**
- * Merge the task branch into the working branch without disturbing the
- * user: if the working branch is checked out it must be clean (then a normal
- * --no-ff merge runs there); otherwise the merge is computed with
- * `git merge-tree` and the branch ref is advanced directly.
- */
-export async function mergeIntoWorking(
-  repo: string,
-  branch: string,
-  working: string,
-  message: string,
-): Promise<MergeOutcome> {
-  const checkout = await checkoutOf(repo, working);
-  if (checkout) {
-    const dirty = (
-      await git(checkout, ['status', '--porcelain', '--untracked-files=normal'])
-    ).out.trim();
-    if (dirty) return { status: 'dirty', path: checkout };
-    const r = await git(
-      checkout,
-      [...(await identityArgs(checkout)), 'merge', '--no-ff', '--no-edit', '-m', message, branch],
-      { allowFail: true },
-    );
-    if (r.code !== 0) {
-      const files = (
-        await git(checkout, ['diff', '--name-only', '--diff-filter=U'], { allowFail: true })
-      ).out
-        .split('\n')
-        .filter(Boolean);
-      await git(checkout, ['merge', '--abort'], { allowFail: true });
-      return { status: 'conflict', files };
-    }
-    return { status: 'merged', commit: (await revParse(checkout, 'HEAD'))! };
-  }
-  const old = await revParse(repo, `refs/heads/${working}`);
-  if (!old) throw new Error(`Working branch ${working} not found`);
+/** "a, b and 3 more" — a short, human list of file paths for messages. */
+export function listFiles(files: string[], max = 3): string {
+  const shown = files.slice(0, max);
+  const more = files.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} and ${more} more`;
+  return shown.length > 1
+    ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`
+    : (shown[0] ?? 'some files');
+}
+
+type MergeTree = { status: 'clean'; tree: string } | { status: 'conflict'; files: string[] };
+
+/** Compute the merge of `branch` into `working` without touching any working tree. */
+async function mergeTree(repo: string, working: string, branch: string): Promise<MergeTree> {
   const mt = await git(repo, ['merge-tree', '--write-tree', '--name-only', working, branch], {
     allowFail: true,
   });
@@ -239,12 +218,77 @@ export async function mergeIntoWorking(
     };
   }
   if (mt.code !== 0) throw new Error(`git merge-tree failed: ${mt.err.trim()}`);
+  return { status: 'clean', tree: tree!.trim() };
+}
+
+/** Paths with uncommitted changes in a working tree: modified, staged, untracked, both sides of renames. */
+export async function uncommittedPaths(dir: string): Promise<string[]> {
+  const out = (await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).out;
+  const paths: string[] = [];
+  const parts = out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i]!;
+    if (entry.length < 4) continue;
+    paths.push(entry.slice(3));
+    // Renames and copies are followed by their original path.
+    if (entry[0] === 'R' || entry[0] === 'C') paths.push(parts[++i] ?? '');
+  }
+  return paths.filter(Boolean);
+}
+
+/**
+ * Merge the task branch into the working branch without disturbing the user.
+ * The result is computed first with `git merge-tree`, so a conflict never touches
+ * any working tree. If the working branch is checked out, the merge runs there only
+ * when none of the user's uncommitted files are among the files it changes (an
+ * install that rewrote a lockfile no longer blocks unrelated work); otherwise the
+ * branch ref is advanced directly.
+ */
+export async function mergeIntoWorking(
+  repo: string,
+  branch: string,
+  working: string,
+  message: string,
+): Promise<MergeOutcome> {
+  const old = await revParse(repo, `refs/heads/${working}`);
+  if (!old) throw new Error(`Working branch ${working} not found`);
+  const merged = await mergeTree(repo, working, branch);
+  if (merged.status === 'conflict') return merged;
+
+  const checkout = await checkoutOf(repo, working);
+  if (checkout) {
+    const local = await uncommittedPaths(checkout);
+    if (local.length) {
+      const changes = new Set(
+        (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', merged.tree])).out
+          .split('\0')
+          .filter(Boolean),
+      );
+      const overlap = local.filter((f) => changes.has(f));
+      if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
+    }
+    const r = await git(
+      checkout,
+      [...(await identityArgs(checkout)), 'merge', '--no-ff', '--no-edit', '-m', message, branch],
+      { allowFail: true },
+    );
+    if (r.code !== 0) {
+      // merge-tree said clean, so this is unexpected: never leave a half-done merge behind.
+      if (await revParse(checkout, 'MERGE_HEAD'))
+        await git(checkout, ['merge', '--abort'], { allowFail: true });
+      throw new Error(
+        `git merge failed: ${(r.err || r.out).trim().split('\n').slice(-3).join(' ')}`,
+      );
+    }
+    return { status: 'merged', commit: (await revParse(checkout, 'HEAD'))! };
+  }
+
   const head = (await revParse(repo, `refs/heads/${branch}`))!;
   const commit = (
     await git(repo, [
       ...(await identityArgs(repo)),
       'commit-tree',
-      tree!.trim(),
+      merged.tree,
       '-p',
       old,
       '-p',

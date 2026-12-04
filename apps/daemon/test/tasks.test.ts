@@ -315,7 +315,7 @@ describe('plans and tasks', () => {
           role: 'developer',
           engineId: 'claude-code',
           prompt: 'x',
-          status: 'DONE',
+          status: 'SUCCEEDED',
           costUsd: (i + 1) / 10,
           durationMs: 60_000,
         })

@@ -2,8 +2,12 @@
 
 import {
   AGENT_ROLES,
+  BranchNameSchema,
   cheapModelFor,
+  DEFAULT_REBUILD_BRANCH,
   type CreateProjectInput,
+  type ExistingApproach,
+  type LegacyAccess,
   type GithubRepo,
   type RoleEngines,
   type RoleModels,
@@ -16,9 +20,11 @@ import {
   Check,
   FolderOpen,
   FolderSearch,
+  GitBranchPlus,
   HardDrive,
   Loader2,
   Sparkles,
+  Wrench,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import Link from 'next/link';
@@ -50,9 +56,13 @@ import { api, ApiClientError, qk } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 type Mode = 'scratch' | 'existing';
+/** What agents do with an attached repository (see ExistingApproachSchema). */
+type Approach = ExistingApproach['kind'];
+/** The wizard's step sequence: scratch, attach-and-extend, or attach-and-rebuild. */
+type Flow = Mode | 'rebuild';
 type StepId = 'details' | 'location' | 'stack' | 'engines' | 'requirement' | 'source' | 'review';
 
-const STEPS: Record<Mode, { id: StepId; label: string }[]> = {
+const STEPS: Record<Flow, { id: StepId; label: string }[]> = {
   scratch: [
     { id: 'details', label: 'Name' },
     { id: 'location', label: 'Location' },
@@ -65,6 +75,14 @@ const STEPS: Record<Mode, { id: StepId; label: string }[]> = {
     { id: 'source', label: 'Source' },
     { id: 'details', label: 'Name' },
     { id: 'engines', label: 'Agents' },
+    { id: 'review', label: 'Review' },
+  ],
+  rebuild: [
+    { id: 'source', label: 'Source' },
+    { id: 'details', label: 'Name' },
+    { id: 'stack', label: 'Stack' },
+    { id: 'engines', label: 'Agents' },
+    { id: 'requirement', label: 'Requirement' },
     { id: 'review', label: 'Review' },
   ],
 };
@@ -219,7 +237,13 @@ function ModeChooser() {
 
 function Wizard({ mode }: { mode: Mode }) {
   const router = useRouter();
-  const steps = STEPS[mode];
+  // Existing
+  const [approach, setApproach] = useState<Approach>('extend');
+  const [rebuildBranch, setRebuildBranch] = useState(DEFAULT_REBUILD_BRANCH);
+  const [legacyAccess, setLegacyAccess] = useState<LegacyAccess>('reference');
+  const flow: Flow = mode === 'existing' && approach === 'rebuild' ? 'rebuild' : mode;
+  const startsNewCodebase = flow !== 'existing';
+  const steps = STEPS[flow];
   const [stepIdx, setStepIdx] = useState(0);
   const step = steps[stepIdx]!;
 
@@ -332,11 +356,25 @@ function Wizard({ mode }: { mode: Mode }) {
         where === 'local'
           ? { kind: 'local', path: existingPath.trim(), initGit }
           : { kind: 'github', fullName: ghRepo?.fullName ?? '' },
+      approach:
+        approach === 'rebuild'
+          ? {
+              kind: 'rebuild',
+              branch: rebuildBranch.trim(),
+              legacyAccess,
+              stackPreferences: stack.trim() || undefined,
+              initialRequirement: requirement.trim() || undefined,
+              initialAttachmentIds: requirementFiles.map((f) => f.id),
+            }
+          : { kind: 'extend' },
       roleEngines,
       ...(cheap ? { roleModels: cheapModels, effort: 'low' as const } : {}),
     };
   }, [
     mode,
+    approach,
+    rebuildBranch,
+    legacyAccess,
     where,
     parentDir,
     effectiveFolder,
@@ -369,10 +407,17 @@ function Wizard({ mode }: { mode: Mode }) {
         return ghAction === 'create'
           ? !!effectiveOwner && SAFE_NAME.test(effectiveRepoName)
           : !!ghRepo;
-      case 'source':
+      case 'source': {
+        const rebuildOk =
+          approach !== 'rebuild' ||
+          (BranchNameSchema.safeParse(rebuildBranch).success &&
+            !(where === 'local' && check.data?.hasUncommittedChanges));
         if (where === 'local')
-          return !!check.data?.ok && !checkLoading && (check.data.isGitRepo || initGit);
-        return ghConnected && !!ghRepo;
+          return (
+            !!check.data?.ok && !checkLoading && (check.data.isGitRepo || initGit) && rebuildOk
+          );
+        return ghConnected && !!ghRepo && rebuildOk;
+      }
       default:
         return true;
     }
@@ -426,13 +471,24 @@ function Wizard({ mode }: { mode: Mode }) {
             ? 'Choose an owner'
             : 'The repository name can only use letters, numbers, dots, dashes and underscores';
         return 'Choose a repository';
-      case 'source':
-        if (where === 'local')
-          return (
-            pathReason(existingPath, 'Enter or browse to the project folder') ??
-            'Not a git repository — turn on “Initialise a git repository”'
-          );
-        return ghConnected ? 'Choose a repository' : 'Connect GitHub to continue';
+      case 'source': {
+        const located =
+          where === 'local'
+            ? (pathReason(existingPath, 'Enter or browse to the project folder') ??
+              (check.data?.isGitRepo || initGit
+                ? null
+                : 'Not a git repository — turn on “Initialise a git repository”'))
+            : !ghConnected
+              ? 'Connect GitHub to continue'
+              : !ghRepo
+                ? 'Choose a repository'
+                : null;
+        if (located) return located;
+        if (where === 'local' && check.data?.hasUncommittedChanges)
+          return 'Commit or remove the uncommitted files first — a rebuild starts from a clean repository';
+        const branch = BranchNameSchema.safeParse(rebuildBranch);
+        return branch.success ? null : (branch.error.issues[0]?.message ?? 'Invalid branch name');
+      }
       default:
         return null;
     }
@@ -507,6 +563,77 @@ function Wizard({ mode }: { mode: Mode }) {
             : 'Clone a repository into your workspace'
         }
       />
+    </div>
+  );
+
+  const approachChooser = (
+    <div className="space-y-3 border-t pt-5">
+      <p className="text-sm font-medium">What should agents do?</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <ChoiceCard
+          selected={approach === 'extend'}
+          onClick={() => setApproach('extend')}
+          icon={<Wrench className="size-4" />}
+          title="Work on this code"
+          description="Add features and fix bugs in the existing codebase"
+        />
+        <ChoiceCard
+          selected={approach === 'rebuild'}
+          onClick={() => setApproach('rebuild')}
+          icon={<GitBranchPlus className="size-4" />}
+          title="Build a new codebase"
+          description="Start fresh on an empty branch; the old code stays untouched on its branch"
+        />
+      </div>
+      {approach === 'rebuild' && (
+        <div className="bg-muted/30 space-y-4 rounded-lg border p-4">
+          <Field
+            label="New branch"
+            htmlFor="rebuild-branch"
+            hint="Agents build here and merge their work into it. It starts with no files."
+          >
+            <Input
+              id="rebuild-branch"
+              value={rebuildBranch}
+              onChange={(e) => setRebuildBranch(e.target.value)}
+              className="font-mono text-sm"
+              aria-invalid={!BranchNameSchema.safeParse(rebuildBranch).success}
+            />
+          </Field>
+          <Field label="The old code">
+            <RadioGroup
+              value={legacyAccess}
+              onValueChange={(v) => setLegacyAccess(v as LegacyAccess)}
+              className="space-y-1"
+            >
+              <Label className="flex items-start gap-2 font-normal">
+                <RadioGroupItem value="reference" className="mt-0.5" />
+                <span className="text-sm">
+                  Agents may read it as a reference
+                  <span className="text-muted-foreground block text-xs">
+                    Useful for a rewrite or migration: they read it from git but never change it.
+                  </span>
+                </span>
+              </Label>
+              <Label className="flex items-start gap-2 font-normal">
+                <RadioGroupItem value="ignore" className="mt-0.5" />
+                <span className="text-sm">
+                  Agents ignore it
+                  <span className="text-muted-foreground block text-xs">
+                    The new codebase is planned only from your requirement.
+                  </span>
+                </span>
+              </Label>
+            </RadioGroup>
+          </Field>
+          {where === 'local' && check.data?.hasUncommittedChanges && (
+            <p className="text-destructive text-xs" role="alert">
+              This repository has uncommitted or untracked files. Commit or remove them first so
+              they don’t end up in the new codebase.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -670,6 +797,7 @@ function Wizard({ mode }: { mode: Mode }) {
         ) : (
           <RepoPicker value={ghRepo?.fullName ?? null} onChange={setGhRepo} />
         )}
+        {approachChooser}
       </div>
     ),
     stack: (
@@ -774,7 +902,18 @@ function Wizard({ mode }: { mode: Mode }) {
                   ? `${existingPath}${check.data && !check.data.isGitRepo ? ' (git will be initialised)' : ''}`
                   : `Clone ${ghRepo?.fullName}`,
               ],
-          ...(mode === 'scratch'
+          ...(flow === 'rebuild'
+            ? [
+                ['Approach', `New codebase on branch ${rebuildBranch.trim()}`],
+                [
+                  'Old code',
+                  legacyAccess === 'reference'
+                    ? 'Kept on its branch; agents may read it'
+                    : 'Kept on its branch; agents ignore it',
+                ],
+              ]
+            : []),
+          ...(startsNewCodebase
             ? [
                 ['Stack', stack || 'Planner decides'],
                 [
@@ -912,7 +1051,12 @@ function Wizard({ mode }: { mode: Mode }) {
                 </>
               ) : isLast ? (
                 <>
-                  <Check /> {mode === 'scratch' ? 'Create project' : 'Attach project'}
+                  <Check />{' '}
+                  {mode === 'scratch'
+                    ? 'Create project'
+                    : flow === 'rebuild'
+                      ? 'Attach and start fresh'
+                      : 'Attach project'}
                 </>
               ) : (
                 <>

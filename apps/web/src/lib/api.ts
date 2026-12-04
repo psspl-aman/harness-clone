@@ -2,6 +2,11 @@ import type {
   AgentRunResultDto,
   ApiError,
   CommandSuggestionDto,
+  DeployConfigInput,
+  DeployOverviewDto,
+  DeploymentDto,
+  TelegramConfigInput,
+  TelegramStatusDto,
   GitActionResultDto,
   GitBranchDetailDto,
   GitCreateBranchInput,
@@ -87,6 +92,10 @@ import type {
   MemoryScope,
   SafetyApprovalDto,
   PausedTaskDto,
+  ImportProjectSecretsInput,
+  ImportProjectSecretsResult,
+  ProjectSecretDto,
+  UpsertProjectSecretInput,
 } from '@ai-harness/shared';
 
 // NEXT_PUBLIC_AGENTFORGE_DAEMON_URL is the pre-rename name, still honoured for existing builds.
@@ -358,6 +367,29 @@ export const api = {
     iosPhysicalDevices: () =>
       request<IosPhysicalDeviceDto[]>('GET', '/api/mobile/ios/physical-devices'),
   },
+  telegram: {
+    status: () => request<TelegramStatusDto>('GET', '/api/telegram'),
+    configure: (input: TelegramConfigInput) =>
+      request<TelegramStatusDto>('PUT', '/api/telegram', input),
+    link: () => request<TelegramStatusDto>('POST', '/api/telegram/link'),
+    test: () => request<{ sent: number }>('POST', '/api/telegram/test'),
+    unlink: (chatId: string) =>
+      request<TelegramStatusDto>('DELETE', `/api/telegram/chats/${encodeURIComponent(chatId)}`),
+  },
+  deploy: {
+    overview: (projectId: string) =>
+      request<DeployOverviewDto>('GET', `/api/projects/${projectId}/deploy`),
+    saveConfig: (projectId: string, input: DeployConfigInput) =>
+      request<DeployOverviewDto>('PUT', `/api/projects/${projectId}/deploy/config`, input),
+    removeConfig: (projectId: string) =>
+      request<DeployOverviewDto>('DELETE', `/api/projects/${projectId}/deploy/config`),
+    start: (projectId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy`),
+    cancel: (projectId: string, deploymentId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
+    log: (projectId: string, deploymentId: string) =>
+      request<{ log: string }>('GET', `/api/projects/${projectId}/deploy/${deploymentId}/log`),
+  },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),
     start: (projectId: string, input: StartRunInput = {}) =>
@@ -411,6 +443,25 @@ export const api = {
     update: (id: string, v: Partial<MemoryInput>) =>
       request<MemoryEntryDto>('PATCH', `/api/memory/${id}`, v),
     remove: (id: string) => request<void>('DELETE', `/api/memory/${id}`),
+  },
+  /** Per-project secrets. Values are write-only — the API never returns them. */
+  projectSecrets: {
+    list: (projectId: string) =>
+      request<ProjectSecretDto[]>('GET', `/api/projects/${projectId}/secrets`),
+    upsert: (projectId: string, key: string, input: UpsertProjectSecretInput) =>
+      request<ProjectSecretDto>(
+        'PUT',
+        `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`,
+        input,
+      ),
+    remove: (projectId: string, key: string) =>
+      request<void>('DELETE', `/api/projects/${projectId}/secrets/${encodeURIComponent(key)}`),
+    import: (projectId: string, input: ImportProjectSecretsInput) =>
+      request<ImportProjectSecretsResult>(
+        'POST',
+        `/api/projects/${projectId}/secrets/import`,
+        input,
+      ),
   },
   docs: {
     list: (projectId: string) => request<DocSummaryDto[]>('GET', `/api/projects/${projectId}/docs`),
@@ -548,6 +599,8 @@ export const qk = {
     ['task-detail', taskId, part] as const,
   run: (runId: string) => ['run', runId] as const,
   projectRun: (projectId: string) => ['project-run', projectId] as const,
+  deploy: (projectId: string) => ['deploy', projectId] as const,
+  telegram: ['telegram'] as const,
   mobileDevices: ['mobile-devices'] as const,
   androidDevices: ['android-devices'] as const,
   iosSimulators: ['ios-simulators'] as const,
@@ -562,6 +615,7 @@ export const qk = {
   pausedTasks: ['tasks', 'paused'] as const,
   memory: (projectId: string | null) => ['memory', projectId ?? 'global'] as const,
   docs: (projectId: string) => ['docs', projectId] as const,
+  projectSecrets: (projectId: string) => ['project-secrets', projectId] as const,
   doc: (projectId: string, doc: string) => ['docs', projectId, doc] as const,
   mcpServers: ['mcp', 'servers'] as const,
   pmsProviders: ['pms', 'providers'] as const,

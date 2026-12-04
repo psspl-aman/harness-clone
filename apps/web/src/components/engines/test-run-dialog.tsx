@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ApiClientError } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { useEngineTest } from './use-engine-test';
+import { useEngineTest, type EngineTest } from './use-engine-test';
 
 function describe(e: AgentEvent): { text: string; tone?: string } | null {
   switch (e.kind) {
@@ -52,18 +52,24 @@ function describe(e: AgentEvent): { text: string; tone?: string } | null {
   }
 }
 
-/** Sends a tiny read-only prompt and streams the normalised events back. */
+/**
+ * Sends a tiny read-only prompt and streams the normalised events back. Pass `test` to show
+ * a run that already started (the card's quick Test) instead of starting empty.
+ */
 export function TestRunDialog({
   engine,
   open,
   onOpenChange,
+  test: shared,
 }: {
   engine: EngineInfo;
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  test?: EngineTest;
 }) {
   const [prompt, setPrompt] = useState('Reply with exactly: OK');
-  const test = useEngineTest(engine.id);
+  const own = useEngineTest(engine.id);
+  const test = shared ?? own;
   const { runId, events, result, start } = test;
   const running = !!runId && !result;
 

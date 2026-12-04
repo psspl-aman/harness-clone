@@ -5,6 +5,7 @@ import { FolderOpen, FolderPlus, LayoutGrid, List, Plus, Search } from 'lucide-r
 import Link from 'next/link';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { useAutoTour } from '@/components/help/tour';
 import { ArchivedProjectsSection } from '@/components/projects/archive';
 import { ProjectCard } from '@/components/projects/project-card';
 import { PageHeader } from '@/components/shell/page-header';
@@ -15,6 +16,7 @@ import { useUi } from '@/lib/stores';
 
 export default function ProjectsPage() {
   const projects = useQuery({ queryKey: qk.projects, queryFn: api.projects.list });
+  useAutoTour('app', projects.isSuccess);
 
   const [search, setSearch] = useState('');
   const view = useUi((s) => s.projectView);
@@ -44,7 +46,7 @@ export default function ProjectsPage() {
               </Link>
             </Button>
             <Button asChild size="sm">
-              <Link href="/projects/new?mode=scratch">
+              <Link href="/projects/new?mode=scratch" data-tour="new-project">
                 <Plus /> New project
               </Link>
             </Button>

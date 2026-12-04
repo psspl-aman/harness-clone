@@ -1,7 +1,7 @@
-import type { MobileFramework, MobileProjectInfo } from '@ai-harness/shared';
+import type { MobileFramework, MobileProjectInfo, ProjectOrigin } from '@ai-harness/shared';
 
 export interface ScratchMobileHint {
-  origin: 'scratch' | 'existing';
+  origin: ProjectOrigin;
   stackPreferences: string | null;
 }
 
@@ -63,7 +63,11 @@ export function mobileGuidanceBlock(
 ): string {
   const root = mobileProjects?.find((m) => m.path === '.');
   if (!root) {
-    if (scratch?.origin !== 'scratch' || !scratch.stackPreferences?.trim()) return '';
+    if (
+      (scratch?.origin !== 'scratch' && scratch?.origin !== 'rebuild') ||
+      !scratch.stackPreferences?.trim()
+    )
+      return '';
     const inferred = scratchMobileFramework(scratch.stackPreferences);
     if (!inferred) return '';
     return [

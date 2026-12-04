@@ -57,7 +57,7 @@ describe('onboarding analyzer', () => {
       ]),
     );
     expect(r.commands).toMatchObject({
-      install: { command: 'pnpm install' },
+      install: { command: 'pnpm install --frozen-lockfile' },
       run: { command: 'pnpm dev', source: 'package.json scripts.dev' },
       build: { command: 'pnpm build' },
       test: { command: 'pnpm test' },
@@ -95,10 +95,22 @@ describe('onboarding analyzer', () => {
       'index.js': '',
     });
     const r = await analyzeProject(dir);
+    expect(r.commands.install?.command).toBe('npm ci'); // installs from the lockfile as-is
     expect(r.commands.run?.command).toBe('npm start');
     expect(r.commands.build?.command).toBe('npm run build');
     expect(r.commands.test).toBeUndefined();
     expect(r.frameworks).toContain('Express');
+  });
+
+  it('installs from the lockfile without rewriting it, and plainly when there is none', async () => {
+    const pkg = JSON.stringify({ scripts: { dev: 'vite' } });
+    const install = async (files: Record<string, string>) =>
+      (await analyzeProject(fixture({ 'package.json': pkg, ...files }))).commands.install?.command;
+    expect(await install({ 'pnpm-lock.yaml': '' })).toBe('pnpm install --frozen-lockfile');
+    expect(await install({ 'yarn.lock': '' })).toBe('yarn install --frozen-lockfile');
+    expect(await install({ 'yarn.lock': '', '.yarnrc.yml': '' })).toBe('yarn install --immutable');
+    expect(await install({ 'bun.lock': '' })).toBe('bun install --frozen-lockfile');
+    expect(await install({})).toBe('npm install');
   });
 
   it('detects Django with pytest via poetry', async () => {

@@ -3,6 +3,7 @@
 import type {
   AnyAppEvent,
   ChatMessageDto,
+  DeployOverviewDto,
   EngineInfo,
   ErrorDto,
   McpServerDto,
@@ -140,6 +141,36 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           case 'project.run':
             queryClient.setQueryData(qk.projectRun(e.payload.run.projectId), e.payload.run);
             break;
+          case 'telegram.status':
+            queryClient.setQueryData(qk.telegram, e.payload.status);
+            break;
+          case 'project.deploy': {
+            const d = e.payload.deployment;
+            const before = queryClient
+              .getQueryData<DeployOverviewDto>(qk.deploy(d.projectId))
+              ?.deployments.find((x) => x.id === d.id);
+            // Announce a deploy finishing (once: only when it was seen running).
+            if (before?.status === 'running' && d.status === 'success')
+              toast.success(d.trigger === 'auto' ? 'Auto deploy finished' : 'Deployed', {
+                description: d.url ?? undefined,
+                action: d.url
+                  ? { label: 'Open', onClick: () => window.open(d.url!, '_blank', 'noopener') }
+                  : undefined,
+              });
+            if (before?.status === 'running' && d.status === 'failed')
+              toast.error('Deploy failed', { description: d.error ?? undefined });
+            queryClient.setQueryData<DeployOverviewDto>(qk.deploy(d.projectId), (o) =>
+              o
+                ? {
+                    ...o,
+                    deployments: o.deployments.some((x) => x.id === d.id)
+                      ? o.deployments.map((x) => (x.id === d.id ? d : x))
+                      : [d, ...o.deployments],
+                  }
+                : o,
+            );
+            break;
+          }
           case 'terminal.created':
             if (e.payload.terminal.projectId)
               void queryClient.invalidateQueries({

@@ -217,21 +217,48 @@ async function walk(root: string, maxFiles = 20_000, maxDepth = 8): Promise<Walk
   return res;
 }
 
-function runner(pm: string | undefined) {
+/**
+ * Install command and script runner for a package manager. With a lockfile, install
+ * from it exactly (`npm ci`, `--frozen-lockfile`…): Run installs before starting, and a
+ * plain install can rewrite the lockfile, leaving an uncommitted change in the folder.
+ */
+function runner(pm: string | undefined, lock: { present: boolean; yarnBerry: boolean }) {
+  const frozen = lock.present;
   switch (pm) {
     case 'pnpm':
-      return { install: 'pnpm install', script: (s: string) => `pnpm ${s}` };
+      return {
+        install: frozen ? 'pnpm install --frozen-lockfile' : 'pnpm install',
+        script: (s: string) => `pnpm ${s}`,
+      };
     case 'yarn':
-      return { install: 'yarn install', script: (s: string) => `yarn ${s}` };
+      return {
+        install: !frozen
+          ? 'yarn install'
+          : lock.yarnBerry
+            ? 'yarn install --immutable'
+            : 'yarn install --frozen-lockfile',
+        script: (s: string) => `yarn ${s}`,
+      };
     case 'bun':
-      return { install: 'bun install', script: (s: string) => `bun run ${s}` };
+      return {
+        install: frozen ? 'bun install --frozen-lockfile' : 'bun install',
+        script: (s: string) => `bun run ${s}`,
+      };
     default:
       return {
-        install: 'npm install',
+        install: frozen ? 'npm ci' : 'npm install',
         script: (s: string) => (s === 'test' || s === 'start' ? `npm ${s}` : `npm run ${s}`),
       };
   }
 }
+
+/** The lockfile each JS package manager writes. */
+const LOCKFILES: Record<string, string[]> = {
+  pnpm: ['pnpm-lock.yaml'],
+  yarn: ['yarn.lock'],
+  bun: ['bun.lockb', 'bun.lock'],
+  npm: ['package-lock.json'],
+};
 
 /** Evidence read out of an Xcode project's `project.pbxproj` (a text-based plist). */
 interface PbxEvidence {
@@ -577,7 +604,10 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
       absorbPlatformFolders(absorbedPrefixes, '.');
     }
 
-    const r = runner(pm);
+    const r = runner(pm, {
+      present: (LOCKFILES[pm ?? 'npm'] ?? []).some(has),
+      yarnBerry: has('.yarnrc.yml'),
+    });
     setCmd('install', r.install, pm ? `${pm} lockfile` : 'package.json');
     const scripts = pkg.scripts ?? {};
     const pick = (key: CommandKey, names: string[]) => {

@@ -260,6 +260,21 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
           })}
         </div>
 
+        {project.missingServiceFolders.length > 0 && (
+          <p
+            role="alert"
+            className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              Run will fail: {project.missingServiceFolders.length === 1 ? 'folder' : 'folders'}{' '}
+              {project.missingServiceFolders.map((f) => `“${f}”`).join(', ')}{' '}
+              {project.missingServiceFolders.length === 1 ? 'doesn’t' : 'don’t'} exist in the
+              project. Service folders are relative to the project root — clear the folder to use
+              the root, or remove the service.
+            </span>
+          </p>
+        )}
         <ServicesEditor
           services={draft.services}
           onChange={(services) => set((x) => ({ ...x, services }))}

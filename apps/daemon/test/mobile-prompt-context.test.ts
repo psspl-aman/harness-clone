@@ -94,6 +94,19 @@ describe('mobileGuidanceBlock', () => {
       mobileGuidanceBlock([], { origin: 'existing', stackPreferences: 'Flutter' }),
     ).toBe('');
 
+    // Rebuild projects start on an empty orphan branch with fresh stackPreferences, so mobile
+    // fallback applies cleanly there too, while Web/empty stackPreferences stay empty.
+    expect(
+      mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'Flutter' }),
+    ).toContain('flutter` CLI');
+    expect(
+      mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'React Native + Expo' }),
+    ).toContain('expo prebuild');
+    expect(mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: null })).toBe('');
+    expect(
+      mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'Next.js + Tailwind' }),
+    ).toBe('');
+
     // Detected mobileProjects always wins over conflicting stackPreferences.
     const resolved = mobileGuidanceBlock([mobile({ framework: 'Flutter', projectType: 'app' })], {
       origin: 'scratch',
@@ -220,6 +233,7 @@ function plannerContext(mobileProjects?: MobileProjectInfo[]): PlannerContext {
       notes: [],
       mobileProjects,
     } as unknown as PlannerContext['report'],
+    legacy: null,
     memory: [],
     memoryBudget: 4000,
     plan: null,
@@ -278,5 +292,11 @@ describe('planner prompt — mobile awareness', () => {
     expect(rnPrompt).toContain('The repository is empty. The first tasks must scaffold the project.');
     expect(rnPrompt).toContain('## Mobile project: React Native (app, planned from stack preferences)');
     expect(rnPrompt).toContain('Gradle wrapper');
+
+    const rebuildFlutter = plannerContext(undefined);
+    rebuildFlutter.project.origin = 'rebuild';
+    rebuildFlutter.project.stackPreferences = 'Flutter';
+    rebuildFlutter.report = null;
+    expect(buildPlannerPrompt(rebuildFlutter)).toContain('## Mobile project: Flutter (app, planned from stack preferences)');
   });
 });

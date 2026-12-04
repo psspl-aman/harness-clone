@@ -1,16 +1,26 @@
-import type { FixSource, MobileProjectInfo, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import type {
+  FixSource,
+  LegacyCodebase,
+  MobileProjectInfo,
+  ProjectOrigin,
+  TaskDiffDto,
+  TaskDto,
+} from '@ai-harness/shared';
+import { legacyInstructions } from '../legacy';
 import { mobileGuidanceBlock } from '../mobile/prompt-context';
 
 export interface RoleContext {
   project: {
     name: string;
     description: string | null;
-    origin?: 'scratch' | 'existing';
+    origin?: ProjectOrigin;
     stack: string[];
     stackPreferences?: string | null;
     commands: Record<string, string | null | undefined>;
     conventions: string[];
     mobileProjects?: MobileProjectInfo[];
+    /** Rebuild projects only: the old code being replaced. */
+    legacy?: LegacyCodebase | null;
   };
   memory: { title: string; content: string; pinned: boolean }[];
   memoryBudget: number;
@@ -53,6 +63,7 @@ function contextBlock(ctx: RoleContext): string {
         ? { origin: ctx.project.origin, stackPreferences: ctx.project.stackPreferences ?? null }
         : undefined,
     ),
+    ctx.project.legacy ? `## Old codebase\n${legacyInstructions(ctx.project.legacy)}` : '',
     `## Project memory\n${memoryBlock(ctx)}`,
     `## Task ${t.key}: ${t.title}`,
     `Type: ${t.type} · Priority: ${t.priority} · Complexity: ${t.complexity}`,

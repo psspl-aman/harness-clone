@@ -176,3 +176,78 @@ export async function currentBranch(dir: string): Promise<string | null> {
     return null;
   }
 }
+
+export type OrphanBranchFailure = 'invalid_name' | 'branch_exists' | 'dirty' | 'no_commits';
+
+/** Why a rebuild could not start a fresh branch; the message is shown to the user. */
+export class OrphanBranchError extends Error {
+  constructor(
+    readonly reason: OrphanBranchFailure,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'OrphanBranchError';
+  }
+}
+
+/** Where the repository's code was before `startOrphanBranch` switched away from it. */
+export interface BranchPoint {
+  branch: string | null;
+  commit: string;
+}
+
+/**
+ * Switch `dir` to a new branch with no history and no files (bar a secret-safe .gitignore),
+ * committed once so worktrees can branch from it. The previous branch and its files are
+ * left untouched. Refuses when there are uncommitted or untracked files, because they would
+ * otherwise leak into the new codebase.
+ */
+export async function startOrphanBranch(dir: string, branch: string): Promise<BranchPoint> {
+  const g = git(dir, await identityConfig(dir));
+  try {
+    await g.raw(['check-ref-format', '--branch', branch]);
+  } catch {
+    throw new OrphanBranchError('invalid_name', `“${branch}” is not a valid branch name`);
+  }
+  if ((await g.raw(['branch', '--list', branch])).trim())
+    throw new OrphanBranchError(
+      'branch_exists',
+      `Branch ${branch} already exists — pick another name`,
+    );
+  let commit: string;
+  try {
+    commit = (await g.revparse(['--verify', 'HEAD'])).trim();
+  } catch {
+    throw new OrphanBranchError(
+      'no_commits',
+      'The repository has no commits to keep as the old code',
+    );
+  }
+  if (!(await g.status()).isClean())
+    throw new OrphanBranchError(
+      'dirty',
+      'The repository has uncommitted or untracked files — commit or remove them first',
+    );
+  const from: BranchPoint = { branch: await currentBranch(dir), commit };
+
+  // Empties the index and removes tracked files; ignored files (node_modules, .env) stay put.
+  await g.raw(['switch', '--orphan', branch]);
+  try {
+    await ensureSafeGitignore(dir);
+    await g.add(['.gitignore']);
+    await g.commit('chore: start a new codebase (AI Harness)', undefined, {
+      '--allow-empty': null,
+    });
+  } catch (err) {
+    // Put the user back where they were; the orphan branch has no commit, so nothing to delete.
+    await g
+      .raw(
+        from.branch
+          ? ['switch', '--force', from.branch]
+          : ['switch', '--force', '--detach', commit],
+      )
+      .catch(() => undefined);
+    throw err;
+  }
+  return from;
+}
