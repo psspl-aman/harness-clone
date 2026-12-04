@@ -256,6 +256,36 @@ export const MOBILE_FRAMEWORKS = [
 ] as const;
 export type MobileFramework = (typeof MOBILE_FRAMEWORKS)[number];
 
+/**
+ * Mobile frameworks Harness recognizes well enough to warn about, but never orchestrates
+ * (no native build/install/run support, no scratch-mode scaffolding guidance). Distinct
+ * from `MobileFramework`, which only lists frameworks Harness actually drives.
+ */
+export const UNSUPPORTED_MOBILE_FRAMEWORKS = ['Cordova', 'Ionic'] as const;
+export type UnsupportedMobileFramework = (typeof UNSUPPORTED_MOBILE_FRAMEWORKS)[number];
+
+/** A Cordova/Ionic project found in the tree — Harness can inspect it but never orchestrates it. */
+export interface UnsupportedMobileProjectInfo {
+  /** Relative path from the project root ('.' for the root itself). */
+  path: string;
+  framework: UnsupportedMobileFramework;
+  /** Concrete file/dependency evidence found, for the UI warning and debugging. */
+  evidence: string[];
+}
+
+/**
+ * Freeform-text check for Cordova/Ionic/Capacitor mentions, shared between the New Project
+ * wizard (instant client-side feedback as the user types stack preferences) and scratch-mode
+ * Planner/agent guidance (same detection, same wording, no drift between the two).
+ */
+export function detectUnsupportedMobileFrameworkText(
+  text: string,
+): UnsupportedMobileFramework | null {
+  if (/\bcordova\b/i.test(text)) return 'Cordova';
+  if (/\bionic\b/i.test(text) || /\bcapacitor\b/i.test(text)) return 'Ionic';
+  return null;
+}
+
 export const MOBILE_PROJECT_TYPES = ['app', 'library', 'unknown'] as const;
 export type MobileProjectType = (typeof MOBILE_PROJECT_TYPES)[number];
 
@@ -337,6 +367,8 @@ export interface OnboardingReport {
   notes: string[];
   /** Mobile apps/packages found anywhere in the tree; absent when none were detected. */
   mobileProjects?: MobileProjectInfo[];
+  /** Cordova/Ionic projects found anywhere in the tree; absent when none were detected. */
+  unsupportedMobileProjects?: UnsupportedMobileProjectInfo[];
 }
 
 /** Where the old code of a rebuilt project lives (it is never modified). */

@@ -4,6 +4,7 @@ import type {
   MobileProjectInfo,
   MobileTargetPlatform,
   OnboardingReport,
+  UnsupportedMobileProjectInfo,
 } from '@ai-harness/shared';
 import { existsSync } from 'node:fs';
 import { opendir, readFile } from 'node:fs/promises';
@@ -518,6 +519,43 @@ async function reactNativeProjectInfo(
   };
 }
 
+/**
+ * Cordova/Ionic evidence at `dir` — never a single ambiguous keyword alone: Cordova needs its
+ * defining `config.xml` or an actual `cordova`/`cordova-*` dependency; Ionic needs the precise
+ * `@ionic/*` npm scope, or a `capacitor.config.*` file paired with an actual `@capacitor/*`
+ * dependency (so neither the file nor the dependency alone, which could be incidental, is
+ * enough on its own). Harness only ever warns about these — it never scaffolds or runs them.
+ */
+function detectUnsupportedMobileProject(
+  dir: string,
+  pkg: PackageJson | null,
+  fileSet: Set<string>,
+): UnsupportedMobileProjectInfo | null {
+  const deps = Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies });
+  const at = (name: string) => (dir === '.' ? name : `${dir}/${name}`);
+
+  const hasConfigXml = fileSet.has(at('config.xml'));
+  const cordovaDeps = deps.filter((d) => d === 'cordova' || d.startsWith('cordova-'));
+  if (hasConfigXml || cordovaDeps.length)
+    return {
+      path: dir,
+      framework: 'Cordova',
+      evidence: [...(hasConfigXml ? ['config.xml'] : []), ...cordovaDeps],
+    };
+
+  const ionicDeps = deps.filter((d) => d.startsWith('@ionic/'));
+  const capacitorDeps = deps.filter((d) => d.startsWith('@capacitor/'));
+  const hasCapacitorConfig = ['ts', 'js', 'json'].some((ext) => fileSet.has(at(`capacitor.config.${ext}`)));
+  if (ionicDeps.length || (hasCapacitorConfig && capacitorDeps.length))
+    return {
+      path: dir,
+      framework: 'Ionic',
+      evidence: [...ionicDeps, ...capacitorDeps, ...(hasCapacitorConfig ? ['capacitor.config'] : [])],
+    };
+
+  return null;
+}
+
 /** Build a depth-limited outline of the tree for prompts and the UI. */
 function outline(files: string[], maxDepth = 2, maxLines = 60): string {
   interface Node {
@@ -566,6 +604,7 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
   const frameworks = new Set<string>();
   const packageManagers: string[] = [];
   const mobileProjects: MobileProjectInfo[] = [];
+  const unsupportedMobileProjects: UnsupportedMobileProjectInfo[] = [];
   /** `ios`/`android` platform folders already owned by a Flutter/RN project (skip when scanning for nested apps). */
   const absorbedPrefixes: string[] = [];
   const commands: Partial<Record<CommandKey, DetectedCommand>> = {};
@@ -608,6 +647,9 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
         await reactNativeProjectInfo(root, tree, fileSet, '.', pkg, 'expo' in deps),
       );
       absorbPlatformFolders(absorbedPrefixes, '.');
+    } else {
+      const unsupported = detectUnsupportedMobileProject('.', pkg, fileSet);
+      if (unsupported) unsupportedMobileProjects.push(unsupported);
     }
 
     const r = runner(pm, {
@@ -661,6 +703,9 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
             await reactNativeProjectInfo(root, tree, fileSet, dir, sub, 'expo' in subDeps),
           );
           absorbPlatformFolders(absorbedPrefixes, dir);
+        } else {
+          const unsupported = detectUnsupportedMobileProject(dir, sub, fileSet);
+          if (unsupported) unsupportedMobileProjects.push(unsupported);
         }
       }
     }
@@ -1171,6 +1216,9 @@ export async function analyzeProject(root: string): Promise<OnboardingReport> {
     stats: { files: tree.files.length, dirs: tree.dirs, truncated: tree.truncated },
     notes,
     mobileProjects: mobileProjects.length ? mobileProjects : undefined,
+    unsupportedMobileProjects: unsupportedMobileProjects.length
+      ? unsupportedMobileProjects
+      : undefined,
   };
 }
 

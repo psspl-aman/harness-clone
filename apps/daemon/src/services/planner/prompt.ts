@@ -69,7 +69,7 @@ function codebaseBlock(
   r: OnboardingReport | null,
   project?: { origin: ProjectOrigin; stackPreferences: string | null },
 ): string {
-  const mobileHint = mobileGuidanceBlock(r?.mobileProjects, project);
+  const mobileHint = mobileGuidanceBlock(r?.mobileProjects, project, r?.unsupportedMobileProjects);
   if (!r) return ['(not analysed yet)', mobileHint].filter(Boolean).join('\n');
   if (r.stats.files === 0 || r.notes.some((n) => n.includes('folder is empty')))
     return ['The repository is empty. The first tasks must scaffold the project.', mobileHint]

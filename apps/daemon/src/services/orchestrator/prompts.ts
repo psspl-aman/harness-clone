@@ -5,6 +5,7 @@ import type {
   ProjectOrigin,
   TaskDiffDto,
   TaskDto,
+  UnsupportedMobileProjectInfo,
 } from '@ai-harness/shared';
 import { legacyInstructions } from '../legacy';
 import { mobileGuidanceBlock } from '../mobile/prompt-context';
@@ -19,6 +20,7 @@ export interface RoleContext {
     commands: Record<string, string | null | undefined>;
     conventions: string[];
     mobileProjects?: MobileProjectInfo[];
+    unsupportedMobileProjects?: UnsupportedMobileProjectInfo[];
     /** Rebuild projects only: the old code being replaced. */
     legacy?: LegacyCodebase | null;
   };
@@ -62,6 +64,7 @@ function contextBlock(ctx: RoleContext): string {
       ctx.project.origin
         ? { origin: ctx.project.origin, stackPreferences: ctx.project.stackPreferences ?? null }
         : undefined,
+      ctx.project.unsupportedMobileProjects,
     ),
     ctx.project.legacy ? `## Old codebase\n${legacyInstructions(ctx.project.legacy)}` : '',
     `## Project memory\n${memoryBlock(ctx)}`,

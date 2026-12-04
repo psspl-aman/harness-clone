@@ -1,4 +1,4 @@
-import type { MobileProjectInfo, TaskDto } from '@ai-harness/shared';
+import type { MobileProjectInfo, TaskDto, UnsupportedMobileProjectInfo } from '@ai-harness/shared';
 import { describe, expect, it } from 'vitest';
 import { developerPrompt, type RoleContext } from '../src/services/orchestrator/prompts';
 import { buildPlannerPrompt, type PlannerContext } from '../src/services/planner/prompt';
@@ -10,6 +10,15 @@ const mobile = (over: Partial<MobileProjectInfo>): MobileProjectInfo => ({
   projectType: 'app',
   targetPlatforms: ['android'],
   targetPlatformsVerified: true,
+  ...over,
+});
+
+const unsupportedMobile = (
+  over: Partial<UnsupportedMobileProjectInfo> = {},
+): UnsupportedMobileProjectInfo => ({
+  path: '.',
+  framework: 'Cordova',
+  evidence: ['config.xml'],
   ...over,
 });
 
@@ -115,6 +124,120 @@ describe('mobileGuidanceBlock', () => {
     expect(resolved).toContain('## Mobile project: Flutter (app)');
     expect(resolved).not.toContain('React Native');
   });
+
+  it('distinguishes Expo Managed from Expo Prebuilt scratch guidance, falling back to the generic note otherwise', () => {
+    const managed = mobileGuidanceBlock([], {
+      origin: 'scratch',
+      stackPreferences: 'Expo (Managed)',
+    });
+    expect(managed).toContain('managed Expo app');
+    expect(managed).toContain('do NOT generate native');
+    expect(managed).not.toContain('scaffold native Android and iOS projects');
+
+    const prebuilt = mobileGuidanceBlock([], {
+      origin: 'scratch',
+      stackPreferences: 'Expo (Prebuilt)',
+    });
+    expect(prebuilt).toContain('prebuilt/bare Expo app');
+    expect(prebuilt).toContain('scaffold native Android and iOS projects');
+    expect(prebuilt).not.toContain('do NOT generate native');
+
+    // Alternate phrasing a user might type by hand, not just the wizard's own chip labels.
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'managed Expo app' }),
+    ).toContain('do NOT generate native');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'bare Expo workflow' }),
+    ).toContain('scaffold native Android and iOS projects');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Expo prebuild' }),
+    ).toContain('scaffold native Android and iOS projects');
+
+    // Plain "Expo" with neither qualifier still falls through to the generic, pre-existing note.
+    const generic = mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Expo SDK 51' });
+    expect(generic).toContain('If local native Android execution is needed');
+    expect(generic).not.toContain('do NOT generate native');
+    expect(generic).not.toContain('scaffold native Android and iOS projects');
+  });
+
+  it('gives every wizard mobile-stack-chip label its own distinct, correct guidance', () => {
+    const cases: [stackPreferences: string, expectedSubstring: string][] = [
+      ['Android (Kotlin / Jetpack Compose)', 'gradlew'],
+      ['iOS (Swift / SwiftUI)', 'shared Xcode scheme'],
+      ['Flutter', 'flutter` CLI'],
+      ['React Native', 'committed Gradle wrapper'],
+      ['Expo (Managed)', 'do NOT generate native'],
+      ['Expo (Prebuilt)', 'scaffold native Android and iOS projects'],
+    ];
+    for (const [stackPreferences, expected] of cases) {
+      expect(mobileGuidanceBlock([], { origin: 'scratch', stackPreferences })).toContain(expected);
+    }
+  });
+
+  it('recognizes Jetpack Compose and SwiftUI as synonyms for Android and iOS respectively', () => {
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Jetpack Compose' }),
+    ).toContain('gradlew');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'SwiftUI' }),
+    ).toContain('shared Xcode scheme');
+  });
+
+  it('warns instead of scaffolding for a Cordova/Ionic stack preference, and never substitutes a supported framework', () => {
+    const cordova = mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Cordova' });
+    expect(cordova).toContain('## Mobile project: Cordova (unsupported)');
+    expect(cordova).toContain('currently unsupported by Harness mobile orchestration');
+    expect(cordova).toContain('Do not silently substitute React Native, Expo or Flutter');
+    expect(cordova).toContain('Do not claim or imply native build/install/run capability');
+    expect(cordova).toContain('ask whether they want to use a supported alternative');
+    // Never the actual guidance for a real supported framework.
+    expect(cordova).not.toContain('Gradle wrapper');
+    expect(cordova).not.toContain('flutter` CLI');
+    expect(cordova).not.toContain('expo prebuild');
+
+    const ionic = mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Ionic' });
+    expect(ionic).toContain('## Mobile project: Ionic (unsupported)');
+    expect(ionic).toContain('Do not silently substitute React Native, Expo or Flutter');
+
+    const ionicCapacitor = mobileGuidanceBlock([], {
+      origin: 'scratch',
+      stackPreferences: 'Ionic + Capacitor',
+    });
+    expect(ionicCapacitor).toContain('## Mobile project: Ionic (unsupported)');
+
+    // Bare Capacitor (no Ionic keyword) is also treated as the Ionic/Capacitor hybrid case.
+    const capacitorOnly = mobileGuidanceBlock([], {
+      origin: 'scratch',
+      stackPreferences: 'Capacitor',
+    });
+    expect(capacitorOnly).toContain('## Mobile project: Ionic (unsupported)');
+  });
+
+  it('warns for a real detected Cordova/Ionic project instead of falling through as a generic web project', () => {
+    const cordova = mobileGuidanceBlock([], undefined, [unsupportedMobile({ framework: 'Cordova' })]);
+    expect(cordova).toContain('## Mobile project: Cordova (unsupported)');
+    expect(cordova).toContain('Do not silently substitute React Native, Expo or Flutter');
+
+    const ionic = mobileGuidanceBlock([], undefined, [unsupportedMobile({ framework: 'Ionic' })]);
+    expect(ionic).toContain('## Mobile project: Ionic (unsupported)');
+
+    // A nested (non-root) unsupported project doesn't speak for the whole repo.
+    expect(
+      mobileGuidanceBlock([], undefined, [unsupportedMobile({ path: 'apps/legacy-app' })]),
+    ).toBe('');
+  });
+
+  it('does not warn for an ordinary web stack, and existing supported-framework behavior is unaffected by the new parameter', () => {
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Next.js + Tailwind' }),
+    ).toBe('');
+    expect(
+      mobileGuidanceBlock([mobile({ framework: 'Android', projectType: 'app' })], undefined, []),
+    ).toContain('## Mobile project: Android (app)');
+    expect(
+      mobileGuidanceBlock([mobile({ framework: 'Android', projectType: 'app' })], undefined, undefined),
+    ).toContain('## Mobile project: Android (app)');
+  });
 });
 
 function task(over: Partial<TaskDto> = {}): TaskDto {
@@ -208,6 +331,32 @@ describe('orchestrator prompts — mobile awareness', () => {
     expect(out).toContain('## Mobile project: React Native (app, planned from stack preferences)');
     expect(out).toContain('Gradle wrapper');
   });
+
+  it('warns the Developer about an unsupported Cordova/Ionic project instead of silently substituting a supported one', () => {
+    const scratchIonicCtx: RoleContext = {
+      ...roleContext([]),
+      project: {
+        ...roleContext([]).project,
+        origin: 'scratch',
+        stackPreferences: 'Ionic + Capacitor',
+      },
+    };
+    const scratchOut = developerPrompt(scratchIonicCtx);
+    expect(scratchOut).toContain('## Mobile project: Ionic (unsupported)');
+    expect(scratchOut).toContain('Do not silently substitute React Native, Expo or Flutter');
+    expect(scratchOut).not.toContain('Gradle wrapper');
+
+    const realCordovaCtx: RoleContext = {
+      ...roleContext([]),
+      project: {
+        ...roleContext([]).project,
+        unsupportedMobileProjects: [unsupportedMobile({ framework: 'Cordova' })],
+      },
+    };
+    const realOut = developerPrompt(realCordovaCtx);
+    expect(realOut).toContain('## Mobile project: Cordova (unsupported)');
+    expect(realOut).not.toContain('flutter` CLI');
+  });
 });
 
 function plannerContext(mobileProjects?: MobileProjectInfo[]): PlannerContext {
@@ -298,5 +447,24 @@ describe('planner prompt — mobile awareness', () => {
     rebuildFlutter.project.stackPreferences = 'Flutter';
     rebuildFlutter.report = null;
     expect(buildPlannerPrompt(rebuildFlutter)).toContain('## Mobile project: Flutter (app, planned from stack preferences)');
+  });
+
+  it('warns the Planner about an unsupported Cordova/Ionic project instead of silently substituting a supported one', () => {
+    const scratchCordova = plannerContext(undefined);
+    scratchCordova.project.origin = 'scratch';
+    scratchCordova.project.stackPreferences = 'Cordova';
+    const scratchOut = buildPlannerPrompt(scratchCordova);
+    expect(scratchOut).toContain('## Mobile project: Cordova (unsupported)');
+    expect(scratchOut).toContain('Do not silently substitute React Native, Expo or Flutter');
+    expect(scratchOut).not.toContain('Gradle wrapper');
+
+    const realIonic = plannerContext(undefined);
+    realIonic.report = {
+      ...realIonic.report!,
+      unsupportedMobileProjects: [unsupportedMobile({ framework: 'Ionic' })],
+    } as unknown as PlannerContext['report'];
+    const realOut = buildPlannerPrompt(realIonic);
+    expect(realOut).toContain('## Mobile project: Ionic (unsupported)');
+    expect(realOut).not.toContain('expo prebuild');
   });
 });

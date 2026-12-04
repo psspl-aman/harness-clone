@@ -4,6 +4,7 @@ import {
   AGENT_ROLES,
   cheapModelFor,
   cheapRouting,
+  detectUnsupportedMobileFrameworkText,
   type Effort,
   type ProjectDetail,
   type RoleEngines,
@@ -101,6 +102,28 @@ function OnboardingBanner({ project, onRetry }: { project: ProjectDetail; onRetr
     );
   }
   return null;
+}
+
+/** Cordova/Ionic: Harness can inspect these but never orchestrates them — warn, never block. */
+function UnsupportedMobileBanner({ project }: { project: ProjectDetail }) {
+  const detected = project.onboardingReport?.unsupportedMobileProjects?.[0]?.framework;
+  const fromStack = detected
+    ? null
+    : detectUnsupportedMobileFrameworkText(project.stackPreferences ?? '');
+  const framework = detected ?? fromStack;
+  if (!framework) return null;
+  return (
+    <div
+      role="alert"
+      className="bg-warning/10 text-warning border-warning/20 flex items-center gap-3 rounded-xl border px-4 py-3 text-sm"
+    >
+      <AlertTriangle className="size-4 shrink-0" />
+      <span>
+        {framework} mobile orchestration is not currently supported. Harness can inspect the
+        project, but native mobile build, install and run workflows are unavailable.
+      </span>
+    </div>
+  );
 }
 
 function EnginesCard({ project }: { project: ProjectDetail }) {
@@ -375,6 +398,7 @@ export function ProjectOverview({ project: p }: { project: ProjectDetail }) {
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 md:p-6">
       <OnboardingBanner project={p} onRetry={() => analyze.mutate()} />
+      <UnsupportedMobileBanner project={p} />
       {p.stackPreferences && (
         <Section title="Stack preferences">
           <p className="text-sm whitespace-pre-wrap">{p.stackPreferences}</p>

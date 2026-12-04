@@ -1959,6 +1959,7 @@ export class Orchestrator {
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
         mobileProjects: project.onboardingReport?.mobileProjects,
+        unsupportedMobileProjects: project.onboardingReport?.unsupportedMobileProjects,
         legacy: project.legacy ?? null,
       },
       memory,

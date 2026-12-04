@@ -822,3 +822,114 @@ describe('mobile project detection', () => {
     });
   });
 });
+
+describe('unsupported mobile project detection', () => {
+  it('detects a real Cordova project via config.xml and cordova dependencies', async () => {
+    const dir = fixture({
+      'config.xml':
+        '<?xml version="1.0" encoding="UTF-8"?><widget id="com.example.app" version="1.0.0"></widget>',
+      'package.json': JSON.stringify({
+        dependencies: { cordova: '^11.0.0', 'cordova-android': '^12.0.0' },
+      }),
+      'www/index.html': '<html></html>',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects).toBeUndefined();
+    expect(r.unsupportedMobileProjects).toEqual([
+      {
+        path: '.',
+        framework: 'Cordova',
+        evidence: expect.arrayContaining(['config.xml', 'cordova', 'cordova-android']),
+      },
+    ]);
+  });
+
+  it('detects a real Ionic project via @ionic/* and capacitor.config + @capacitor/* dependencies', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        dependencies: {
+          '@ionic/angular': '^7.0.0',
+          '@capacitor/core': '^5.0.0',
+          '@capacitor/android': '^5.0.0',
+        },
+      }),
+      'capacitor.config.ts': 'export default { appId: "com.example.app" };',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects).toBeUndefined();
+    expect(r.unsupportedMobileProjects).toEqual([
+      {
+        path: '.',
+        framework: 'Ionic',
+        evidence: expect.arrayContaining([
+          '@ionic/angular',
+          '@capacitor/core',
+          '@capacitor/android',
+          'capacitor.config',
+        ]),
+      },
+    ]);
+  });
+
+  it('detects a nested Ionic workspace package separately from the root', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        packageManager: 'pnpm@10.0.0',
+        workspaces: ['apps/*'],
+        dependencies: { next: '16' },
+      }),
+      'pnpm-workspace.yaml': 'packages:\n  - "apps/*"\n',
+      'pnpm-lock.yaml': '',
+      'apps/web/package.json': JSON.stringify({ dependencies: { next: '16' } }),
+      'apps/mobile-app/package.json': JSON.stringify({
+        dependencies: { '@ionic/react': '^7.0.0' },
+      }),
+    });
+    const r = await analyzeProject(dir);
+    expect(r.unsupportedMobileProjects).toEqual([
+      {
+        path: 'apps/mobile-app',
+        framework: 'Ionic',
+        evidence: expect.arrayContaining(['@ionic/react']),
+      },
+    ]);
+  });
+
+  it('does not flag an ordinary React/Vite web project', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        dependencies: { react: '19', 'react-dom': '19' },
+        devDependencies: { vite: '6' },
+      }),
+      'src/main.tsx': 'export {}',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.unsupportedMobileProjects).toBeUndefined();
+  });
+
+  it('does not flag a single ambiguous signal alone: a bare @capacitor dependency without capacitor.config, or the config file without any capacitor dependency', async () => {
+    const depOnly = await analyzeProject(
+      fixture({
+        'package.json': JSON.stringify({ dependencies: { '@capacitor/core': '^5.0.0' } }),
+      }),
+    );
+    expect(depOnly.unsupportedMobileProjects).toBeUndefined();
+
+    const configOnly = await analyzeProject(
+      fixture({
+        'package.json': JSON.stringify({ dependencies: { react: '19' } }),
+        'capacitor.config.ts': 'export default {};',
+      }),
+    );
+    expect(configOnly.unsupportedMobileProjects).toBeUndefined();
+  });
+
+  it('leaves existing supported React Native/Expo detection unaffected', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({ dependencies: { 'react-native': '0.74.0' } }),
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects?.[0]).toMatchObject({ path: '.', framework: 'React Native' });
+    expect(r.unsupportedMobileProjects).toBeUndefined();
+  });
+});
