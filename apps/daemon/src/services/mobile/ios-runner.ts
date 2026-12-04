@@ -86,18 +86,18 @@ export const IOS_STRATEGY: RunnerStrategy = {
     const plan = await resolveBuildPlan(ctx.localPath, module.value);
     if (!plan.ok) return { error: plan.error };
 
-    if (target.kind === 'simulator')
-      return { command: buildCommandFor(plan.value, device.id), cwd: null };
+    if (target.kind === 'simulator') {
+      const built = buildCommandFor(plan.value, device.id);
+      return { command: built.command, exec: built.exec, cwd: null };
+    }
     const signing = physicalSigningConfig();
     if (!signing.ok) return { error: signing.error };
     const problem = await physicalDevicePreflight(device.id);
     if (problem) return { error: problem };
     const resolved = await resolveSigningIdentifiers(plan.value, signing.value);
     if (!resolved.ok) return { error: resolved.error };
-    return {
-      command: buildCommandForPhysicalDevice(plan.value, target.udid, resolved.value),
-      cwd: null,
-    };
+    const built = buildCommandForPhysicalDevice(plan.value, target.udid, resolved.value);
+    return { command: built.command, exec: built.exec, cwd: null };
   },
 
   async afterBuild(ctx: RunnerContext, device: RunDeviceDto) {

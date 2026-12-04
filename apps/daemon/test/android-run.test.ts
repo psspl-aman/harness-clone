@@ -217,7 +217,25 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
 
   it('refuses a device id with shell metacharacters before it ever reaches a command line', async () => {
     await t.ctx.projects.runOnboarding(projectId);
-    const r = await start({ id: 'x; rm -rf /', name: 'Evil', kind: 'android' });
+    // HTTP 400 alone doesn't prove the id never reached a command line — assert no subprocess
+    // ran at all: Gradle never built the apk, and adb was never invoked.
+    fakeGradlewBuildsApk(0);
+    const adbLog = join(root, 'adb.log');
+    fakeBin(join(sdk, 'platform-tools'), 'adb', `echo "$*" >> "${adbLog}"`);
+    const r = await start({ id: 'x; touch /tmp/pwned-android-device-id; echo', name: 'Evil', kind: 'android' });
     expect(r.statusCode).toBe(400);
+    const fs = await import('node:fs/promises');
+    expect(
+      await fs.access(apkOut()).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
+    expect(
+      await fs.access(adbLog).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
   });
 });

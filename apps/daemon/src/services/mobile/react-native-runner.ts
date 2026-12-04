@@ -77,8 +77,10 @@ export const REACT_NATIVE_STRATEGY: RunnerStrategy = {
       const plan = await resolveBuildPlan(ctx.localPath, iosModule.value);
       if (!plan.ok) return { error: plan.error };
       const metro = await metroExtraService(projectDir, rn.value);
+      const built = iosBuildCommandFor(plan.value, device.id);
       return {
-        command: iosBuildCommandFor(plan.value, device.id),
+        command: built.command,
+        exec: built.exec,
         cwd: join(ctx.localPath, iosModule.value.path),
         extraServices: [metro],
       };

@@ -63,6 +63,10 @@ const RESERVED = new Set([4317, 4318]);
 const SETTLE_MS = 4000;
 const MAIN_SERVICE = /^(web|frontend|front|client|ui|app|site|www)$/i;
 
+/** `definitions()`'s internal service shape — `ProjectServiceDto` plus the optional, never
+ *  publicly-exposed `exec` a native-build strategy can attach (see `ServiceState.exec`). */
+type ServiceDef = ProjectServiceDto & { exec?: { command: string; args: string[] } };
+
 interface ServiceState extends ServiceRunDto {
   stopping: boolean;
   /** Whether this service's terminal has ever actually exited — independent of `status`, which
@@ -71,6 +75,10 @@ interface ServiceState extends ServiceRunDto {
    *  a terminal exits, no further `terminal.exit` event will ever arrive for it, so `stop()`
    *  reads this instead of waiting on one that can't come. */
   terminalExited: boolean;
+  /** When a strategy supplies it (iOS's xcodebuild invocation): the real argv `command` is
+   *  actually spawned with, bypassing the shell entirely — `command` stays a display-only
+   *  preview. Never exposed in the public DTO. */
+  exec: { command: string; args: string[] } | null;
 }
 
 /** A server waiting to start, with its resolved folder. */
@@ -217,7 +225,7 @@ export class RunService {
     this.project(projectId);
     const r = this.runs.get(projectId);
     const services: ServiceRunDto[] = (r?.services ?? []).map(
-      ({ stopping: _s, terminalExited: _te, ...dto }) => dto,
+      ({ stopping: _s, terminalExited: _te, exec: _ex, ...dto }) => dto,
     );
     const has = (st: ProcessStatus) => services.some((s) => s.status === st);
     const status: ProcessStatus = has('starting')
@@ -260,7 +268,7 @@ export class RunService {
     p: typeof projects.$inferSelect,
     device: RunDeviceDto | null,
   ): Promise<{
-    defs: ProjectServiceDto[];
+    defs: ServiceDef[];
     strategy: RunnerStrategy | null;
     extraServices: ExtraServiceDef[];
   }> {
@@ -273,7 +281,7 @@ export class RunService {
         const extraServices = result.extraServices ?? [];
         return {
           defs: [
-            { name: 'app', command: result.command, cwd: result.cwd, port: null },
+            { name: 'app', command: result.command, cwd: result.cwd, port: null, exec: result.exec },
             ...extraServices.map((e) => ({
               name: e.name,
               command: e.command,
@@ -365,6 +373,7 @@ export class RunService {
         error: busy[i] ?? null,
         stopping: false,
         terminalExited: false,
+        exec: d.exec ?? null,
       };
       run.services.push(s);
       if (s.error) {
@@ -575,11 +584,20 @@ export class RunService {
     const multi = run.services.length > 1;
     for (const { s, cwd } of launches) {
       s.startedAt = Date.now();
-      const term = this.spawn(p, 'run', s.command, {
-        cwd,
-        title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
-        env: s.port ? { PORT: String(s.port) } : {},
-      });
+      // `s.exec`, when a strategy supplied it, is run directly as argv — `s.command` stays the
+      // display text shown in the UI either way (see `ServiceState.exec`).
+      const term = s.exec
+        ? this.spawn(p, 'run', s.exec.command, {
+            cwd,
+            title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
+            env: s.port ? { PORT: String(s.port) } : {},
+            argv: s.exec.args,
+          })
+        : this.spawn(p, 'run', s.command, {
+            cwd,
+            title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
+            env: s.port ? { PORT: String(s.port) } : {},
+          });
       s.terminalId = term.id;
       const extra = run.extraServices.find((e) => e.name === s.name);
       if (extra) {
@@ -669,9 +687,11 @@ export class RunService {
     p: typeof projects.$inferSelect,
     kind: RunKind,
     command: string,
-    opts: { cwd?: string; title?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string; title?: string; env?: Record<string, string>; argv?: string[] } = {},
   ): TerminalInfo {
-    const sh = shellCommand(command);
+    // `argv`, when given, is run directly — `command` is the executable itself, never shell
+    // text, so nothing in it (or in any of `argv`) is ever interpreted by a shell.
+    const sh = opts.argv ? { file: command, args: opts.argv } : shellCommand(command);
     return this.terminals.create({
       kind: 'run',
       title: opts.title ?? TITLES[kind],

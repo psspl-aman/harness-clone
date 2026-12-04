@@ -871,8 +871,13 @@ export class GitManager {
   }
 
   private gitError(op: string, r: Git): AppError {
+    // The comprehensive redactor (known secrets + credential-shape patterns) runs first, so any
+    // secret beyond the connected GitHub token — an embedded-credential remote URL, an SSH key
+    // reference, a leaked env var — is caught too; `github.redact` then still runs as a second,
+    // defense-in-depth pass scoped to the one token it alone knows about.
+    const raw = `${r.err}\n${r.out}`;
     const text = this.d.github
-      .redact(`${r.err}\n${r.out}`)
+      .redact(this.d.redact ? this.d.redact(raw) : raw)
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith('hint:'))

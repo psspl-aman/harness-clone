@@ -318,6 +318,25 @@ describe('git tab', () => {
     expect(r.body.overview.current).toBe('feature/remote');
   });
 
+  it('redacts a non-GitHub credential-shaped secret from a failed git subprocess', () => {
+    // gitError() must run the comprehensive redactor (known secrets + all credential-shape
+    // patterns), not just the GitHub-token-specific one. Exercised directly against the real,
+    // fully-wired GitManager instance (same `redact`/`github.redact` as production) with a
+    // synthetic subprocess result — git's own stderr formatting varies too much across
+    // platforms/versions to reliably keep an injected secret within the last 3 lines gitError()
+    // keeps, so this isolates the one thing the fix actually changed.
+    const gm = t.ctx.git as unknown as {
+      gitError: (op: string, r: { code: number; out: string; err: string }) => { message: string };
+    };
+    const err = gm.gitError('fetch', {
+      code: 128,
+      err: 'fatal: authentication failed: token AKIAABCDEFGHIJKLMNOP rejected', // gforge:allow — fake AWS key shape for the test
+      out: '',
+    });
+    expect(err.message).not.toContain('AKIAABCDEFGHIJKLMNOP');
+    expect(err.message).toContain('[REDACTED]');
+  });
+
   it('makes the first commit of an empty repository without dependencies or secrets', async () => {
     const dir = repo();
     const empty = tempDir('af-empty-');

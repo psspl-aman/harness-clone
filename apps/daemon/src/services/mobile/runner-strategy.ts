@@ -66,12 +66,25 @@ export interface RunnerStrategy {
    * The build command to run in a terminal for `device`, or a structured, actionable error
    * if the project/device combination can't be resolved unambiguously (no module, several
    * modules, no wrapper, wrong device kind, …) — never a guess.
+   *
+   * `command` is always a human-readable preview, shown as-is in the UI. A strategy whose
+   * command embeds values it can't fully trust to be shell-safe (a filesystem path, a scheme
+   * name, anything not itself drawn from a fixed, known-safe vocabulary) should also return
+   * `exec` — the same invocation as real argv, run directly with no shell involved. RunService
+   * uses `exec` for actual execution whenever present, falling back to shell-parsing `command`
+   * only when a strategy omits it.
    */
   buildCommandForDevice?(
     ctx: RunnerContext,
     device: RunDeviceDto,
   ): Promise<
-    { command: string; cwd: string | null; extraServices?: ExtraServiceDef[] } | { error: string }
+    | {
+        command: string;
+        cwd: string | null;
+        exec?: { command: string; args: string[] };
+        extraServices?: ExtraServiceDef[];
+      }
+    | { error: string }
   >;
   /**
    * Called once the build terminal for `device` exits with code 0: installs and launches the

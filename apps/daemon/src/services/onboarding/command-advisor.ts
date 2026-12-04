@@ -662,10 +662,13 @@ export function parseSuggestion(
       );
     out.notes = out.notes.slice(0, 10);
   }
-  // A single service is just the run command.
-  if (out.services.length === 1) {
-    const s = out.services[0]!;
-    out.run ??= s.cwd ? `cd ${JSON.stringify(s.cwd)} && ${s.command}` : s.command;
+  // A single, root-level service is just the run command. One with its own working
+  // directory stays a structured service instead — run-service.ts spawns it with that
+  // `cwd` as a real process option (the same path a multi-service project already uses),
+  // rather than flattening it into a shell string (`cd <dir> && …`), which has no safe,
+  // injection-proof way to quote an arbitrary directory name.
+  if (out.services.length === 1 && !out.services[0]!.cwd) {
+    out.run ??= out.services[0]!.command;
     out.services = [];
   }
   const names = new Set<string>();

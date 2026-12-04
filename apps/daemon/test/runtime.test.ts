@@ -604,11 +604,11 @@ describe('command suggestions', () => {
     expect(sentPrompt).not.toContain('testDebugUnitTest');
   });
 
-  it('turns a lone service into the run command and reports unusable answers', () => {
+  it('turns a lone root-level service into the run command and reports unusable answers', () => {
     const one = parseSuggestion(
-      '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":"web","port":5173}]}\n```',
+      '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":null,"port":5173}]}\n```',
     );
-    expect(one).toMatchObject({ ok: true, data: { run: 'cd "web" && npm run dev', services: [] } });
+    expect(one).toMatchObject({ ok: true, data: { run: 'npm run dev', services: [] } });
     const fixed = parseSuggestion(
       '{"services":[{"name":"web","command":"vite","cwd":"./"},{"name":"api","command":"node .","cwd":"shop/api"}]}',
       (c) => (c === 'shop/api' ? 'api' : null),
@@ -629,6 +629,28 @@ describe('command suggestions', () => {
     expect(parseSuggestion('{"services":[{"name":"a/b","command":"x"}]}')).toMatchObject({
       ok: false,
     });
+  });
+
+  it('keeps a lone service with its own working directory structured, never flattened into shell text', () => {
+    // Previously this was collapsed into `run: 'cd "web" && npm run dev'` — a shell string later
+    // run via `bash -lc`. A `cwd` isn't shell-escaped anywhere in this pipeline (only checked for
+    // path traversal), so a value containing shell metacharacters could break out of the `cd`
+    // and run arbitrary commands. It now stays a real service instead: run-service.ts spawns it
+    // with `cwd` as a structured process option, the same path a multi-service project already
+    // uses, so there is nothing for a shell to ever interpret.
+    const evil = '$(touch pwned)`id`; rm -rf /tmp/x';
+    const one = parseSuggestion(
+      JSON.stringify({
+        run: null,
+        services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }],
+      }),
+    );
+    expect(one).toMatchObject({
+      ok: true,
+      data: { run: null, services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }] },
+    });
+    // The evil value survives intact — never interpolated into `run` at all.
+    expect(JSON.stringify(one)).not.toContain('cd ');
   });
 });
 

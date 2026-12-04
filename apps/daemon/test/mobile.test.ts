@@ -222,9 +222,23 @@ describe.skipIf(process.platform === 'win32')('running a Flutter app on a device
     const r = await start({ device: { id: 'emulator-5554', name: 'Pixel', kind: 'android' } });
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toContain('flutter run');
-    // A device id with shell metacharacters never reaches a command line.
-    const bad = await start({ device: { id: 'x; rm -rf /', name: 'Evil', kind: 'android' } });
+  });
+
+  it('refuses a device id with shell metacharacters before it ever reaches a command line', async () => {
+    // HTTP 400 alone doesn't prove the id never reached a command line — the default
+    // `commands.run` here is a real `flutter run`, so if the id ever reached `withDevice()` it
+    // would actually invoke the fake `fvm` binary below.
+    const log = join(root, 'fvm.log');
+    writeFileSync(
+      join(root, 'bin', 'fvm'),
+      `#!/bin/sh\necho "args: $*" >> "${log}"\n`,
+      { mode: 0o755 },
+    );
+    const bad = await start({
+      device: { id: 'x; touch /tmp/pwned-flutter-device-id; echo', name: 'Evil', kind: 'android' },
+    });
     expect(bad.statusCode).toBe(400);
+    expect(existsSync(log)).toBe(false);
   });
 
   it('refuses a device for a project that matches no registered strategy at all', async () => {

@@ -185,9 +185,22 @@ describe.skipIf(process.platform === 'win32')('running React Native / Expo on a 
 
   it('refuses a device id with shell metacharacters before it ever reaches a command line', async () => {
     writeBareReactNative();
+    // HTTP 400 alone doesn't prove the id never reached a command line — give gradlew a side
+    // effect and confirm it never ran.
+    const marker = join(repo, 'gradlew-ran');
+    writeFileSync(
+      join(repo, 'android', 'gradlew'),
+      `#!/bin/sh\ntouch "${marker}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
     await t.ctx.projects.runOnboarding(projectId);
-    const r = await start({ id: 'x; rm -rf /', name: 'Evil', kind: 'android' });
+    const r = await start({
+      id: 'x; touch /tmp/pwned-rn-device-id; echo',
+      name: 'Evil',
+      kind: 'android',
+    });
     expect(r.statusCode).toBe(400);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

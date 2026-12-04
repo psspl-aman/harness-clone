@@ -241,7 +241,8 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       configuration: 'Debug',
       derivedDataPath: '/tmp/dd',
     };
-    const cmd = buildCommandFor(plan, 'AAAA1111-0000-0000-0000-000000000000');
+    const built = buildCommandFor(plan, 'AAAA1111-0000-0000-0000-000000000000');
+    const cmd = built.command;
     expect(cmd).toContain('-project "/tmp/App.xcodeproj"');
     expect(cmd).toContain('-scheme "App"');
     expect(cmd).toContain('-configuration Debug');
@@ -249,6 +250,47 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       '-destination "platform=iOS Simulator,id=AAAA1111-0000-0000-0000-000000000000"',
     );
     expect(cmd).toContain('-derivedDataPath "/tmp/dd"');
+    // The real invocation is structured argv, never shell text — a workspace/project path or
+    // scheme name containing shell metacharacters can't be interpreted, since no shell runs it.
+    expect(built.exec).toEqual({
+      command: 'xcodebuild',
+      args: [
+        '-project',
+        '/tmp/App.xcodeproj',
+        '-scheme',
+        'App',
+        '-configuration',
+        'Debug',
+        '-destination',
+        'platform=iOS Simulator,id=AAAA1111-0000-0000-0000-000000000000',
+        '-derivedDataPath',
+        '/tmp/dd',
+        'build',
+      ],
+    });
+  });
+
+  it('never lets a workspace/project path or scheme name reach a shell, even with shell metacharacters', async () => {
+    const evil = '$(touch /tmp/pwned)`id`; rm -rf /tmp/x';
+    const plan = {
+      target: { file: `/tmp/${evil}.xcodeproj`, kind: 'project' as const },
+      scheme: evil,
+      configuration: 'Debug',
+      derivedDataPath: '/tmp/dd',
+    };
+    const built = buildCommandFor(plan, 'AAAA1111-0000-0000-0000-000000000000');
+    // The payload survives untouched as single, literal argv elements — never split, never
+    // substituted, because `exec.args` is passed straight to a structured spawn, no shell.
+    expect(built.exec.args).toContain(`/tmp/${evil}.xcodeproj`);
+    expect(built.exec.args).toContain(evil);
+    const physical = buildCommandForPhysicalDevice(plan, '00008150-001660320207801C', {
+      developmentTeam: evil,
+      bundleIdentifier: evil,
+    });
+    expect(physical.exec.args).toContain(`/tmp/${evil}.xcodeproj`);
+    expect(physical.exec.args).toContain(evil);
+    expect(physical.exec.args).toContain(`DEVELOPMENT_TEAM=${evil}`);
+    expect(physical.exec.args).toContain(`PRODUCT_BUNDLE_IDENTIFIER=${evil}`);
   });
 
   describe('listSimulators / isKnownSimulator', () => {
@@ -655,10 +697,11 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
         configuration: 'Debug',
         derivedDataPath: '/tmp/dd',
       };
-      const cmd = buildCommandForPhysicalDevice(plan, PHYSICAL_UDID, {
+      const built = buildCommandForPhysicalDevice(plan, PHYSICAL_UDID, {
         developmentTeam: 'ZUAXG9X8S4',
         bundleIdentifier: 'com.psspl.AIHarness',
       });
+      const cmd = built.command;
       expect(cmd).toContain(`-destination "platform=iOS,id=${PHYSICAL_UDID}"`);
       expect(cmd).toContain('-allowProvisioningUpdates');
       expect(cmd).toContain('CODE_SIGN_STYLE=Automatic');
@@ -666,6 +709,18 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       expect(cmd).toContain('PRODUCT_BUNDLE_IDENTIFIER=com.psspl.AIHarness');
       // Never the simulator's destination syntax.
       expect(cmd).not.toContain('iOS Simulator');
+      // Structured argv again, including the xcodebuild KEY=VALUE build-setting overrides —
+      // each is one argv element, never shell-interpolated.
+      expect(built.exec.args).toEqual(
+        expect.arrayContaining([
+          '-destination',
+          `platform=iOS,id=${PHYSICAL_UDID}`,
+          '-allowProvisioningUpdates',
+          'CODE_SIGN_STYLE=Automatic',
+          'DEVELOPMENT_TEAM=ZUAXG9X8S4',
+          'PRODUCT_BUNDLE_IDENTIFIER=com.psspl.AIHarness',
+        ]),
+      );
     });
 
     describe('resolveSigningIdentifiers (never overriding an arbitrary project’s own bundle id or signing team)', () => {

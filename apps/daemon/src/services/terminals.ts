@@ -14,6 +14,43 @@ import { isWindows, ptyCommand } from '../lib/platform';
 const SCROLLBACK_BYTES = 256 * 1024;
 const FLUSH_MS = 16;
 const MAX_EXITED = 20;
+/**
+ * How much already-redacted trailing output a session holds back before committing it to
+ * scrollback/broadcast — large enough to reassemble any short, single-line secret (a token,
+ * password or key value) that a pty happened to split across two separate `onData` chunks,
+ * small enough that it's invisible for ordinary interactive use (a shell prompt or a line of
+ * build output is already bigger than this).
+ */
+const REDACT_CARRY_BYTES = 512;
+/** How long held-back output may sit idle before it's committed anyway — bounds the delay a
+ *  slow/interactive session (typing a few characters, then pausing) would otherwise see. */
+const REDACT_CARRY_IDLE_MS = 200;
+const OPEN_PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
+const CLOSE_PRIVATE_KEY_RE = /-----END [A-Z ]*PRIVATE KEY-----/g;
+
+/**
+ * Splits already-redacted text into what's safe to commit now vs. what must still be held
+ * back. A private-key block (`-----BEGIN...-----END...-----`) has no size limit, so an
+ * unmatched BEGIN marker (more BEGINs seen than ENDs) holds back *everything* from that
+ * marker onward, however large, until its END arrives (or the terminal exits and it's forced
+ * out regardless). Otherwise, only a small fixed trailing window is held back — enough to
+ * reassemble a short value split across a chunk boundary.
+ */
+function splitRedactedCarry(text: string): { commit: string; carry: string } {
+  const opens = [...text.matchAll(OPEN_PRIVATE_KEY_RE)];
+  const closes = [...text.matchAll(CLOSE_PRIVATE_KEY_RE)];
+  if (opens.length > closes.length) {
+    // The first BEGIN with no matching END yet — holding back from there is still correct
+    // (if conservative) even in the unusual case of more than one unmatched BEGIN.
+    const cut = opens[closes.length]!.index!;
+    return { commit: text.slice(0, cut), carry: text.slice(cut) };
+  }
+  if (text.length <= REDACT_CARRY_BYTES) return { commit: '', carry: text };
+  return {
+    commit: text.slice(0, text.length - REDACT_CARRY_BYTES),
+    carry: text.slice(text.length - REDACT_CARRY_BYTES),
+  };
+}
 
 /**
  * Kill a PTY process. On Windows a dev server is usually a cmd.exe wrapping an
@@ -41,6 +78,9 @@ interface Session {
   scrollback: string;
   pending: string;
   flushTimer: NodeJS.Timeout | null;
+  /** Already-redacted trailing output not yet committed — see `splitRedactedCarry`. */
+  redactCarry: string;
+  carryTimer: NodeJS.Timeout | null;
   onExit?: (code: number | null) => void;
 }
 
@@ -119,6 +159,8 @@ export class TerminalService {
       scrollback: '',
       pending: '',
       flushTimer: null,
+      redactCarry: '',
+      carryTimer: null,
       onExit: input.onExit,
     };
     this.sessions.set(id, session);
@@ -137,13 +179,14 @@ export class TerminalService {
       .run();
 
     proc.onData((chunk) => {
-      const data = this.redact ? this.redact(chunk) : chunk;
-      session.scrollback = (session.scrollback + data).slice(-SCROLLBACK_BYTES);
-      session.pending += data;
-      session.flushTimer ??= setTimeout(() => this.flush(session), FLUSH_MS);
+      this.ingest(session, chunk);
     });
     proc.onExit(({ exitCode }) => {
       if (this.closed) return; // daemon shutting down: DB may already be closed
+      // Nothing more will ever arrive for this terminal — whatever's still held back (there's
+      // no live process left to complete a split secret or an unterminated private-key block
+      // against) is committed now rather than waiting out the idle timer.
+      this.forceFlushCarry(session);
       this.flush(session);
       session.proc = null;
       info.status = 'exited';
@@ -209,6 +252,7 @@ export class TerminalService {
     const s = this.require(id);
     killProc(s.proc);
     if (s.flushTimer) clearTimeout(s.flushTimer);
+    if (s.carryTimer) clearTimeout(s.carryTimer);
     this.sessions.delete(id);
   }
 
@@ -216,9 +260,48 @@ export class TerminalService {
     this.closed = true;
     for (const s of this.sessions.values()) {
       if (s.flushTimer) clearTimeout(s.flushTimer);
+      if (s.carryTimer) clearTimeout(s.carryTimer);
       killProc(s.proc);
     }
     this.sessions.clear();
+  }
+
+  /**
+   * Redacts a new chunk together with whatever was already held back, then commits
+   * everything safe to release — see `splitRedactedCarry` for what "safe" means and why a
+   * per-chunk `redact(chunk)` can't catch a secret split across two chunks.
+   */
+  private ingest(s: Session, chunk: string): void {
+    const combined = s.redactCarry + chunk;
+    const redacted = this.redact ? this.redact(combined) : combined;
+    const { commit, carry } = splitRedactedCarry(redacted);
+    s.redactCarry = carry;
+    if (carry) {
+      if (s.carryTimer) clearTimeout(s.carryTimer);
+      s.carryTimer = setTimeout(() => this.forceFlushCarry(s), REDACT_CARRY_IDLE_MS).unref();
+    } else if (s.carryTimer) {
+      clearTimeout(s.carryTimer);
+      s.carryTimer = null;
+    }
+    if (commit) this.commit(s, commit);
+  }
+
+  /** Commits whatever's currently held back — on terminal exit, or after a short idle pause. */
+  private forceFlushCarry(s: Session): void {
+    if (s.carryTimer) {
+      clearTimeout(s.carryTimer);
+      s.carryTimer = null;
+    }
+    if (!s.redactCarry) return;
+    const data = s.redactCarry;
+    s.redactCarry = '';
+    this.commit(s, data);
+  }
+
+  private commit(s: Session, data: string): void {
+    s.scrollback = (s.scrollback + data).slice(-SCROLLBACK_BYTES);
+    s.pending += data;
+    s.flushTimer ??= setTimeout(() => this.flush(s), FLUSH_MS);
   }
 
   private flush(s: Session) {

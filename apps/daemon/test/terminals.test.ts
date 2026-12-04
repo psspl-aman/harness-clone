@@ -131,6 +131,39 @@ describe('TerminalService', () => {
     },
   );
 
+  // Regression test for the PTY chunk-boundary redaction gap: a secret split across two
+  // separate `onData` deliveries (simulated here with a `sleep` between two `printf`s, which
+  // reliably forces node-pty to deliver them as two distinct chunks) must still be fully
+  // redacted — neither half alone matches, so per-chunk redaction would otherwise leak both
+  // fragments verbatim into scrollback/broadcast.
+  it.skipIf(process.platform === 'win32')(
+    'redacts a known secret even when the pty splits it across two output chunks',
+    async () => {
+      const secret = 'ultra-rare-split-secret-98765'; // gforge:allow — fake secret for the test
+      t.ctx.secrets.set('test:split', secret);
+      const half1 = secret.slice(0, 14);
+      const half2 = secret.slice(14);
+      const term = t.ctx.terminals.create({
+        kind: 'shell',
+        title: 'split',
+        cwd: t.home,
+        command: 'sh',
+        args: [
+          '-c',
+          `printf '%s' 'leaked=${half1}'; sleep 0.05; printf '%s\\n' '${half2}marker-end'`,
+        ],
+      });
+      await until(() =>
+        events.some((e) => e.type === 'terminal.exit' && e.payload.terminalId === term.id),
+      );
+      const out = t.ctx.terminals.get(term.id).scrollback;
+      expect(out).not.toContain(secret);
+      expect(out).not.toContain(half1);
+      expect(out).not.toContain(half2);
+      expect(out).toContain('leaked=[REDACTED]marker-end');
+    },
+  );
+
   it('reports spawn failures', async () => {
     const res = await t.app.inject({ method: 'GET', url: '/api/terminals/term_missing' });
     expect(res.statusCode).toBe(404);

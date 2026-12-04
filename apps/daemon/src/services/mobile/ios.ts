@@ -200,16 +200,36 @@ export async function resolveBuildPlan(
   };
 }
 
+/** A resolved build invocation: `command` is a human-readable preview (shown in the UI exactly
+ *  as before); `exec` is the real argv it's actually run with — never shell text, so a workspace/
+ *  project path or scheme name containing shell metacharacters can't be interpreted by a shell,
+ *  because none is ever invoked for this command. */
+export interface XcodeBuildInvocation {
+  command: string;
+  exec: { command: string; args: string[] };
+}
+
 /** The `xcodebuild ... build` command for `plan`, targeting the iOS Simulator destination. */
-export function buildCommandFor(plan: XcodeBuildPlan, simulatorUdid: string): string {
+export function buildCommandFor(plan: XcodeBuildPlan, simulatorUdid: string): XcodeBuildInvocation {
   const flag = plan.target.kind === 'workspace' ? '-workspace' : '-project';
-  const bin = plan.xcodebuild
-    ? /[\s"']/.test(plan.xcodebuild)
-      ? `"${plan.xcodebuild}"`
-      : plan.xcodebuild
-    : 'xcodebuild';
-  return [
-    bin,
+  const bin = plan.xcodebuild ?? 'xcodebuild';
+  const destination = `platform=iOS Simulator,id=${simulatorUdid}`;
+  const args = [
+    flag,
+    plan.target.file,
+    '-scheme',
+    plan.scheme,
+    '-configuration',
+    plan.configuration,
+    '-destination',
+    destination,
+    '-derivedDataPath',
+    plan.derivedDataPath,
+    'build',
+  ];
+  const displayBin = /[\s"']/.test(bin) ? `"${bin}"` : bin;
+  const command = [
+    displayBin,
     flag,
     `"${plan.target.file}"`,
     '-scheme',
@@ -217,11 +237,12 @@ export function buildCommandFor(plan: XcodeBuildPlan, simulatorUdid: string): st
     '-configuration',
     plan.configuration,
     '-destination',
-    `"platform=iOS Simulator,id=${simulatorUdid}"`,
+    `"${destination}"`,
     '-derivedDataPath',
     `"${plan.derivedDataPath}"`,
     'build',
   ].join(' ');
+  return { command, exec: { command: bin, args } };
 }
 
 /** Every known iOS Simulator (not watchOS/tvOS), parsed from real `simctl` JSON — never guessed. */
@@ -704,15 +725,30 @@ export function buildCommandForPhysicalDevice(
   plan: XcodeBuildPlan,
   deviceUdid: string,
   signing: PhysicalSigningConfig,
-): string {
+): XcodeBuildInvocation {
   const flag = plan.target.kind === 'workspace' ? '-workspace' : '-project';
-  const bin = plan.xcodebuild
-    ? /[\s"']/.test(plan.xcodebuild)
-      ? `"${plan.xcodebuild}"`
-      : plan.xcodebuild
-    : 'xcodebuild';
-  return [
-    bin,
+  const bin = plan.xcodebuild ?? 'xcodebuild';
+  const destination = `platform=iOS,id=${deviceUdid}`;
+  const args = [
+    flag,
+    plan.target.file,
+    '-scheme',
+    plan.scheme,
+    '-configuration',
+    plan.configuration,
+    '-destination',
+    destination,
+    '-derivedDataPath',
+    plan.derivedDataPath,
+    '-allowProvisioningUpdates',
+    'CODE_SIGN_STYLE=Automatic',
+    `DEVELOPMENT_TEAM=${signing.developmentTeam}`,
+    `PRODUCT_BUNDLE_IDENTIFIER=${signing.bundleIdentifier}`,
+    'build',
+  ];
+  const displayBin = /[\s"']/.test(bin) ? `"${bin}"` : bin;
+  const command = [
+    displayBin,
     flag,
     `"${plan.target.file}"`,
     '-scheme',
@@ -720,7 +756,7 @@ export function buildCommandForPhysicalDevice(
     '-configuration',
     plan.configuration,
     '-destination',
-    `"platform=iOS,id=${deviceUdid}"`,
+    `"${destination}"`,
     '-derivedDataPath',
     `"${plan.derivedDataPath}"`,
     '-allowProvisioningUpdates',
@@ -729,6 +765,7 @@ export function buildCommandForPhysicalDevice(
     `PRODUCT_BUNDLE_IDENTIFIER=${signing.bundleIdentifier}`,
     'build',
   ].join(' ');
+  return { command, exec: { command: bin, args } };
 }
 
 /**

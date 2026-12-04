@@ -300,7 +300,41 @@ describe('redactor', () => {
       )(known),
     ).toBe(known);
   });
+
+  it('masks prefixed env-var assignments, not just bare key names', () => {
+    // `_` is a word character, so a plain `\b` sits only between the prefix and the keyword,
+    // never before the prefix itself — a real gap this closes.
+    expect(r('MY_API_KEY=abcdefgh12345 end')).toBe('MY_API_KEY=[REDACTED] end'); // gforge:allow — fake key
+    expect(r('DATABASE_PASSWORD=hunter2hunter2 end')).toBe('DATABASE_PASSWORD=[REDACTED] end'); // gforge:allow — fake password
+    expect(r('FIREBASE_API_KEY=abcdefgh12345 end')).toBe('FIREBASE_API_KEY=[REDACTED] end'); // gforge:allow — fake key
+    expect(r('STRIPE_SECRET_KEY=abcdefghijklmnop end')).toBe('STRIPE_SECRET_KEY=[REDACTED] end'); // gforge:allow — fake key
+    expect(r('AWS_SECRET_ACCESS_KEY=AKIAABCDEFGHIJKLMNOP end')).toBe(
+      'AWS_SECRET_ACCESS_KEY=[REDACTED] end',
+    );
+    // A same-case run with no separator at all still isn't treated as a credential field.
+    expect(r('mypassword=hunter2hunter2')).toBe('mypassword=hunter2hunter2');
+  });
+
+  it('masks Stripe-style underscore-delimited secret keys', () => {
+    expect(r('key sk_live_51AbCdEfGhIjKlMnOpQrStUvWx here')).toBe('key [REDACTED] here'); // gforge:allow — fake Stripe key shape
+    expect(r('key sk_test_51AbCdEfGhIjKlMnOpQrStUvWx here')).toBe('key [REDACTED] here'); // gforge:allow — fake Stripe key shape
+    expect(r('key rk_live_51AbCdEfGhIjKlMnOpQrStUvWx here')).toBe('key [REDACTED] here'); // gforge:allow — fake Stripe key shape
+    expect(r('key pk_live_51AbCdEfGhIjKlMnOpQrStUvWx here')).toBe('key [REDACTED] here'); // gforge:allow — fake Stripe key shape
+  });
+
+  it('reassembles a secret split across two separate chunks before redacting', () => {
+    // redact() itself only ever sees whatever text it's handed in one call — this documents
+    // that splitting a known secret or a credential assignment mid-value defeats a single call,
+    // which is exactly why terminals.ts now buffers across pty chunk boundaries before calling
+    // redact() (see the dedicated terminal-level test in terminals.test.ts).
+    const half1 = known.slice(0, 10);
+    const half2 = known.slice(10);
+    expect(r(`leaked=${half1}`) + r(half2)).not.toBe(`leaked=${MASK_PLACEHOLDER}`);
+    expect(r(`leaked=${half1}${half2}`)).toBe(`leaked=[REDACTED]`);
+  });
 });
+
+const MASK_PLACEHOLDER = '[REDACTED]';
 
 describe('guard hook (end to end through the daemon)', () => {
   let t: TestApp;

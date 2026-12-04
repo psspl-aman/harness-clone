@@ -115,6 +115,50 @@ describe.skipIf(process.platform !== 'darwin')('running native iOS on a simulato
     expect(t.ctx.runner.status(projectId).previewUrl).toBeNull();
   });
 
+  it('never lets a scheme name reach a shell, even one containing shell metacharacters', async () => {
+    await t.ctx.projects.runOnboarding(projectId);
+    const bin = join(root, 'bin');
+    const marker = join(root, 'PWNED');
+    // A real xcodebuild would never happen to be fooled this way itself — this stands in for a
+    // scheme whose name (read verbatim from a shared .xcscheme file) happens to contain
+    // characters a shell would treat specially.
+    const evilScheme = `$(touch ${marker})`;
+    const argvLog = join(root, 'argv.log');
+    fakeBin(
+      bin,
+      'xcodebuild',
+      [
+        `if [ "$1" = "-list" ]; then echo '{"project":{"schemes":["${evilScheme}"],"configurations":["Debug"]}}'; exit 0; fi`,
+        `echo "$@" >> "${argvLog}"`,
+        `mkdir -p "${join(repo, 'build', 'DerivedData', 'Build', 'Products', 'Debug-iphonesimulator', 'App.app')}"`,
+        `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.app</string></dict></plist>' > "${join(repo, 'build', 'DerivedData', 'Build', 'Products', 'Debug-iphonesimulator', 'App.app', 'Info.plist')}"`,
+        'exit 0',
+      ].join('\n'),
+    );
+    const simctlLog = join(root, 'simctl.log');
+    fakeBin(
+      bin,
+      'xcrun',
+      [
+        `if [ "$2" = "list" ]; then echo '${SIMCTL_DEVICES_JSON.replace(/'/g, "'\\''")}'; exit 0; fi`,
+        `echo "$*" >> "${simctlLog}"`,
+      ].join('\n'),
+    );
+
+    const r = await start(simulator);
+    expect(r.statusCode).toBe(200);
+    expect(r.json().command).toContain(`-scheme "${evilScheme}"`);
+    await until(() => t.ctx.runner.status(projectId).status === 'running');
+
+    // The payload never gets a chance to run: `-scheme` is passed as real argv, not shell text,
+    // so no shell ever parses it — the marker file is never created, and the fake xcodebuild
+    // process received the scheme name as one intact argument.
+    const fs = await import('node:fs/promises');
+    await expect(fs.access(marker)).rejects.toThrow();
+    const argv = (await fs.readFile(argvLog, 'utf8')).trim();
+    expect(argv).toContain(evilScheme);
+  });
+
   it('reports a crashed run with a structured error when no scheme can be found', async () => {
     const bin = join(root, 'bin');
     fakeBin(bin, 'xcodebuild', 'echo \'{"project":{"schemes":[],"configurations":["Debug"]}}\'');
