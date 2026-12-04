@@ -562,7 +562,11 @@ function SuggestionPanel({
       </dl>
       {s.services.length > 0 && (
         <div className="space-y-1.5">
-          <p className="text-xs font-medium">{s.services.length} servers run together:</p>
+          <p className="text-xs font-medium">
+            {s.services.length === 1
+              ? '1 server runs:'
+              : `${s.services.length} servers run together:`}
+          </p>
           <ul className="space-y-1">
             {s.services.map((x: ProjectServiceDto) => (
               <li key={x.name} className="flex flex-wrap items-center gap-2 text-xs">

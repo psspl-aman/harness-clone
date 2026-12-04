@@ -20,6 +20,12 @@ export interface DeviceCapability {
   kind: DeviceCapabilityKind;
   /** e.g. "Flutter", "Android", "React Native", "Expo", "iOS". */
   label: string;
+  /**
+   * Set only when `label === 'Expo'` — a managed Expo project (no local `ios/`/`android/`
+   * folder) can't be installed directly on a device/simulator the way a prebuilt one can;
+   * the picker needs this to explain that distinction rather than presenting both the same.
+   */
+  expo?: { managed: boolean; nativeFolders: { ios: boolean; android: boolean } };
 }
 
 const rootMobileProject = (project: ProjectDetail): MobileProjectInfo | null =>
@@ -35,8 +41,11 @@ export function deviceCapabilityFor(project: ProjectDetail): DeviceCapability | 
       return { kind: 'android', label: 'Android' };
     case 'React Native':
       return { kind: 'react-native', label: 'React Native' };
-    case 'Expo':
-      return { kind: 'react-native', label: 'Expo' };
+    case 'Expo': {
+      const nativeFolders = root.nativeFolders ?? { ios: false, android: false };
+      const managed = !nativeFolders.ios && !nativeFolders.android;
+      return { kind: 'react-native', label: 'Expo', expo: { managed, nativeFolders } };
+    }
     case 'iOS (Xcode)':
       return { kind: 'ios', label: 'iOS' };
     default:

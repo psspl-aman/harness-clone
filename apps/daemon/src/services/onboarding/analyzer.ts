@@ -474,7 +474,10 @@ function reactNativeProjectType(
  * project's own `ios`/`android` folders when present (bare workflow); for a managed
  * Expo app with neither folder, `app.json`'s `expo.platforms` is used if it lists one,
  * otherwise we fall back to Expo's default dual-platform support — explicitly marked
- * unverified, since that default isn't evidence from this specific project.
+ * unverified, since that default isn't evidence from this specific project. For Expo,
+ * `nativeFolders` reports that same ios/android folder evidence directly (independent of
+ * whether `app.json` happens to list platforms too), so callers can tell a managed project
+ * apart from a prebuilt one even when `targetPlatformsVerified` is true for both.
  */
 async function reactNativeProjectInfo(
   root: string,
@@ -486,9 +489,11 @@ async function reactNativeProjectInfo(
 ): Promise<MobileProjectInfo> {
   const appJsonPath = dir === '.' ? 'app.json' : `${dir}/app.json`;
   const hasAppJson = fileSet.has(appJsonPath);
+  const iosFolder = hasConventionalIosFolder(tree, dir);
+  const androidFolder = hasConventionalAndroidFolder(fileSet, dir);
   const platforms: MobileTargetPlatform[] = [];
-  if (hasConventionalIosFolder(tree, dir)) platforms.push('ios');
-  if (hasConventionalAndroidFolder(fileSet, dir)) platforms.push('android');
+  if (iosFolder) platforms.push('ios');
+  if (androidFolder) platforms.push('android');
   let verified = platforms.length > 0;
   if (platforms.length === 0 && isExpo) {
     const appJson = hasAppJson ? await readText(join(root, appJsonPath)) : null;
@@ -509,6 +514,7 @@ async function reactNativeProjectInfo(
     projectType: reactNativeProjectType(pkg, hasAppJson),
     targetPlatforms: platforms,
     targetPlatformsVerified: verified,
+    ...(isExpo ? { nativeFolders: { ios: iosFolder, android: androidFolder } } : {}),
   };
 }
 

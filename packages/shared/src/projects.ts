@@ -281,6 +281,15 @@ export interface MobileProjectInfo {
    * project hasn't confirmed it).
    */
   targetPlatformsVerified: boolean;
+  /**
+   * Expo only: whether a conventional native `ios/`/`android/` folder actually exists in
+   * this checkout. Both false means a managed Expo project — no local Gradle/Xcode project
+   * to build, `expo prebuild` or EAS Build is required first. Either true means a
+   * prebuilt/bare Expo app, buildable the same way as a bare React Native project. Absent
+   * for every other framework (including plain React Native, where a native folder is the
+   * norm rather than something worth distinguishing).
+   */
+  nativeFolders?: { ios: boolean; android: boolean };
 }
 
 /** What an agent proposes after reading the project (nothing is saved until you apply it). */

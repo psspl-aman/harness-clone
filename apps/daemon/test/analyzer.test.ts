@@ -459,9 +459,79 @@ describe('mobile project detection', () => {
         projectType: 'app',
         targetPlatforms: ['ios', 'android'],
         targetPlatformsVerified: false,
+        nativeFolders: { ios: false, android: false },
       },
     ]);
     expect(r.commands.run?.command).toBe('npm start');
+  });
+
+  it('reports no native folders for a managed Expo app even when app.json lists platforms', async () => {
+    // app.json explicitly listing platforms makes `targetPlatformsVerified` true — the same
+    // as a prebuilt app — so `nativeFolders` is what actually distinguishes the two.
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        dependencies: { expo: '~50.0.0', 'react-native': '0.74.0' },
+        scripts: { start: 'expo start' },
+      }),
+      'package-lock.json': '{}',
+      'app.json': JSON.stringify({ expo: { platforms: ['ios', 'android'] } }),
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects).toEqual([
+      {
+        path: '.',
+        framework: 'Expo',
+        projectType: 'app',
+        targetPlatforms: ['ios', 'android'],
+        targetPlatformsVerified: true,
+        nativeFolders: { ios: false, android: false },
+      },
+    ]);
+  });
+
+  it('reports native folders for a prebuilt Expo app', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        dependencies: { expo: '~50.0.0', 'react-native': '0.74.0', 'expo-dev-client': '~4.0.0' },
+        scripts: { start: 'expo start --dev-client' },
+      }),
+      'package-lock.json': '{}',
+      'ios/MyApp.xcodeproj/project.pbxproj': pbxproj({ sdk: 'iphoneos' }),
+      'android/app/build.gradle': 'apply plugin: "com.android.application"\n',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects).toEqual([
+      {
+        path: '.',
+        framework: 'Expo',
+        projectType: 'app',
+        targetPlatforms: ['ios', 'android'],
+        targetPlatformsVerified: true,
+        nativeFolders: { ios: true, android: true },
+      },
+    ]);
+  });
+
+  it('reports a partially prebuilt Expo app (android/ only) accurately', async () => {
+    const dir = fixture({
+      'package.json': JSON.stringify({
+        dependencies: { expo: '~50.0.0', 'react-native': '0.74.0' },
+        scripts: { start: 'expo start' },
+      }),
+      'package-lock.json': '{}',
+      'android/app/build.gradle': 'apply plugin: "com.android.application"\n',
+    });
+    const r = await analyzeProject(dir);
+    expect(r.mobileProjects).toEqual([
+      {
+        path: '.',
+        framework: 'Expo',
+        projectType: 'app',
+        targetPlatforms: ['android'],
+        targetPlatformsVerified: true,
+        nativeFolders: { ios: false, android: true },
+      },
+    ]);
   });
 
   it('detects a nested Flutter app in a non-JS monorepo without touching the root commands', async () => {

@@ -15,6 +15,7 @@ import {
   Check,
   ChevronDown,
   Globe,
+  Info,
   Loader2,
   Monitor,
   RefreshCw,
@@ -402,6 +403,22 @@ export function DevicePicker({
     if (live && d.id !== current?.id) onSwitch(d);
   };
 
+  // A managed Expo project has no local ios/ or android/ folder — every device/emulator
+  // below would fail a direct native install, so they're filtered out rather than offered
+  // as if they worked; a prebuilt project keeps only the platform(s) it actually has a
+  // native folder for. Plain React Native/other frameworks are untouched (expo is undefined).
+  const expo = capability.expo;
+  const devices = expo
+    ? list.devices.filter((d) =>
+        d.kind === 'android' ? expo.nativeFolders.android : expo.nativeFolders.ios,
+      )
+    : list.devices;
+  const emulators = expo
+    ? list.emulators.filter((e) =>
+        e.id.startsWith('android:') ? expo.nativeFolders.android : expo.nativeFolders.ios,
+      )
+    : list.emulators;
+
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -432,69 +449,89 @@ export function DevicePicker({
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuLabel className="text-muted-foreground flex items-center text-xs font-normal">
-          <span className="flex-1">Devices</span>
-          <button
-            type="button"
-            className="hover:text-foreground"
-            aria-label="Refresh devices"
-            onClick={(e) => {
-              e.preventDefault();
-              list.refetch();
-            }}
-          >
-            <RefreshCw className={list.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
-          </button>
-        </DropdownMenuLabel>
-        {list.isPending ? (
-          <p className="text-muted-foreground flex items-center gap-2 px-2 py-1.5 text-xs">
-            <Loader2 className="size-3.5 animate-spin" /> Looking for devices…
-          </p>
-        ) : list.devices.length ? (
-          list.devices.map((x) => (
-            <DeviceItem
-              key={x.id}
-              device={x}
-              detail={deviceDetail(capability, x)}
-              selected={current?.id === x.id}
-              onSelect={() => pick(x)}
-            />
-          ))
-        ) : (
-          <p className="text-muted-foreground px-2 py-1.5 text-xs">
-            {capability.kind === 'ios'
-              ? 'No simulator or connected physical device available. Create a simulator in Xcode (Window → Devices and Simulators), or connect and trust an iPhone/iPad.'
-              : capability.kind === 'react-native'
-                ? 'No Android device/emulator or iOS Simulator available.'
-                : capability.kind === 'android'
-                  ? 'No emulator or phone connected. Start one, or plug in a phone with USB debugging on.'
-                  : 'No emulator or phone connected.'}
-          </p>
-        )}
-        {!!list.emulators.length && list.launch && (
+        {expo && (
           <>
+            <div className="mx-2 mb-1.5 space-y-1 rounded-md border border-dashed px-2 py-1.5 text-[11px] leading-snug">
+              <p className="flex items-center gap-1.5 font-medium">
+                <Info className="size-3.5 shrink-0" />
+                {expo.managed ? 'Managed Expo project' : 'Prebuilt Expo project'}
+              </p>
+              <p className="text-muted-foreground">
+                {expo.managed
+                  ? 'No local ios/ or android/ folder — a direct native install isn’t available yet. Start Run to launch the dev server, then open it in Expo Go (scan its QR code or visit its URL) for a quick preview. A custom dev client or a true native install needs npx expo prebuild (or EAS Build) first.'
+                  : `Has a local ${
+                      expo.nativeFolders.ios && expo.nativeFolders.android
+                        ? 'ios/ and android/ folder'
+                        : expo.nativeFolders.ios
+                          ? 'ios/ folder'
+                          : 'android/ folder'
+                    } — installs like a bare React Native app below.`}
+              </p>
+            </div>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              {capability.kind === 'ios'
-                ? 'Boot a simulator'
-                : capability.kind === 'react-native'
-                  ? 'Start an emulator or simulator'
-                  : 'Start an emulator'}
-            </DropdownMenuLabel>
-            {list.emulators.map((e) => (
-              <DropdownMenuItem
-                key={e.id}
-                disabled={list.launchingId === e.id}
-                onSelect={(ev) => {
-                  ev.preventDefault();
-                  list.launch!(e.id);
+          </>
+        )}
+        {!expo?.managed && (
+          <>
+            <DropdownMenuLabel className="text-muted-foreground flex items-center text-xs font-normal">
+              <span className="flex-1">Devices</span>
+              <button
+                type="button"
+                className="hover:text-foreground"
+                aria-label="Refresh devices"
+                onClick={(e) => {
+                  e.preventDefault();
+                  list.refetch();
                 }}
               >
-                {list.launchingId === e.id ? <Loader2 className="animate-spin" /> : <Rocket />}
-                <span className="flex-1 truncate">{e.name}</span>
-                <span className="text-muted-foreground text-[11px]">{e.platform}</span>
-              </DropdownMenuItem>
-            ))}
+                <RefreshCw className={list.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              </button>
+            </DropdownMenuLabel>
+            {list.isPending ? (
+              <p className="text-muted-foreground flex items-center gap-2 px-2 py-1.5 text-xs">
+                <Loader2 className="size-3.5 animate-spin" /> Looking for devices…
+              </p>
+            ) : devices.length ? (
+              devices.map((x) => (
+                <DeviceItem
+                  key={x.id}
+                  device={x}
+                  detail={deviceDetail(capability, x)}
+                  selected={current?.id === x.id}
+                  onSelect={() => pick(x)}
+                />
+              ))
+            ) : (
+              <p className="text-muted-foreground px-2 py-1.5 text-xs">
+                {deviceEmptyMessage(capability)}
+              </p>
+            )}
+            {!!emulators.length && list.launch && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+                  {capability.kind === 'ios'
+                    ? 'Boot a simulator'
+                    : capability.kind === 'react-native'
+                      ? 'Start an emulator or simulator'
+                      : 'Start an emulator'}
+                </DropdownMenuLabel>
+                {emulators.map((e) => (
+                  <DropdownMenuItem
+                    key={e.id}
+                    disabled={list.launchingId === e.id}
+                    onSelect={(ev) => {
+                      ev.preventDefault();
+                      list.launch!(e.id);
+                    }}
+                  >
+                    {list.launchingId === e.id ? <Loader2 className="animate-spin" /> : <Rocket />}
+                    <span className="flex-1 truncate">{e.name}</span>
+                    <span className="text-muted-foreground text-[11px]">{e.platform}</span>
+                  </DropdownMenuItem>
+                ))}
+              </>
+            )}
           </>
         )}
         {list.prerequisiteErrors.length > 0 && (
@@ -516,6 +553,23 @@ export function DevicePicker({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The empty-devices message — narrowed for a prebuilt Expo project with only one native folder. */
+function deviceEmptyMessage(capability: DeviceCapability): string {
+  if (capability.kind === 'ios')
+    return 'No simulator or connected physical device available. Create a simulator in Xcode (Window → Devices and Simulators), or connect and trust an iPhone/iPad.';
+  if (capability.kind === 'react-native') {
+    const nf = capability.expo?.nativeFolders;
+    if (nf && nf.android !== nf.ios)
+      return nf.android
+        ? 'No Android device/emulator available.'
+        : 'No iOS Simulator available.';
+    return 'No Android device/emulator or iOS Simulator available.';
+  }
+  if (capability.kind === 'android')
+    return 'No emulator or phone connected. Start one, or plug in a phone with USB debugging on.';
+  return 'No emulator or phone connected.';
 }
 
 function deviceDetail(capability: DeviceCapability, x: RunDeviceDto): string {
