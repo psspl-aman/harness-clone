@@ -99,3 +99,41 @@ export async function resolveNativeAndroidModule(
     },
   };
 }
+
+/**
+ * The synthetic "iOS module" for `rn`'s native `ios/` folder, or a structured error
+ * distinguishing non-macOS hosts, managed Expo projects, and missing native folders.
+ */
+export async function resolveNativeIosModule(
+  localPath: string,
+  rn: MobileProjectInfo,
+  platform: NodeJS.Platform = process.platform,
+): Promise<Result<MobileProjectInfo>> {
+  if (platform !== 'darwin')
+    return {
+      ok: false,
+      error: 'Native iOS builds for React Native/Expo require macOS with Xcode.',
+    };
+  const projectDir = reactNativeProjectDir(localPath, rn);
+  const native = await detectNativeFolders(projectDir);
+  if (!native.ios)
+    return {
+      ok: false,
+      error:
+        rn.framework === 'Expo'
+          ? 'This is a managed Expo project — there is no local ios/ folder to build. ' +
+            'Run `npx expo prebuild` first on macOS, or use EAS Build for a native install; ' +
+            "AI Harness won't invent a local Gradle/Xcode command for a managed project."
+          : 'No ios/ folder was found in this React Native project — nothing to build.',
+    };
+  return {
+    ok: true,
+    value: {
+      path: rn.path === '.' ? 'ios' : `${rn.path}/ios`,
+      framework: 'iOS (Xcode)',
+      projectType: 'app',
+      targetPlatforms: ['ios'],
+      targetPlatformsVerified: true,
+    },
+  };
+}

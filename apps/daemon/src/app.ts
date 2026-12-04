@@ -28,6 +28,7 @@ import { SheetService } from './services/sheets/sheet-service';
 import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
 import { Orchestrator } from './services/orchestrator/orchestrator';
+import * as gitops from './services/orchestrator/git-ops';
 import { PlannerService } from './services/planner/service';
 import type { TicketReference } from './services/planner/tickets';
 import { RunRecorder } from './services/runs';
@@ -39,7 +40,7 @@ import { join } from 'node:path';
 import { ensureHome, type DaemonConfig } from './config';
 import type { AppContext } from './context';
 import { openDb, type DbHandle } from './db/client';
-import { projects as projectsTable } from './db/schema';
+import { projects as projectsTable, tasks as tasksTable } from './db/schema';
 import { EventBus } from './events/bus';
 import { registerErrorHandler } from './http/errors';
 import { originChecker, registerLocalOnlyGuard } from './http/security';
@@ -228,6 +229,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     bus,
     projects,
     github,
+    redact: redactor,
     lock: (projectId, fn) => orchestrator.withMergeLock(projectId, fn),
   });
   // Markdown handoff notes (.ai-harness/PROJECT.md, tasks/<KEY>.md) so any agent can pick up a task.
@@ -321,14 +323,19 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
       memory.changed(e.payload.projectId);
       // It passed review and tests, so its checklist is complete too.
       taskService.completeSubtasks(e.payload.taskId, 'all');
-      // A project built from scratch had nothing to detect at first: once code lands, look again
-      // so its install/run commands fill in (only empty ones are filled).
-      try {
-        const c = projects.get(e.payload.projectId).commands;
-        if (!c.run && !c.services?.length) void projects.runOnboarding(e.payload.projectId);
-      } catch {
-        /* project removed */
-      }
+      // Re-analyse only when code lands into an empty scratch repo or when a merged task
+      // changes manifests / native project configuration (avoiding repeat onboarding loops).
+      void maybeReonboardAfterTaskDone(
+        dbHandle.db,
+        projects,
+        e.payload.projectId,
+        e.payload.taskId,
+      ).catch((err) =>
+        app.log.warn(
+          { err, projectId: e.payload.projectId, taskId: e.payload.taskId },
+          'post-task re-onboarding failed',
+        ),
+      );
     }
   });
   // The wizard's initial requirement is planned as soon as onboarding has analysed the folder.
@@ -443,4 +450,58 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     dbHandle.close();
   });
   return { app, ctx, dbHandle };
+}
+
+const REONBOARD_PATH_RE =
+  /(?:^|\/)(?:package\.json|pubspec\.yaml|podfile|package\.swift|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|gradlew(?:\.bat)?|app\.json|app\.config\.[cm]?[jt]s|[^/]+\.xcodeproj\/project\.pbxproj|[^/]+\.xcworkspace\/contents\.xcworkspacedata)$/i;
+
+/** True when a merged diff adds/changes manifests or native project roots that affect commands/capabilities. */
+export function shouldReonboardForPaths(paths: readonly string[]): boolean {
+  return paths.some((p) => REONBOARD_PATH_RE.test(p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')));
+}
+
+function wasEmptyWhenOnboarded(report: ReturnType<ProjectService['get']>['onboardingReport']): boolean {
+  if (!report) return true;
+  return report.stats.files === 0 || report.notes.some((n) => n.includes('folder is empty'));
+}
+
+/**
+ * Re-onboard after a task merges when the project was previously an empty scratch repo OR
+ * the merge commit changed manifests/native roots; skip repeat scans when commands legitimately stay unset.
+ */
+export async function maybeReonboardAfterTaskDone(
+  db: DbHandle['db'],
+  projects: ProjectService,
+  projectId: string,
+  taskId: string,
+): Promise<boolean> {
+  let project: ReturnType<ProjectService['get']>;
+  try {
+    project = projects.get(projectId);
+  } catch {
+    return false;
+  }
+  const taskRow = db
+    .select({ pipelineState: tasksTable.pipelineState })
+    .from(tasksTable)
+    .where(eq(tasksTable.id, taskId))
+    .get();
+  const emptyBefore = wasEmptyWhenOnboarded(project.onboardingReport);
+  const noRunCommands = !project.commands.run && !project.commands.services?.length;
+  const mergeCommit = taskRow?.pipelineState?.mergeCommit ?? null;
+
+  let shouldRun = false;
+  if (mergeCommit) {
+    const parent = await gitops.revParse(project.localPath, `${mergeCommit}^1`);
+    const changed = parent
+      ? (await gitops.changedPaths(project.localPath, parent, mergeCommit)).map((c) => c.path)
+      : [];
+    shouldRun = shouldReonboardForPaths(changed) || (noRunCommands && emptyBefore);
+  } else {
+    shouldRun = noRunCommands && (project.onboardingStatus !== 'done' || emptyBefore);
+  }
+
+  if (!shouldRun) return false;
+  await projects.runOnboarding(projectId, { queueIfRunning: true });
+  return true;
 }

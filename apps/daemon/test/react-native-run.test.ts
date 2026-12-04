@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveNativeIosModule } from '../src/services/mobile/react-native';
 import { portInUse } from '../src/services/run-service';
 import { createTestApp, tempDir, type TestApp } from './helpers';
 
@@ -149,12 +150,19 @@ describe.skipIf(process.platform === 'win32')('running React Native / Expo on a 
     expect(build).toContain('assembleDebug');
   });
 
-  it('refuses iOS as not-yet-implemented, rather than silently failing or guessing', async () => {
+  it('refuses iOS Simulator without native ios/ folder and blocks physical iOS devices', async () => {
     writeBareReactNative();
     await t.ctx.projects.runOnboarding(projectId);
-    const r = await start({ id: 'simulator-1', name: 'iPhone 15', kind: 'ios' });
-    expect(r.statusCode).toBe(400);
-    expect(r.json().error.message).toContain('isn’t implemented yet');
+    const missingIos = await start({ id: 'simulator-1', name: 'iPhone 15', kind: 'ios' });
+    expect(missingIos.statusCode).toBe(400);
+    if (process.platform === 'darwin') {
+      expect(missingIos.json().error.message).toContain('No ios/ folder was found');
+    } else {
+      expect(missingIos.json().error.message).toContain('require macOS with Xcode');
+    }
+    const physical = await start({ id: 'iphone-1', name: 'My iPhone', kind: 'ios-physical' });
+    expect(physical.statusCode).toBe(400);
+    expect(physical.json().error.message).toContain('Physical iOS devices aren’t supported');
   });
 
   it('refuses an ambiguous project with several React Native/Expo app modules', async () => {
@@ -1151,5 +1159,189 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     expect(r.json().error.message).toContain('managed Expo project');
     const status = t.ctx.runner.status(projectId);
     expect(status.services).toEqual([]);
+  });
+
+  const simDevice = {
+    id: 'AAAA1111-0000-0000-0000-000000000000',
+    name: 'iPhone 15',
+    kind: 'ios' as const,
+  };
+
+  it.skipIf(process.platform !== 'darwin')(
+    'runs a bare React Native iOS Simulator build with Metro and without ADB reverse',
+    async () => {
+    writeBareReactNative();
+    mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
+    mkdirSync(join(repo, 'ios', 'App.xcworkspace'), { recursive: true });
+    mkdirSync(join(repo, 'ios', 'Pods'), { recursive: true });
+    writeFileSync(join(repo, 'ios', 'Podfile'), 'platform :ios, "15.0"\n');
+    writeFileSync(join(repo, 'ios', 'Pods', 'Manifest.lock'), 'PODS:\n');
+    writeFileSync(
+      join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
+      'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
+    );
+    await t.ctx.projects.runOnboarding(projectId);
+    await clearInstall();
+
+    const adbLog = join(root, 'adb.log');
+    fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
+    const simctlLog = join(root, 'simctl.log');
+    const simJson = JSON.stringify({
+      devices: {
+        'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+          { udid: simDevice.id, name: simDevice.name, state: 'Shutdown', isAvailable: true },
+        ],
+      },
+    });
+    fakeBin(
+      join(root, 'bin'),
+      'xcrun',
+      [
+        `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
+        `echo "$*" >> "${simctlLog}"`,
+      ].join('\n'),
+    );
+    const derivedApp = join(
+      repo,
+      'ios',
+      'build',
+      'DerivedData',
+      'Build',
+      'Products',
+      'Debug-iphonesimulator',
+      'App.app',
+    );
+    fakeBin(
+      join(root, 'bin'),
+      'xcodebuild',
+      [
+        'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
+        `mkdir -p "${derivedApp}"`,
+        `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.rnapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
+        'exit 0',
+      ].join('\n'),
+    );
+    fakeMetro('ok');
+
+    const r = await start(simDevice);
+    expect(r.statusCode).toBe(200);
+    expect(r.json().services.map((s: { name: string }) => s.name)).toEqual(['app', 'metro']);
+    expect(r.json().services[0].command).toContain('-workspace');
+    expect(r.json().services[1].command).toContain('react-native start');
+    expect(r.json().services[1].cwd).toBe(repo);
+
+    await until(() => t.ctx.runner.status(projectId).status === 'running');
+    const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
+    expect(calls.some((c) => c.includes(`simctl boot ${simDevice.id}`))).toBe(true);
+    expect(calls.some((c) => c.includes(`simctl install ${simDevice.id}`))).toBe(true);
+    expect(calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.rnapp`))).toBe(
+      true,
+    );
+    expect(existsSync(adbLog)).toBe(false);
+
+    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    expect(existsSync(adbLog)).toBe(false);
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
+  },
+  );
+
+  it.skipIf(process.platform !== 'darwin')(
+    'runs a prebuilt Expo iOS Simulator build with Expo CLI Metro and blocks physical iOS and managed Expo',
+    async () => {
+    // 1) Physical iOS stays explicitly blocked
+    writePrebuiltExpo();
+    await t.ctx.projects.runOnboarding(projectId);
+    await clearInstall();
+    const physicalRes = await start({
+      id: '00008110-001122334455',
+      name: 'My iPhone',
+      kind: 'ios-physical',
+    });
+    expect(physicalRes.statusCode).toBe(400);
+    expect(physicalRes.json().error.message).toContain('Physical iOS devices aren’t supported');
+
+    // 2) Prebuilt Expo with ios/ compiles & launches on iOS Simulator
+    mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
+    writeFileSync(
+      join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
+      'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
+    );
+    await t.ctx.projects.runOnboarding(projectId);
+    await clearInstall();
+
+    const simJson = JSON.stringify({
+      devices: {
+        'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+          { udid: simDevice.id, name: simDevice.name, state: 'Booted', isAvailable: true },
+        ],
+      },
+    });
+    const simctlLog = join(root, 'simctl-expo.log');
+    fakeBin(
+      join(root, 'bin'),
+      'xcrun',
+      [
+        `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
+        `echo "$*" >> "${simctlLog}"`,
+      ].join('\n'),
+    );
+    const derivedApp = join(
+      repo,
+      'ios',
+      'build',
+      'DerivedData',
+      'Build',
+      'Products',
+      'Debug-iphonesimulator',
+      'App.app',
+    );
+    fakeBin(
+      join(root, 'bin'),
+      'xcodebuild',
+      [
+        'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
+        `mkdir -p "${derivedApp}"`,
+        `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.expoapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
+        'exit 0',
+      ].join('\n'),
+    );
+    fakeMetro('ok');
+
+    const expoRes = await start(simDevice);
+    expect(expoRes.statusCode).toBe(200);
+    expect(expoRes.json().services[1].command).toContain('expo start');
+    await until(() => t.ctx.runner.status(projectId).status === 'running');
+    const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
+    expect(calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.expoapp`))).toBe(
+      true,
+    );
+    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+  },
+  );
+
+  it('resolveNativeIosModule refuses non-macOS hosts and managed Expo without ios/', async () => {
+    const rnMod = {
+      path: '.',
+      framework: 'React Native' as const,
+      projectType: 'app' as const,
+      targetPlatforms: ['ios' as const],
+      targetPlatformsVerified: true,
+    };
+    const nonMac = await resolveNativeIosModule(repo, rnMod, 'linux');
+    expect(nonMac.ok).toBe(false);
+    expect((nonMac as { error: string }).error).toContain('require macOS with Xcode');
+
+    const win = await resolveNativeIosModule(repo, rnMod, 'win32');
+    expect(win.ok).toBe(false);
+
+    const managedExpo = await resolveNativeIosModule(
+      repo,
+      { ...rnMod, framework: 'Expo' },
+      'darwin',
+    );
+    expect(managedExpo.ok).toBe(false);
+    expect((managedExpo as { error: string }).error).toContain('managed Expo project');
   });
 });

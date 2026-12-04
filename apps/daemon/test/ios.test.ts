@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  bootSimulator,
   buildCommandFor,
   buildCommandForPhysicalDevice,
   installAndLaunch,
@@ -139,6 +140,98 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       expect(r.ok).toBe(false);
       expect((r as { error: string }).error).toContain('No .xcodeproj or .xcworkspace was found');
     });
+
+    it('requires pod install when Podfile exists without Pods/Manifest.lock or .xcworkspace', async () => {
+      const bin = join(dir, 'bin');
+      fakeBin(bin, 'xcodebuild', 'echo "{}"');
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      mkdirSync(join(dir, 'App.xcodeproj'));
+      writeFileSync(join(dir, 'Podfile'), 'platform :ios, "15.0"\n');
+      const r = await resolveBuildPlan(dir, { path: '.' } as never);
+      expect(r.ok).toBe(false);
+      expect((r as { error: string }).error).toContain('pod install');
+    });
+
+    it('reads schemes & Debug configuration from sibling .xcodeproj while building CocoaPods .xcworkspace', async () => {
+      const bin = join(dir, 'bin');
+      mkdirSync(join(dir, 'App.xcodeproj'));
+      mkdirSync(join(dir, 'App.xcworkspace'));
+      mkdirSync(join(dir, 'Pods'), { recursive: true });
+      writeFileSync(join(dir, 'Podfile'), 'platform :ios, "15.0"\n');
+      writeFileSync(join(dir, 'Pods', 'Manifest.lock'), 'PODS:\n');
+      // Only return Debug configuration for `-project`, while `-workspace` omits configurations!
+      fakeBin(
+        bin,
+        'xcodebuild',
+        [
+          'if [ "$3" = "-workspace" ]; then echo \'{"workspace":{"name":"App","schemes":["Pods-App","App"]}}\'; exit 0; fi',
+          'echo \'{"project":{"name":"App","schemes":["App"],"configurations":["Debug","Release"]}}\'',
+        ].join('\n'),
+      );
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      const r = await resolveBuildPlan(dir, { path: '.' } as never);
+      expect(r).toMatchObject({
+        ok: true,
+        value: {
+          scheme: 'App',
+          configuration: 'Debug',
+          target: { kind: 'workspace', file: join(dir, 'App.xcworkspace') },
+        },
+      });
+    });
+
+    it('errors instead of guessing when CocoaPods workspace sibling .xcodeproj exposes multiple non-Pod schemes', async () => {
+      const bin = join(dir, 'bin');
+      mkdirSync(join(dir, 'App.xcodeproj'));
+      mkdirSync(join(dir, 'App.xcworkspace'));
+      mkdirSync(join(dir, 'Pods'), { recursive: true });
+      writeFileSync(join(dir, 'Podfile'), 'platform :ios, "15.0"\n');
+      writeFileSync(join(dir, 'Pods', 'Manifest.lock'), 'PODS:\n');
+      fakeBin(
+        bin,
+        'xcodebuild',
+        [
+          'if [ "$3" = "-workspace" ]; then echo \'{"workspace":{"name":"App","schemes":["Pods-App","App","App-tvOS"]}}\'; exit 0; fi',
+          'echo \'{"project":{"name":"App","schemes":["App","App-tvOS"],"configurations":["Debug","Release"]}}\'',
+        ].join('\n'),
+      );
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      const r = await resolveBuildPlan(dir, { path: '.' } as never);
+      expect(r.ok).toBe(false);
+      expect((r as { error: string }).error).toContain('Several schemes were found');
+    });
+
+    it('filters Pods-* schemes directly on a workspace without sibling .xcodeproj and refuses multiple app schemes', async () => {
+      const bin = join(dir, 'bin');
+      mkdirSync(join(dir, 'App.xcworkspace'));
+      mkdirSync(join(dir, 'Pods'), { recursive: true });
+      writeFileSync(join(dir, 'Podfile'), 'platform :ios, "15.0"\n');
+      writeFileSync(join(dir, 'Pods', 'Manifest.lock'), 'PODS:\n');
+      fakeBin(
+        bin,
+        'xcodebuild',
+        `echo '{"workspace":{"name":"App","schemes":["Pods-App","Pods-AppTests","App"],"configurations":["Debug","Release"]}}'`,
+      );
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      const okPlan = await resolveBuildPlan(dir, { path: '.' } as never);
+      expect(okPlan).toMatchObject({
+        ok: true,
+        value: {
+          scheme: 'App',
+          configuration: 'Debug',
+          target: { kind: 'workspace', file: join(dir, 'App.xcworkspace') },
+        },
+      });
+
+      fakeBin(
+        bin,
+        'xcodebuild',
+        `echo '{"workspace":{"name":"App","schemes":["Pods-App","App","App-tvOS"],"configurations":["Debug"]}}'`,
+      );
+      const ambiguousPlan = await resolveBuildPlan(dir, { path: '.' } as never);
+      expect(ambiguousPlan.ok).toBe(false);
+      expect((ambiguousPlan as { error: string }).error).toContain('Several schemes were found');
+    });
   });
 
   it('builds the xcodebuild command with scheme, Debug config and the simulator destination', async () => {
@@ -227,6 +320,39 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       expect(r.ok).toBe(false);
       expect((r as { error: string }).error).toContain('no products folder was found');
     });
+
+    it('rejects non-directory .app artifacts and invalid bundle identifiers', async () => {
+      const products = join(dir, 'Build', 'Products', 'Debug-iphonesimulator');
+      mkdirSync(products, { recursive: true });
+      writeFileSync(join(products, 'Fake.app'), 'not a directory');
+      const nonDir = await locateBuiltApp(plan(dir));
+      expect(nonDir.ok).toBe(false);
+      expect((nonDir as { error: string }).error).toContain('not a .app bundle directory');
+
+      rmSync(join(products, 'Fake.app'));
+      const appDir = join(products, 'App.app');
+      mkdirSync(appDir, { recursive: true });
+      writeFileSync(
+        join(appDir, 'Info.plist'),
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<plist><dict><key>CFBundleIdentifier</key><string>invalid bundle id with spaces</string></dict></plist>',
+      );
+      const badBundle = await locateBuiltApp(plan(dir));
+      expect(badBundle.ok).toBe(false);
+    });
+
+    it('rejects a symlinked .app bundle that resolves outside DerivedData', async () => {
+      const derived = join(dir, 'DerivedData');
+      const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
+      const outside = join(dir, 'outside');
+      const realApp = join(outside, 'Evil.app');
+      mkdirSync(products, { recursive: true });
+      mkdirSync(realApp, { recursive: true });
+      symlinkSync(realApp, join(products, 'Evil.app'), 'dir');
+      const r = await locateBuiltApp(plan(derived));
+      expect(r.ok).toBe(false);
+      expect((r as { error: string }).error).toContain('resolved outside DerivedData');
+    });
   });
 
   describe('installAndLaunch', () => {
@@ -237,6 +363,65 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       process.env.PATH = `${bin}${delimiter}${path}`;
       const r = await installAndLaunch('/tmp/App.app', 'com.example.app', 'not-a-real-udid');
       expect(r).toMatchObject({ error: expect.stringContaining('not a known simulator') });
+    });
+
+    it('bootSimulator validates UDID, skips already-booted or booting sims, handles boot races, and boots shutdown sims', async () => {
+      const bin = join(dir, 'bin');
+      const log = join(dir, 'simctl-boot.log');
+      const sims = JSON.stringify({
+        devices: {
+          'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+            { udid: 'SHUT-1', name: 'iPhone 15', state: 'Shutdown' },
+            { udid: 'BOOTING-1', name: 'iPhone 15 Pro', state: 'Booting' },
+            { udid: 'BOOT-1', name: 'iPhone 16', state: 'Booted' },
+          ],
+        },
+      });
+      fakeBin(
+        bin,
+        'xcrun',
+        [
+          `if [ "$2" = "list" ]; then echo '${sims}'; exit 0; fi`,
+          `echo "$*" >> "${log}"`,
+        ].join('\n'),
+      );
+      process.env.PATH = `${bin}${delimiter}${path}`;
+
+      expect((await bootSimulator('UNKNOWN')).ok).toBe(false);
+      expect(await bootSimulator('BOOT-1')).toEqual({
+        ok: true,
+        value: { booted: true, alreadyBooted: true },
+      });
+      expect(await bootSimulator('BOOTING-1')).toEqual({
+        ok: true,
+        value: { booted: true, alreadyBooted: true },
+      });
+      expect(await bootSimulator('SHUT-1')).toEqual({
+        ok: true,
+        value: { booted: true, alreadyBooted: false },
+      });
+      expect(readFileSync(log, 'utf8').trim()).toBe('simctl boot SHUT-1');
+
+      // Concurrent boot race reported by simctl boot error message
+      const simsWithRace = JSON.stringify({
+        devices: {
+          'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+            { udid: 'RACE-1', name: 'iPhone SE', state: 'Shutdown' },
+          ],
+        },
+      });
+      fakeBin(
+        bin,
+        'xcrun',
+        [
+          `if [ "$2" = "list" ]; then echo '${simsWithRace}'; exit 0; fi`,
+          'echo "Unable to boot device in current state: Booting" >&2; exit 149',
+        ].join('\n'),
+      );
+      expect(await bootSimulator('RACE-1')).toEqual({
+        ok: true,
+        value: { booted: true, alreadyBooted: true },
+      });
     });
 
     it('boots a shutdown simulator, then installs and launches, in that order', async () => {

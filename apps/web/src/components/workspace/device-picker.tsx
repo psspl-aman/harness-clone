@@ -60,8 +60,8 @@ interface DeviceList {
   devices: RunDeviceDto[];
   isPending: boolean;
   isFetching: boolean;
-  /** A missing prerequisite or list-command failure — shown instead of "no devices". */
-  prerequisiteError: string | null;
+  /** Missing prerequisite(s) or list-command failure(s) — shown alongside/instead of devices. */
+  prerequisiteErrors: string[];
   refetch: () => void;
   emulators: { id: string; name: string; platform: string }[];
   launch: ((id: string) => void) | null;
@@ -105,7 +105,7 @@ function useFlutterDeviceList(open: boolean): DeviceList {
       .map((d) => ({ id: d.id, name: d.name, kind: d.kind })),
     isPending: devices.isPending,
     isFetching: devices.isFetching,
-    prerequisiteError: devices.data?.error ?? null,
+    prerequisiteErrors: devices.data?.error ? [devices.data.error] : [],
     refetch: () => void devices.refetch(),
     emulators: devices.data?.emulators ?? [],
     launch: (id) => launchMutation.mutate(id),
@@ -114,13 +114,36 @@ function useFlutterDeviceList(open: boolean): DeviceList {
 }
 
 function useAndroidDeviceList(open: boolean): DeviceList {
+  const [boot, setBoot] = useState<{ id: string; baseline: number } | null>(null);
   const devices = useQuery({
     queryKey: qk.androidDevices,
     queryFn: api.mobile.androidDevices,
-    enabled: open,
+    enabled: open || !!boot,
     staleTime: 5_000,
+    refetchInterval: (q) =>
+      boot && (q.state.data?.devices.filter((x) => x.emulator).length ?? 0) <= boot.baseline
+        ? 5000
+        : false,
   });
   const d = devices.data;
+  const emulatorsOnline = d?.devices.filter((x) => x.emulator).length ?? 0;
+  const launchingId = boot && emulatorsOnline <= boot.baseline ? boot.id : null;
+  const launchMutation = useMutation({
+    mutationFn: (name: string) => api.mobile.launchAndroidEmulator(name),
+    onMutate: (name) => setBoot({ id: name, baseline: emulatorsOnline }),
+    onSuccess: (_r, name) => {
+      toast.success('Emulator starting', {
+        description: `"${name}" is booting — it appears under Devices once ready.`,
+      });
+      setTimeout(() => setBoot((b) => (b?.id === name ? null : b)), 120_000);
+    },
+    onError: (e) => {
+      setBoot(null);
+      toast.error('Could not launch the emulator', {
+        description: e instanceof ApiClientError ? e.message : String(e),
+      });
+    },
+  });
   return {
     // The backend's own error already distinguishes "adb not found" from a command failure.
     devices: (d?.devices ?? []).map((x: AndroidDeviceDto) => ({
@@ -130,11 +153,11 @@ function useAndroidDeviceList(open: boolean): DeviceList {
     })),
     isPending: devices.isPending,
     isFetching: devices.isFetching,
-    prerequisiteError: d?.error ?? null,
+    prerequisiteErrors: d?.error ? [d.error] : [],
     refetch: () => void devices.refetch(),
-    emulators: [],
-    launch: null,
-    launchingId: null,
+    emulators: (d?.emulators ?? []).map((e) => ({ id: e.name, name: e.name, platform: 'android' })),
+    launch: (name) => launchMutation.mutate(name),
+    launchingId,
   };
 }
 
@@ -143,6 +166,7 @@ function useAndroidDeviceList(open: boolean): DeviceList {
  *  devices are offered (a paired-but-disconnected one would just fail when picked); it
  *  reappears automatically once reconnected, since this list re-fetches on every open. */
 function useIosDeviceList(open: boolean): DeviceList {
+  const [bootingId, setBootingId] = useState<string | null>(null);
   const sims = useQuery({
     queryKey: qk.iosSimulators,
     queryFn: api.mobile.iosSimulators,
@@ -154,6 +178,25 @@ function useIosDeviceList(open: boolean): DeviceList {
     queryFn: api.mobile.iosPhysicalDevices,
     enabled: open,
     staleTime: 5_000,
+  });
+  const bootMutation = useMutation({
+    mutationFn: (udid: string) => api.mobile.bootIosSimulator(udid),
+    onMutate: (udid) => setBootingId(udid),
+    onSuccess: (res) => {
+      setBootingId(null);
+      void sims.refetch();
+      toast.success(res.alreadyBooted ? 'Simulator already booted' : 'Simulator booting', {
+        description: res.alreadyBooted
+          ? 'The selected iOS Simulator is ready.'
+          : 'The iOS Simulator is booting and ready to target.',
+      });
+    },
+    onError: (e) => {
+      setBootingId(null);
+      toast.error('Could not boot the simulator', {
+        description: e instanceof ApiClientError ? e.message : String(e),
+      });
+    },
   });
   const errorOf = (q: typeof sims | typeof physical) =>
     q.isError ? (q.error instanceof ApiClientError ? q.error.message : String(q.error)) : null;
@@ -174,25 +217,153 @@ function useIosDeviceList(open: boolean): DeviceList {
     ],
     isPending: sims.isPending || physical.isPending,
     isFetching: sims.isFetching || physical.isFetching,
-    prerequisiteError: errorOf(sims) ?? errorOf(physical),
+    prerequisiteErrors: [...new Set([errorOf(sims), errorOf(physical)].filter((e): e is string => !!e))],
     refetch: () => {
       void sims.refetch();
       void physical.refetch();
     },
-    emulators: [],
-    launch: null,
-    launchingId: null,
+    emulators: (sims.data ?? [])
+      .filter((s) => s.state !== 'Booted')
+      .map((s) => ({ id: s.udid, name: s.name, platform: s.runtime })),
+    launch: (udid) => bootMutation.mutate(udid),
+    launchingId: bootingId,
+  };
+}
+
+function useReactNativeDeviceList(open: boolean): DeviceList {
+  const [bootAndroid, setBootAndroid] = useState<{ id: string; baseline: number } | null>(null);
+  const [bootingSim, setBootingSim] = useState<string | null>(null);
+  const caps = useQuery({
+    queryKey: qk.hostCapabilities,
+    queryFn: api.mobile.hostCapabilities,
+    enabled: open,
+    staleTime: Infinity,
+  });
+  const isMac = caps.data?.platform === 'darwin';
+  const android = useQuery({
+    queryKey: qk.androidDevices,
+    queryFn: api.mobile.androidDevices,
+    enabled: open || !!bootAndroid,
+    staleTime: 5_000,
+    refetchInterval: (q) =>
+      bootAndroid &&
+      (q.state.data?.devices.filter((x) => x.emulator).length ?? 0) <= bootAndroid.baseline
+        ? 5000
+        : false,
+  });
+  const sims = useQuery({
+    queryKey: qk.iosSimulators,
+    queryFn: api.mobile.iosSimulators,
+    enabled: open && isMac,
+    staleTime: 5_000,
+  });
+  const emulatorsOnline = android.data?.devices.filter((x) => x.emulator).length ?? 0;
+  const androidLaunchingId =
+    bootAndroid && emulatorsOnline <= bootAndroid.baseline ? `android:${bootAndroid.id}` : null;
+  const launchMutation = useMutation({
+    mutationFn: async (target: string) => {
+      if (target.startsWith('ios:')) {
+        const res = await api.mobile.bootIosSimulator(target.slice('ios:'.length));
+        return { kind: 'ios' as const, id: target, alreadyBooted: res.alreadyBooted };
+      }
+      const name = target.slice('android:'.length);
+      await api.mobile.launchAndroidEmulator(name);
+      return { kind: 'android' as const, id: target };
+    },
+    onMutate: (target) => {
+      if (target.startsWith('ios:')) {
+        setBootingSim(target);
+      } else {
+        setBootAndroid({ id: target.slice('android:'.length), baseline: emulatorsOnline });
+      }
+    },
+    onSuccess: (res) => {
+      if (res.kind === 'ios') {
+        setBootingSim(null);
+        void sims.refetch();
+        toast.success(res.alreadyBooted ? 'Simulator already booted' : 'Simulator booting', {
+          description: res.alreadyBooted
+            ? 'The selected iOS Simulator is ready.'
+            : 'The iOS Simulator is booting and ready to target.',
+        });
+      } else {
+        const name = res.id.slice('android:'.length);
+        toast.success('Emulator starting', {
+          description: `"${name}" is booting — it appears under Devices once ready.`,
+        });
+        setTimeout(() => setBootAndroid((b) => (b?.id === name ? null : b)), 120_000);
+      }
+    },
+    onError: (e) => {
+      setBootAndroid(null);
+      setBootingSim(null);
+      toast.error('Could not start device', {
+        description: e instanceof ApiClientError ? e.message : String(e),
+      });
+    },
+  });
+  const simErr = sims.isError
+    ? sims.error instanceof ApiClientError
+      ? sims.error.message
+      : String(sims.error)
+    : null;
+  // Physical iOS devices are excluded for React Native/Expo (Simulator + Android only).
+  return {
+    devices: [
+      ...(android.data?.devices ?? []).map((x: AndroidDeviceDto) => ({
+        id: x.serial,
+        name: x.model ?? x.serial,
+        kind: 'android' as const,
+      })),
+      ...(isMac
+        ? (sims.data ?? []).map((x: SimulatorDto) => ({
+            id: x.udid,
+            name: x.name,
+            kind: 'ios' as const,
+          }))
+        : []),
+    ],
+    isPending: android.isPending || (isMac && sims.isPending),
+    isFetching: android.isFetching || (isMac && sims.isFetching),
+    prerequisiteErrors: [
+      android.data?.error ? `Android: ${android.data.error}` : null,
+      isMac && simErr ? `iOS: ${simErr}` : null,
+    ].filter((e): e is string => !!e),
+    refetch: () => {
+      void android.refetch();
+      if (isMac) void sims.refetch();
+    },
+    emulators: [
+      ...(android.data?.emulators ?? []).map((e) => ({
+        id: `android:${e.name}`,
+        name: e.name,
+        platform: 'android',
+      })),
+      ...(isMac
+        ? (sims.data ?? [])
+            .filter((s) => s.state !== 'Booted')
+            .map((s) => ({
+              id: `ios:${s.udid}`,
+              name: s.name,
+              platform: s.runtime,
+            }))
+        : []),
+    ],
+    launch: (id) => launchMutation.mutate(id),
+    launchingId: bootingSim ?? androidLaunchingId,
   };
 }
 
 function useDeviceList(capability: DeviceCapability | null, open: boolean): DeviceList {
-  // Hooks can't be called conditionally, so all three always run — each is itself disabled
-  // (enabled: open) unless it's the one actually in use, so only one ever fetches.
+  // Hooks can't be called conditionally, so all four always run — each is itself disabled
+  // (enabled: open) unless it's the one actually in use, so only the active one fetches.
   const flutter = useFlutterDeviceList(open && capability?.kind === 'flutter');
   const android = useAndroidDeviceList(open && capability?.kind === 'android');
   const ios = useIosDeviceList(open && capability?.kind === 'ios');
+  const rn = useReactNativeDeviceList(open && capability?.kind === 'react-native');
   if (capability?.kind === 'android') return android;
   if (capability?.kind === 'ios') return ios;
+  if (capability?.kind === 'react-native') return rn;
   return flutter;
 }
 
@@ -293,16 +464,22 @@ export function DevicePicker({
           <p className="text-muted-foreground px-2 py-1.5 text-xs">
             {capability.kind === 'ios'
               ? 'No simulator or connected physical device available. Create a simulator in Xcode (Window → Devices and Simulators), or connect and trust an iPhone/iPad.'
-              : capability.kind === 'android'
-                ? 'No emulator or phone connected. Start one, or plug in a phone with USB debugging on.'
-                : 'No emulator or phone connected.'}
+              : capability.kind === 'react-native'
+                ? 'No Android device/emulator or iOS Simulator available.'
+                : capability.kind === 'android'
+                  ? 'No emulator or phone connected. Start one, or plug in a phone with USB debugging on.'
+                  : 'No emulator or phone connected.'}
           </p>
         )}
         {!!list.emulators.length && list.launch && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              Start an emulator
+              {capability.kind === 'ios'
+                ? 'Boot a simulator'
+                : capability.kind === 'react-native'
+                  ? 'Start an emulator or simulator'
+                  : 'Start an emulator'}
             </DropdownMenuLabel>
             {list.emulators.map((e) => (
               <DropdownMenuItem
@@ -320,12 +497,19 @@ export function DevicePicker({
             ))}
           </>
         )}
-        {list.prerequisiteError && (
+        {list.prerequisiteErrors.length > 0 && (
           <>
             <DropdownMenuSeparator />
-            <div className="text-muted-foreground flex items-start gap-2 px-2 py-1.5 text-[11px] leading-snug">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-              <span>{list.prerequisiteError}</span>
+            <div className="space-y-1 px-2 py-1.5">
+              {list.prerequisiteErrors.map((err) => (
+                <div
+                  key={err}
+                  className="text-muted-foreground flex items-start gap-2 text-[11px] leading-snug"
+                >
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{err}</span>
+                </div>
+              ))}
             </div>
           </>
         )}
@@ -336,6 +520,10 @@ export function DevicePicker({
 
 function deviceDetail(capability: DeviceCapability, x: RunDeviceDto): string {
   if (capability.kind === 'ios') return x.kind === 'ios-physical' ? 'Physical device' : 'Simulator';
+  if (capability.kind === 'react-native') {
+    if (x.kind === 'ios') return 'iOS Simulator';
+    return /^emulator-\d+$/.test(x.id) ? 'Android Emulator' : 'Android Device';
+  }
   if (capability.kind === 'android') {
     // The underlying list already distinguishes these; re-derive the label from the id's
     // convention here too, since DeviceItem only gets the normalized {id, name, kind}.

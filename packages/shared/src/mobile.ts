@@ -99,10 +99,15 @@ export interface AndroidDeviceDto {
   emulator: boolean;
 }
 
+export interface AndroidEmulatorDto {
+  name: string;
+}
+
 export interface AndroidDevicesDto {
   /** `adb` (Android platform-tools) was found. */
   adb: boolean;
   devices: AndroidDeviceDto[];
+  emulators?: AndroidEmulatorDto[];
   error: string | null;
 }
 

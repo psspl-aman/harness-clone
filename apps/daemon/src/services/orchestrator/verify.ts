@@ -1,3 +1,4 @@
+import type { CheckResultDto } from '@ai-harness/shared';
 import { execa } from 'execa';
 import type { Redactor } from '../../safety/redact';
 
@@ -53,23 +54,67 @@ export async function runCheck(
 
 /**
  * Run the project's own install/build/test commands in the task worktree so
- * the pipeline doesn't rely on the Tester's word alone. Commands are the
- * user-confirmed strings from the project settings and run through a shell.
+ * the pipeline doesn't rely on the Tester's word alone. Unconfigured or skipped
+ * checks are explicitly recorded as `not_executed`.
  */
 export async function runProjectChecks(
   cwd: string,
   commands: { install?: string | null; build?: string | null; test?: string | null },
   opts: CheckOptions = {},
-): Promise<{ ok: boolean; steps: VerifyStep[] }> {
+): Promise<{ ok: boolean; steps: VerifyStep[]; results: CheckResultDto[] }> {
   const steps: VerifyStep[] = [];
+  const results: CheckResultDto[] = [];
+  let failedStep: VerifyStep['name'] | null = null;
   for (const name of ['install', 'build', 'test'] as const) {
-    const command = commands[name]?.trim();
-    if (!command) continue;
+    const command = commands[name]?.trim() || null;
+    if (!command) {
+      results.push({
+        name,
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      });
+      continue;
+    }
+    if (failedStep) {
+      results.push({
+        name,
+        status: 'not_executed',
+        command,
+        exitCode: null,
+        reason: `Skipped because ${failedStep} failed`,
+      });
+      continue;
+    }
     const step = await runCheck(cwd, name, command, opts);
     steps.push(step);
-    if (step.exitCode !== 0) return { ok: false, steps };
+    const passed = step.exitCode === 0;
+    results.push({
+      name,
+      status: passed ? 'passed' : 'failed',
+      command,
+      exitCode: step.exitCode,
+      reason: step.timedOut ? 'Timed out' : null,
+    });
+    if (!passed) failedStep = name;
   }
-  return { ok: true, steps };
+  return { ok: failedStep === null, steps, results };
+}
+
+export function formatCheckSummary(results: CheckResultDto[]): string {
+  return results
+    .map((r) => {
+      if (r.status === 'passed') return `- ${r.name}: PASSED (\`${r.command}\`)`;
+      if (r.status === 'failed') {
+        const suffix = [r.exitCode !== null ? `exit ${r.exitCode}` : null, r.reason]
+          .filter(Boolean)
+          .join(', ');
+        return `- ${r.name}: FAILED (\`${r.command}\`${suffix ? `, ${suffix}` : ''})`;
+      }
+      return `- ${r.name}: NOT EXECUTED${r.reason ? ` (${r.reason})` : ''}`;
+    })
+    .join('\n');
 }
 
 export function formatChecks(steps: VerifyStep[]): string {

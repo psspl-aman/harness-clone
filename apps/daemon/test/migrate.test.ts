@@ -57,10 +57,12 @@ describe('migrations by hash', () => {
     expect(tables(db)).not.toContain('project_secrets');
 
     const ran = migrateByHash(db, REAL);
-    expect(ran).toHaveLength(3);
+    expect(ran).toHaveLength(journal.entries.filter((e) => e.tag > '0012_deploys').length);
     expect(tables(db)).toContain('project_secrets');
     expect(columns(db, 'projects')).toContain('legacy');
     expect(columns(db, 'project_settings')).toContain('auto_push');
+    expect(columns(db, 'test_results')).toContain('check_results');
+    expect(columns(db, 'test_results')).toContain('tester_passed');
   });
 
   it('runs a migration merged in later even though newer ones already ran', () => {

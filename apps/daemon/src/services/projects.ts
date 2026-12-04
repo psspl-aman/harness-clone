@@ -101,6 +101,7 @@ export interface ProjectServiceDeps {
 export class ProjectService {
   private readonly db: Db;
   private readonly onboardingInFlight = new Map<string, Promise<void>>();
+  private readonly onboardingQueued = new Set<string>();
 
   constructor(private readonly deps: ProjectServiceDeps) {
     this.db = deps.db;
@@ -533,18 +534,36 @@ export class ProjectService {
 
   // ─── Onboarding ────────────────────────────────────────────────────────────
 
-  /** Analyse the project folder (idempotent; concurrent calls share one run). */
-  runOnboarding(id: string): Promise<void> {
+  /**
+   * Analyse the project folder. Concurrent calls share the active run by default;
+   * pass `queueIfRunning: true` after files land on disk so changes arriving mid-scan
+   * schedule one trailing pass without dropping updates.
+   */
+  runOnboarding(id: string, opts?: { queueIfRunning?: boolean }): Promise<void> {
     const existing = this.onboardingInFlight.get(id);
-    if (existing) return existing;
-    const run = this.doOnboarding(id).finally(() => this.onboardingInFlight.delete(id));
+    if (existing) {
+      if (opts?.queueIfRunning) this.onboardingQueued.add(id);
+      return existing;
+    }
+    const run = this.doOnboarding(id).finally(() => {
+      // Clear the active entry before launching any queued trailing run so it
+      // starts a fresh scan instead of coalescing back into this finished promise.
+      this.onboardingInFlight.delete(id);
+      if (this.onboardingQueued.delete(id)) {
+        void this.runOnboarding(id).catch((err) => {
+          this.deps.log.error({ err, projectId: id }, 'queued onboarding failed');
+        });
+      }
+    });
     this.onboardingInFlight.set(id, run);
     return run;
   }
 
-  /** Wait for background analyses to finish (used on shutdown). */
+  /** Wait for background analyses (including queued trailing runs) to finish. */
   async drain(): Promise<void> {
-    await Promise.allSettled([...this.onboardingInFlight.values()]);
+    while (this.onboardingInFlight.size) {
+      await Promise.allSettled([...this.onboardingInFlight.values()]);
+    }
   }
 
   /** Resume analyses interrupted by a daemon restart. */

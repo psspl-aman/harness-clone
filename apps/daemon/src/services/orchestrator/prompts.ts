@@ -304,6 +304,7 @@ ${tests ?? '(none)'}
 
 ${WORKTREE_RULES(ctx)}
 - Only touch documentation files. If a CHANGELOG exists, add an entry; don't create one just for this.
+- Never claim unexecuted checks passed and never include secret values in the report or follow-ups.
 
 ${JSON_ONLY}
 {
@@ -311,6 +312,7 @@ ${JSON_ONLY}
   "report": "Markdown: what changed and why, how it works, how to use it",
   "docsUpdated": ["README.md"],
   "limitations": ["Known limitations or follow-ups"],
+  "manualSteps": ["Optional user follow-ups, e.g. configure API keys locally or run pod install"],
   "memory": [{ "kind": "decision" | "convention" | "pitfall" | "feature" | "architecture" | "command", "title": "...", "content": "Facts future agents should know" }]
 }`;
 }

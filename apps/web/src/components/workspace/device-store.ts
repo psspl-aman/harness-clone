@@ -15,7 +15,7 @@ export const WEB_PREVIEW: RunDeviceDto = {
  * framework, rather than a separate UI per framework. `kind` drives both which API the device
  * list comes from and the `kind` sent to the Runner strategy; `label` is just for picker text.
  */
-export type DeviceCapabilityKind = 'flutter' | 'android' | 'ios';
+export type DeviceCapabilityKind = 'flutter' | 'android' | 'ios' | 'react-native';
 export interface DeviceCapability {
   kind: DeviceCapabilityKind;
   /** e.g. "Flutter", "Android", "React Native", "Expo", "iOS". */
@@ -33,12 +33,10 @@ export function deviceCapabilityFor(project: ProjectDetail): DeviceCapability | 
   switch (root.framework) {
     case 'Android':
       return { kind: 'android', label: 'Android' };
-    // React Native/Expo device-run targets Android today (native iOS execution for them
-    // isn't implemented yet) — same device list and RunDeviceDto.kind as native Android.
     case 'React Native':
-      return { kind: 'android', label: 'React Native' };
+      return { kind: 'react-native', label: 'React Native' };
     case 'Expo':
-      return { kind: 'android', label: 'Expo' };
+      return { kind: 'react-native', label: 'Expo' };
     case 'iOS (Xcode)':
       return { kind: 'ios', label: 'iOS' };
     default:

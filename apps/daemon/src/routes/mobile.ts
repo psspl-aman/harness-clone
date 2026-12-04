@@ -14,6 +14,11 @@ export function registerMobileRoutes(app: FastifyInstance, ctx: AppContext): voi
   // (Flutter may not even be installed for a native project).
   app.get('/api/mobile/android/devices', async () => ctx.mobile.androidDevices());
 
+  app.post('/api/mobile/android/emulators/:name/launch', async (req) => {
+    const { name } = z.object({ name: DeviceIdSchema }).parse(req.params);
+    return ctx.mobile.launchAndroidAvd(name);
+  });
+
   // Checked once per daemon start (not per request): a mobile build/run/test's tooling
   // doesn't change while the daemon is up, and probing it is several subprocess spawns.
   let hostCapabilities: Promise<HostCapabilitiesDto> | null = null;
@@ -39,6 +44,11 @@ export function registerMobileRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   // iOS Simulators for the Preview tab's device list and mirroring.
   app.get('/api/mobile/ios/simulators', async () => ctx.mobile.iosSimulators());
+
+  app.post('/api/mobile/ios/simulators/:udid/boot', async (req) => {
+    const { udid } = z.object({ udid: DeviceIdSchema }).parse(req.params);
+    return ctx.mobile.bootIosSimulator(udid);
+  });
 
   app.get('/api/mobile/ios/:serial/screen', async (req, reply) => {
     const png = await ctx.mobile.iosScreen(Serial.parse(req.params).serial);

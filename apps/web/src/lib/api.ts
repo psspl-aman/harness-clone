@@ -350,6 +350,11 @@ export const api = {
   mobile: {
     devices: () => request<MobileDevicesDto>('GET', '/api/mobile/devices'),
     androidDevices: () => request<AndroidDevicesDto>('GET', '/api/mobile/android/devices'),
+    launchAndroidEmulator: (name: string) =>
+      request<{ launched: true }>(
+        'POST',
+        `/api/mobile/android/emulators/${encodeURIComponent(name)}/launch`,
+      ),
     launchEmulator: (id: string) =>
       request<{ launched: true }>('POST', `/api/mobile/emulators/${encodeURIComponent(id)}/launch`),
     screenUrl: (serial: string) =>
@@ -362,6 +367,11 @@ export const api = {
       ),
     hostCapabilities: () => request<HostCapabilitiesDto>('GET', '/api/mobile/host-capabilities'),
     iosSimulators: () => request<SimulatorDto[]>('GET', '/api/mobile/ios/simulators'),
+    bootIosSimulator: (udid: string) =>
+      request<{ booted: true; alreadyBooted: boolean }>(
+        'POST',
+        `/api/mobile/ios/simulators/${encodeURIComponent(udid)}/boot`,
+      ),
     iosScreenUrl: (udid: string) =>
       `${DAEMON_URL}/api/mobile/ios/${encodeURIComponent(udid)}/screen`,
     iosPhysicalDevices: () =>

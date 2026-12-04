@@ -11,9 +11,9 @@
  */
 import type { IosPhysicalDeviceDto, MobileProjectInfo, SimulatorDto } from '@ai-harness/shared';
 import { execFile } from 'node:child_process';
-import { readdir, readFile, unlink } from 'node:fs/promises';
+import { access, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { which } from '../../engines/binary';
 import type { Result } from './android';
@@ -100,6 +100,7 @@ async function listSchemes(xcodebuild: string, target: XcodeTarget): Promise<Res
 }
 
 export interface XcodeBuildPlan {
+  xcodebuild?: string;
   target: XcodeTarget;
   scheme: string;
   configuration: string;
@@ -114,11 +115,64 @@ export async function resolveBuildPlan(
   const xcodebuild = await xcodebuildPath();
   if (!xcodebuild) return { ok: false, error: MISSING_XCODE };
   const projectDir = module.path === '.' ? localPath : join(localPath, module.path);
+  let entries: string[];
+  try {
+    entries = await readdir(projectDir);
+  } catch (err) {
+    return { ok: false, error: `Could not read ${projectDir}: ${(err as Error).message}` };
+  }
+  // CocoaPods preflight: building a workspace/project before `pod install` fails cryptically
+  // in Xcode or omits Pod schemes/frameworks; surface an actionable command upfront.
+  if (entries.includes('Podfile')) {
+    const hasWorkspace = entries.some((e) => e.endsWith('.xcworkspace'));
+    const hasManifest = await access(join(projectDir, 'Pods', 'Manifest.lock'))
+      .then(() => true)
+      .catch(() => false);
+    if (!hasWorkspace || !hasManifest) {
+      return {
+        ok: false,
+        error: `CocoaPods dependencies aren't installed in ${projectDir} — run \`pod install\` there first.`,
+      };
+    }
+  }
   const target = await resolveXcodeTarget(projectDir);
   if (!target.ok) return target;
-  const listing = await listSchemes(xcodebuild, target.value);
-  if (!listing.ok) return listing;
-  const { schemes, configurations } = listing.value;
+  let listing = entries.includes('Podfile')
+    ? null
+    : await listSchemes(xcodebuild, target.value);
+  // Real CocoaPods `xcodebuild -list -json -workspace` omits `configurations` and mixes in Pod
+  // schemes; inspect the sibling app `.xcodeproj` whenever Podfile is present or workspace listing
+  // lacks configurations, while still building via `-workspace`.
+  if (
+    target.value.kind === 'workspace' &&
+    (!listing || !listing.ok || listing.value.configurations.length === 0)
+  ) {
+    const siblingProjects = entries.filter(
+      (e) => e.endsWith('.xcodeproj') && e !== 'Pods.xcodeproj',
+    );
+    if (siblingProjects.length > 1) {
+      return {
+        ok: false,
+        error: `Several .xcodeproj files were found (${siblingProjects.join(', ')}) — AI Harness won't guess which to build.`,
+      };
+    }
+    if (siblingProjects.length === 1) {
+      listing = await listSchemes(xcodebuild, {
+        file: join(projectDir, siblingProjects[0]!),
+        kind: 'project',
+      });
+    } else if (!listing) {
+      listing = await listSchemes(xcodebuild, target.value);
+    }
+  }
+  if (!listing || !listing.ok) return listing ?? { ok: false, error: 'Could not list Xcode schemes.' };
+  // CocoaPods workspaces expose generated `Pods-*` library schemes alongside the app schemes;
+  // filter those out without ever guessing among multiple remaining application schemes.
+  const schemes =
+    target.value.kind === 'workspace'
+      ? listing.value.schemes.filter((s) => !s.startsWith('Pods-'))
+      : listing.value.schemes;
+  const { configurations } = listing.value;
   if (schemes.length === 0)
     return {
       ok: false,
@@ -137,6 +191,7 @@ export async function resolveBuildPlan(
   return {
     ok: true,
     value: {
+      xcodebuild,
       target: target.value,
       scheme: schemes[0]!,
       configuration: 'Debug',
@@ -148,8 +203,13 @@ export async function resolveBuildPlan(
 /** The `xcodebuild ... build` command for `plan`, targeting the iOS Simulator destination. */
 export function buildCommandFor(plan: XcodeBuildPlan, simulatorUdid: string): string {
   const flag = plan.target.kind === 'workspace' ? '-workspace' : '-project';
+  const bin = plan.xcodebuild
+    ? /[\s"']/.test(plan.xcodebuild)
+      ? `"${plan.xcodebuild}"`
+      : plan.xcodebuild
+    : 'xcodebuild';
   return [
-    'xcodebuild',
+    bin,
     flag,
     `"${plan.target.file}"`,
     '-scheme',
@@ -221,7 +281,37 @@ async function findBuiltApp(
     };
   }
   const apps = entries.filter((e) => e.endsWith('.app'));
-  if (apps.length === 1) return { ok: true, value: join(base, apps[0]!) };
+  if (apps.length === 1) {
+    const appPath = join(base, apps[0]!);
+    try {
+      if (!(await stat(appPath)).isDirectory()) {
+        return {
+          ok: false,
+          error: `Built product at ${appPath} is not a .app bundle directory.`,
+        };
+      }
+      const resolvedDerived = await realpath(resolve(derivedDataPath));
+      const resolvedApp = await realpath(resolve(appPath));
+      const rel = relative(resolvedDerived, resolvedApp);
+      if (
+        !rel ||
+        rel.startsWith('..') ||
+        isAbsolute(rel) ||
+        resolve(resolvedDerived, rel) !== resolvedApp
+      ) {
+        return {
+          ok: false,
+          error: `Built .app bundle resolved outside DerivedData (${resolvedApp}).`,
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Could not verify built .app bundle at ${appPath}: ${(err as Error).message}`,
+      };
+    }
+    return { ok: true, value: appPath };
+  }
   if (apps.length > 1)
     return {
       ok: false,
@@ -238,7 +328,9 @@ async function readBundleId(appPath: string): Promise<Result<string>> {
       { timeout: 10_000 },
     );
     const id = stdout.trim();
-    if (!id) throw new Error('empty');
+    if (!id || !/^[A-Za-z0-9.-]+$/.test(id)) {
+      throw new Error(`invalid bundle identifier "${id}"`);
+    }
     return { ok: true, value: id };
   } catch (err) {
     return {
@@ -286,15 +378,38 @@ async function simctl(args: string[], timeoutMs = 60_000): Promise<Result<string
 
 /** Boots `udid` if it isn't already — simctl install/launch need a booted simulator. */
 async function ensureBooted(udid: string): Promise<{ ok: true } | { error: string }> {
+  const r = await bootSimulator(udid);
+  return r.ok ? { ok: true } : { error: r.error };
+}
+
+/**
+ * Explicitly boot an available iOS Simulator by UDID (`xcrun simctl boot <udid>`).
+ * Refuses unknown UDIDs and physical devices cleanly, and treats Booted or Booting simulators
+ * (including concurrent boot races) as already booted.
+ */
+export async function bootSimulator(
+  udid: string,
+): Promise<Result<{ booted: true; alreadyBooted: boolean }>> {
   const sims = await listSimulators();
-  if (!sims.ok) return { error: sims.error };
+  if (!sims.ok) return sims;
   const sim = sims.value.find((s) => s.udid === udid);
-  if (!sim)
-    return { error: `${udid} is not a known simulator — physical iOS devices aren't supported.` };
-  if (sim.state === 'Booted') return { ok: true };
+  if (!sim) {
+    return {
+      ok: false,
+      error: `${udid} is not a known simulator — physical iOS devices cannot be booted here.`,
+    };
+  }
+  if (sim.state === 'Booted' || sim.state === 'Booting') {
+    return { ok: true, value: { booted: true, alreadyBooted: true } };
+  }
   const boot = await simctl(['boot', udid], 60_000);
-  if (!boot.ok) return { error: `Could not boot the simulator: ${boot.error}` };
-  return { ok: true };
+  if (!boot.ok) {
+    if (/current state:\s*(Booted|Booting)/i.test(boot.error)) {
+      return { ok: true, value: { booted: true, alreadyBooted: true } };
+    }
+    return { ok: false, error: `Could not boot simulator: ${boot.error}` };
+  }
+  return { ok: true, value: { booted: true, alreadyBooted: false } };
 }
 
 /** Installs `appPath` and launches `bundleId` on `udid` — simctl only, no shell involved. */
@@ -591,8 +706,13 @@ export function buildCommandForPhysicalDevice(
   signing: PhysicalSigningConfig,
 ): string {
   const flag = plan.target.kind === 'workspace' ? '-workspace' : '-project';
+  const bin = plan.xcodebuild
+    ? /[\s"']/.test(plan.xcodebuild)
+      ? `"${plan.xcodebuild}"`
+      : plan.xcodebuild
+    : 'xcodebuild';
   return [
-    'xcodebuild',
+    bin,
     flag,
     `"${plan.target.file}"`,
     '-scheme',

@@ -31,12 +31,15 @@ import { ensureSafeGitignore, identityConfig, initRepo, isSecretFile } from './g
 import type { GithubService } from './github';
 import * as gitops from './orchestrator/git-ops';
 import type { ProjectService } from './projects';
+import type { Redactor } from '../safety/redact';
 
 export interface GitManagerDeps {
   db: Db;
   bus: EventBus;
   projects: ProjectService;
   github: GithubService;
+  /** Masks secrets before submitting text externally (e.g., manual pull requests). */
+  redact?: Redactor;
   /** Serialises with the orchestrator's merges for the same project. */
   lock: <T>(projectId: string, fn: () => Promise<T>) => Promise<T>;
 }
@@ -594,11 +597,15 @@ export class GitManager {
     if (baseBranch === input.branch) throw badRequest('Pick a different branch to merge into');
     const task = this.taskRows(projectId).find((t) => t.branchName === input.branch);
     await this.pushBranch(dir, p.githubRepo, input.branch);
+    const redact = (s: string) => (this.d.redact ? this.d.redact(s) : s);
+    const rawTitle =
+      input.title ?? (task ? `${task.key}: ${task.title}` : titleFromBranch(input.branch));
+    const rawBody = input.body ?? (task ? task.description : `Opened from AI Harness.`);
     const pr = await this.d.github.createPullRequest(p.githubRepo, {
       head: input.branch,
       base: baseBranch,
-      title: input.title ?? (task ? `${task.key}: ${task.title}` : titleFromBranch(input.branch)),
-      body: input.body ?? (task ? task.description : `Opened from AI Harness.`),
+      title: redact(rawTitle),
+      body: redact(rawBody),
     });
     if (task && !task.pullRequestUrl)
       this.d.db.update(tasks).set({ pullRequestUrl: pr.url }).where(eq(tasks.id, task.id)).run();

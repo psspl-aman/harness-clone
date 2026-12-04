@@ -564,6 +564,7 @@ export class RunService {
     return needsInstall(
       p.localPath,
       launches.map((l) => l.cwd),
+      command,
     )
       ? command
       : null;

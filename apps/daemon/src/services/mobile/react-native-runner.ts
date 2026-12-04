@@ -1,4 +1,5 @@
-import type { RunDeviceDto } from '@ai-harness/shared';
+import type { MobileProjectInfo, RunDeviceDto } from '@ai-harness/shared';
+import { join } from 'node:path';
 import {
   adbReverse,
   adbReverseRemove,
@@ -7,83 +8,113 @@ import {
   installAndLaunch,
   readApkManifest,
 } from './android';
+import {
+  buildCommandFor as iosBuildCommandFor,
+  installAndLaunch as iosInstallAndLaunch,
+  isKnownSimulator,
+  locateBuiltApp,
+  resolveBuildPlan,
+} from './ios';
 import { waitForMetroReady } from './metro';
 import {
   hasExpoDevClient,
   reactNativeAppModules,
   reactNativeProjectDir,
   resolveNativeAndroidModule,
+  resolveNativeIosModule,
   resolveReactNativeModule,
 } from './react-native';
 import type { ExtraServiceDef, RunnerContext, RunnerStrategy } from './runner-strategy';
 
-/** Metro's conventional port — also what `adb reverse` bridges to the device over USB. */
+/** Metro's conventional port — also what `adb reverse` bridges to Android devices over USB. */
 const METRO_PORT = 8081;
 
+async function metroExtraService(projectDir: string, rn: MobileProjectInfo): Promise<ExtraServiceDef> {
+  let metroCommand = `npx react-native start --port ${METRO_PORT}`;
+  if (rn.framework === 'Expo') {
+    const devClientFlag = (await hasExpoDevClient(projectDir)) ? ' --dev-client' : '';
+    metroCommand = `npx expo start --localhost --port ${METRO_PORT}${devClientFlag}`;
+  }
+  return {
+    name: 'metro',
+    command: metroCommand,
+    cwd: projectDir,
+    port: METRO_PORT,
+    waitUntilReady: (signal) => waitForMetroReady({ port: METRO_PORT, signal }),
+  };
+}
+
 /**
- * React Native (CLI) and Expo (bare or prebuilt — not managed): Android build/install/launch
- * reuses android.ts's primitives as-is against the project's own `android/` folder. iOS isn't
- * implemented yet (that's WS-3) — refused with a clear message, not attempted.
- *
- * Both bare React Native and a prebuilt/bare Expo project's debug build need Metro serving
- * their JS at runtime — a managed Expo project never reaches this (resolveNativeAndroidModule
- * already refused it: no native `android/` folder to build). Metro runs as a second,
- * independently-lifecycled service alongside the Gradle build (RunService's existing
- * multi-service mechanism, unchanged), and `afterBuild` waits for it to be genuinely ready and
- * bridges the device to it (`adb reverse`) before installing/launching — never before Metro is
- * confirmed up. Expo's own CLI (`expo start`) is used for an Expo project instead of
- * `react-native start` — it implements the same `/status` readiness contract, but only Expo's
- * CLI knows how to serve an Expo-flavored Metro config correctly.
+ * React Native (CLI) and Expo (bare or prebuilt — not managed): supports both Android
+ * (via `android/` + Gradle + `adb reverse` + Metro) and iOS Simulator on macOS (via
+ * `ios/` + `xcodebuild` + `simctl` + Metro without `adb reverse`). Physical iOS devices
+ * remain explicitly blocked.
  */
 export const REACT_NATIVE_STRATEGY: RunnerStrategy = {
   name: 'React Native',
   isProject: (ctx) => reactNativeAppModules(ctx.mobileProjects).length > 0,
 
   async buildCommandForDevice(ctx: RunnerContext, device: RunDeviceDto) {
-    if (device.kind !== 'android')
+    if (device.kind === 'ios-physical')
       return {
         error:
-          device.kind === 'ios' || device.kind === 'ios-physical'
-            ? 'Native iOS execution for React Native/Expo isn’t implemented yet — only Android is supported so far.'
-            : `Native React Native/Expo execution needs an Android device or emulator, not ${device.kind}.`,
+          'Physical iOS devices aren’t supported for React Native/Expo yet — pick an iOS Simulator or an Android device.',
       };
+    if (device.kind !== 'android' && device.kind !== 'ios')
+      return {
+        error: `Native React Native/Expo execution needs an Android device/emulator or macOS iOS Simulator, not ${device.kind}.`,
+      };
+
     const rn = resolveReactNativeModule(ctx.mobileProjects);
     if (!rn.ok) return { error: rn.error };
+    const projectDir = reactNativeProjectDir(ctx.localPath, rn.value);
+
+    if (device.kind === 'ios') {
+      const iosModule = await resolveNativeIosModule(ctx.localPath, rn.value);
+      if (!iosModule.ok) return { error: iosModule.error };
+      if (!(await isKnownSimulator(device.id)))
+        return { error: `${device.name} isn’t a known iOS Simulator.` };
+      const plan = await resolveBuildPlan(ctx.localPath, iosModule.value);
+      if (!plan.ok) return { error: plan.error };
+      const metro = await metroExtraService(projectDir, rn.value);
+      return {
+        command: iosBuildCommandFor(plan.value, device.id),
+        cwd: join(ctx.localPath, iosModule.value.path),
+        extraServices: [metro],
+      };
+    }
+
     const androidModule = await resolveNativeAndroidModule(ctx.localPath, rn.value);
     if (!androidModule.ok) return { error: androidModule.error };
     const cmd = await buildCommand(ctx.localPath, androidModule.value);
     if (!cmd.ok) return { error: cmd.error };
-    // Reaching here means resolveNativeAndroidModule found a real android/ folder — a managed
-    // Expo project was already refused above, so both React Native and Expo past this point
-    // need Metro. Expo gets its own CLI, not react-native's, since only it knows how to apply
-    // Expo-flavored Metro config (plugins, asset resolution, etc.) correctly.
-    const projectDir = reactNativeProjectDir(ctx.localPath, rn.value);
-    let metroCommand = `npx react-native start --port ${METRO_PORT}`;
-    if (rn.value.framework === 'Expo') {
-      const devClientFlag = (await hasExpoDevClient(projectDir)) ? ' --dev-client' : '';
-      metroCommand = `npx expo start --localhost --port ${METRO_PORT}${devClientFlag}`;
-    }
-    const extraServices: ExtraServiceDef[] = [
-      {
-        name: 'metro',
-        command: metroCommand,
-        cwd: projectDir,
-        port: METRO_PORT,
-        waitUntilReady: (signal) => waitForMetroReady({ port: METRO_PORT, signal }),
-      },
-    ];
-    return { command: cmd.value.command, cwd: cmd.value.cwd, extraServices };
+    const metro = await metroExtraService(projectDir, rn.value);
+    return { command: cmd.value.command, cwd: cmd.value.cwd, extraServices: [metro] };
   },
 
   async afterBuild(ctx: RunnerContext, device: RunDeviceDto) {
     const rn = resolveReactNativeModule(ctx.mobileProjects);
     if (!rn.ok) return { error: rn.error };
+
+    if (device.kind === 'ios') {
+      const iosModule = await resolveNativeIosModule(ctx.localPath, rn.value);
+      if (!iosModule.ok) return { error: iosModule.error };
+      const plan = await resolveBuildPlan(ctx.localPath, iosModule.value);
+      if (!plan.ok) return { error: plan.error };
+      const built = await locateBuiltApp(plan.value, 'iphonesimulator');
+      if (!built.ok) return { error: built.error };
+      // iOS Simulators share host loopback directly with Metro — no `adb reverse`.
+      const result = await iosInstallAndLaunch(built.value.appPath, built.value.bundleId, device.id);
+      if ('error' in result) return { error: result.error };
+      return { ok: true };
+    }
+
+    if (device.kind !== 'android')
+      return { error: `Unsupported React Native device kind: ${device.kind}.` };
     const androidModule = await resolveNativeAndroidModule(ctx.localPath, rn.value);
     if (!androidModule.ok) return { error: androidModule.error };
     // By the time RunService calls afterBuild, it has already waited for Metro to be ready —
-    // bridge the device to it now, before installing/launching, never after. Both frameworks
-    // reaching this point get a Metro service (see buildCommandForDevice above), so both get
-    // bridged here too.
+    // bridge the device to it now, before installing/launching, never after.
     const reverse = await adbReverse(device.id, METRO_PORT, METRO_PORT);
     if ('error' in reverse) return { error: reverse.error };
     const apk = await findDebugApk(ctx.localPath, androidModule.value);
@@ -96,6 +127,6 @@ export const REACT_NATIVE_STRATEGY: RunnerStrategy = {
   },
 
   async afterStop(device: RunDeviceDto) {
-    await adbReverseRemove(device.id, METRO_PORT);
+    if (device.kind === 'android') await adbReverseRemove(device.id, METRO_PORT);
   },
 };

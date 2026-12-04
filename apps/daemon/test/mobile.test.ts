@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { analyzeProject } from '../src/services/onboarding/analyzer';
@@ -8,7 +8,11 @@ import {
   parseEmulators,
   withDevice,
 } from '../src/services/mobile/flutter';
-import { escapeInputText, parseAdbDevicesL } from '../src/services/mobile/mobile-service';
+import {
+  escapeInputText,
+  parseAdbDevicesL,
+  parseEmulatorAvds,
+} from '../src/services/mobile/mobile-service';
 import { createTestApp, tempDir, writeTree, type TestApp } from './helpers';
 
 const PUBSPEC = 'name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n';
@@ -292,6 +296,7 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
     expect(r.json()).toEqual({
       adb: true,
       error: null,
+      emulators: [],
       devices: [
         { serial: 'emulator-5554', model: 'sdk gphone64', emulator: true },
         { serial: 'R58M31WXXXX', model: 'SM S911U', emulator: false },
@@ -299,11 +304,186 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
     });
   });
 
-  it('reports adb missing clearly instead of an empty list', async () => {
+  it('discovers Android AVDs and launches only validated AVDs with exact args', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    const emuLog = join(root, 'emu.log');
+    writeFileSync(
+      join(bin, 'emulator'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "-list-avds" ]; then',
+        '  echo "INFO    | Storing crashdata..."',
+        '  echo "Pixel_8_API_35"',
+        '  echo "Tablet_API_34"',
+        '  exit 0',
+        'fi',
+        `echo "$*" >> "${emuLog}"`,
+        'sleep 3',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${delimiter}${path}`;
+
+    const listRes = await t.app.inject({ url: '/api/mobile/android/devices' });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().emulators).toEqual([
+      { name: 'Pixel_8_API_35' },
+      { name: 'Tablet_API_34' },
+    ]);
+
+    const invalidRes = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/NonExistent_AVD/launch',
+    });
+    expect(invalidRes.statusCode).toBe(400);
+
+    const badChars = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/Pixel%208%3B%20rm/launch',
+    });
+    expect(badChars.statusCode).toBe(400);
+
+    const launchRes = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/Pixel_8_API_35/launch',
+    });
+    expect(launchRes.statusCode).toBe(200);
+    expect(launchRes.json()).toEqual({ launched: true });
+    expect(readFileSync(emuLog, 'utf8').trim()).toBe('-avd Pixel_8_API_35');
+  });
+
+  it('keeps launched AVD alive when emulator writes stdout/stderr continuously after the 1.5s settle window', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    const survived = join(root, 'survived.txt');
+    writeFileSync(
+      join(bin, 'emulator'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "-list-avds" ]; then',
+        '  echo "Pixel_8_API_35"',
+        '  exit 0',
+        'fi',
+        'i=0',
+        'while [ "$i" -lt 22 ]; do',
+        '  echo "stdout log $i"',
+        '  echo "stderr log $i" >&2',
+        '  sleep 0.1',
+        '  i=$((i + 1))',
+        'done',
+        `echo "alive" > "${survived}"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${delimiter}${path}`;
+
+    const launchRes = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/Pixel_8_API_35/launch',
+    });
+    expect(launchRes.statusCode).toBe(200);
+    expect(launchRes.json()).toEqual({ launched: true });
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(survived) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(existsSync(survived)).toBe(true);
+    expect(readFileSync(survived, 'utf8').trim()).toBe('alive');
+  });
+
+  it('reports early non-zero emulator exit clearly during AVD launch', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    writeFileSync(
+      join(bin, 'emulator'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "-list-avds" ]; then',
+        '  echo "Pixel_8_API_35"',
+        '  exit 0',
+        'fi',
+        'exit 1',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${delimiter}${path}`;
+
+    const launchRes = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/Pixel_8_API_35/launch',
+    });
+    expect(launchRes.statusCode).toBe(400);
+    expect(launchRes.json().error.message).toContain('exit 1');
+  });
+
+  it('parseEmulatorAvds strips diagnostic noise and empty lines', () => {
+    expect(parseEmulatorAvds('\nINFO | banner\nWARN | something\nPixel_7\r\nPixel_7\nFold\n')).toEqual(
+      [{ name: 'Pixel_7' }, { name: 'Fold' }],
+    );
+  });
+
+  it('reports adb and emulator binaries missing clearly without crashing', async () => {
     process.env.PATH = '';
     const r = await t.app.inject({ url: '/api/mobile/android/devices' });
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ adb: false, devices: [] });
+    expect(r.json()).toMatchObject({ adb: false, devices: [], emulators: [] });
     expect(r.json().error).toContain('adb');
+
+    const missEmu = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/android/emulators/Pixel_8/launch',
+    });
+    expect(missEmu.statusCode).toBe(412);
+    expect(missEmu.json().error.code).toBe('EMULATOR_MISSING');
+  });
+
+  it('boots validated iOS Simulators via route and rejects unknown targets', async () => {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const simctlLog = join(root, 'simctl.log');
+    const simsJson = JSON.stringify({
+      devices: {
+        'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+          { udid: 'AAAA-1111', name: 'iPhone 16', state: 'Shutdown', isAvailable: true },
+          { udid: 'BBBB-2222', name: 'iPhone 16 Pro', state: 'Booted', isAvailable: true },
+        ],
+      },
+    });
+    writeFileSync(
+      join(bin, 'xcrun'),
+      [
+        '#!/bin/sh',
+        `if [ "$2" = "list" ]; then echo '${simsJson}'; exit 0; fi`,
+        `echo "$*" >> "${simctlLog}"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${delimiter}${path}`;
+
+    const bad = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/ios/simulators/UNKNOWN-UDID/boot',
+    });
+    expect(bad.statusCode).toBe(400);
+
+    const already = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/ios/simulators/BBBB-2222/boot',
+    });
+    expect(already.statusCode).toBe(200);
+    expect(already.json()).toEqual({ booted: true, alreadyBooted: true });
+
+    const boot = await t.app.inject({
+      method: 'POST',
+      url: '/api/mobile/ios/simulators/AAAA-1111/boot',
+    });
+    expect(boot.statusCode).toBe(200);
+    expect(boot.json()).toEqual({ booted: true, alreadyBooted: false });
+    expect(readFileSync(simctlLog, 'utf8').trim()).toBe('simctl boot AAAA-1111');
   });
 });
