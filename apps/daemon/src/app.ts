@@ -215,6 +215,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   handoff.attach();
   orchestrator.setHandoff(handoff);
   const errorService = new ErrorService(dbHandle.db, bus, taskService, terminals);
+  errorService.setRedactor(redactor);
   errorService.attach();
   errorService.setTaskFixer((id) => orchestrator.fixFailed(id));
   const runner = new RunService(dbHandle.db, bus, terminals, projects, errorService);

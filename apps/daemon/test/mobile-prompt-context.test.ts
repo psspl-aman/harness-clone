@@ -57,6 +57,51 @@ describe('mobileGuidanceBlock', () => {
       mobileGuidanceBlock([root, mobile({ path: 'packages/plugin', framework: 'Android' })]),
     ).toContain('1 more mobile project(s)');
   });
+
+  it('infers scratch mobile guidance from stackPreferences only for scratch projects without detected mobile metadata', () => {
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Flutter + Firebase' }),
+    ).toContain('flutter` CLI');
+    expect(
+      mobileGuidanceBlock([], {
+        origin: 'scratch',
+        stackPreferences: 'React Native Bare with TypeScript',
+      }),
+    ).toContain('Metro alone isn’t enough');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Expo SDK 51' }),
+    ).toContain('expo prebuild');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Android + Kotlin' }),
+    ).toContain('gradlew');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Jetpack Compose' }),
+    ).toContain('gradlew');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Kotlin + Jetpack Compose' }),
+    ).toContain('gradlew');
+    expect(
+      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'SwiftUI iOS Xcode' }),
+    ).toContain('shared Xcode scheme');
+
+    // Kotlin backend preferences, Web preferences, and existing repos remain empty.
+    for (const nonMobile of ['Kotlin', 'Kotlin + Ktor', 'Spring Boot + Kotlin', 'Next.js + Tailwind', null]) {
+      expect(
+        mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: nonMobile }),
+      ).toBe('');
+    }
+    expect(
+      mobileGuidanceBlock([], { origin: 'existing', stackPreferences: 'Flutter' }),
+    ).toBe('');
+
+    // Detected mobileProjects always wins over conflicting stackPreferences.
+    const resolved = mobileGuidanceBlock([mobile({ framework: 'Flutter', projectType: 'app' })], {
+      origin: 'scratch',
+      stackPreferences: 'React Native',
+    });
+    expect(resolved).toContain('## Mobile project: Flutter (app)');
+    expect(resolved).not.toContain('React Native');
+  });
 });
 
 function task(over: Partial<TaskDto> = {}): TaskDto {
@@ -125,6 +170,31 @@ describe('orchestrator prompts — mobile awareness', () => {
     expect(text).toContain('## Mobile project: Expo (app)');
     expect(text).toContain('expo prebuild');
   });
+
+  it('includes scratch mobile guidance for Developer before Task 1 and leaves Web prompts unchanged', () => {
+    const webCtx: RoleContext = {
+      ...roleContext([]),
+      project: {
+        ...roleContext([]).project,
+        origin: 'scratch',
+        stackPreferences: 'Fastify + SQLite',
+      },
+    };
+    const withoutScratchHint = developerPrompt(roleContext([]));
+    expect(developerPrompt(webCtx)).toBe(withoutScratchHint);
+
+    const mobileCtx: RoleContext = {
+      ...roleContext([]),
+      project: {
+        ...roleContext([]).project,
+        origin: 'scratch',
+        stackPreferences: 'React Native TypeScript',
+      },
+    };
+    const out = developerPrompt(mobileCtx);
+    expect(out).toContain('## Mobile project: React Native (app, planned from stack preferences)');
+    expect(out).toContain('Gradle wrapper');
+  });
 });
 
 function plannerContext(mobileProjects?: MobileProjectInfo[]): PlannerContext {
@@ -176,5 +246,37 @@ describe('planner prompt — mobile awareness', () => {
     );
     expect(text).toContain('## Mobile project: Android (library)');
     expect(text).toContain('no app to launch');
+  });
+
+  it('surfaces scratch mobile guidance on an empty scratch repo while leaving Web scratch prompts identical', () => {
+    const emptyWebBase = plannerContext(undefined);
+    emptyWebBase.project.origin = 'scratch';
+    emptyWebBase.project.stackPreferences = null;
+    emptyWebBase.report = {
+      ...emptyWebBase.report!,
+      stats: { files: 0, loc: 0 },
+      notes: ['This folder is empty.'],
+    } as unknown as PlannerContext['report'];
+
+    const emptyWebPrefs = plannerContext(undefined);
+    emptyWebPrefs.project.origin = 'scratch';
+    emptyWebPrefs.project.stackPreferences = 'Next.js + Tailwind';
+    emptyWebPrefs.report = { ...emptyWebBase.report! };
+
+    // Strip the single stackPreferences line difference to verify codebase summary stays identical.
+    expect(buildPlannerPrompt(emptyWebBase)).not.toContain('## Mobile project');
+    expect(buildPlannerPrompt(emptyWebPrefs)).not.toContain('## Mobile project');
+    expect(buildPlannerPrompt(emptyWebPrefs)).toContain(
+      'The repository is empty. The first tasks must scaffold the project.\n\n## Project memory',
+    );
+
+    const emptyRn = plannerContext(undefined);
+    emptyRn.project.origin = 'scratch';
+    emptyRn.project.stackPreferences = 'React Native Bare (TypeScript, Android)';
+    emptyRn.report = { ...emptyWebBase.report! };
+    const rnPrompt = buildPlannerPrompt(emptyRn);
+    expect(rnPrompt).toContain('The repository is empty. The first tasks must scaffold the project.');
+    expect(rnPrompt).toContain('## Mobile project: React Native (app, planned from stack preferences)');
+    expect(rnPrompt).toContain('Gradle wrapper');
   });
 });

@@ -5,7 +5,9 @@ export interface RoleContext {
   project: {
     name: string;
     description: string | null;
+    origin?: 'scratch' | 'existing';
     stack: string[];
+    stackPreferences?: string | null;
     commands: Record<string, string | null | undefined>;
     conventions: string[];
     mobileProjects?: MobileProjectInfo[];
@@ -45,7 +47,12 @@ function contextBlock(ctx: RoleContext): string {
     ctx.project.conventions.length
       ? `Conventions:\n${ctx.project.conventions.map((c) => `- ${c}`).join('\n')}`
       : '',
-    mobileGuidanceBlock(ctx.project.mobileProjects),
+    mobileGuidanceBlock(
+      ctx.project.mobileProjects,
+      ctx.project.origin
+        ? { origin: ctx.project.origin, stackPreferences: ctx.project.stackPreferences ?? null }
+        : undefined,
+    ),
     `## Project memory\n${memoryBlock(ctx)}`,
     `## Task ${t.key}: ${t.title}`,
     `Type: ${t.type} · Priority: ${t.priority} · Complexity: ${t.complexity}`,

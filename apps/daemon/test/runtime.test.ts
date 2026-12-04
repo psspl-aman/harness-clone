@@ -709,6 +709,64 @@ describe('error detection', () => {
     });
     expect(e!.message).toContain('engine crashed');
   });
+
+  it('redacts secrets before fingerprinting and handles nullable excerpts safely', async () => {
+    const secretA = 'super-secret-alpha-123456'; // gforge:allow — fake secret
+    const secretB = 'super-secret-bravo-789012'; // gforge:allow — fake secret
+    t.ctx.secrets.set('test:a', secretA);
+    t.ctx.secrets.set('test:b', secretB);
+    events.length = 0;
+
+    // Nullable / missing excerpt handled safely
+    const emptyErr = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'mobile-install',
+      message: 'Install failed cleanly',
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: null as unknown as string,
+    });
+    expect(emptyErr.excerpt).toBe('');
+
+    // Equivalent errors containing two different secrets redact before fingerprinting,
+    // deduplicating into a single DB row with occurrences === 2 and zero secret leakage.
+    const first = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'service-ready',
+      message: `Auth failed using ${secretA} and ghp_abcdefghijklmnopqrstuvwxyz0123456789`, // gforge:allow — fake token shape
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: `token=${secretA}`, // gforge:allow — fake assignment
+    });
+    const second = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'service-ready',
+      message: `Auth failed using ${secretB} and ghp_999999999999999999999999999999999999`, // gforge:allow — fake token shape
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: `token=${secretB}`, // gforge:allow — fake assignment
+    });
+
+    expect(second.id).toBe(first.id);
+    expect(second.occurrences).toBe(2);
+    expect(second.message).toBe('Auth failed using [REDACTED] and [REDACTED]');
+    expect(second.excerpt).toBe('token=[REDACTED]');
+
+    const stored = await errorsOf();
+    const deduped = stored.filter((x) => x.matcher === 'service-ready');
+    expect(deduped).toHaveLength(1);
+    const serializedStored = JSON.stringify(deduped);
+    expect(serializedStored).not.toContain(secretA);
+    expect(serializedStored).not.toContain(secretB);
+    expect(serializedStored).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789'); // gforge:allow — fake token assertion
+
+    const errorEvents = events.filter((ev) => ev.type === 'error.updated');
+    expect(errorEvents.length).toBeGreaterThanOrEqual(2);
+    const serializedEvents = JSON.stringify(errorEvents);
+    expect(serializedEvents).not.toContain(secretA);
+    expect(serializedEvents).not.toContain(secretB);
+    expect(serializedEvents).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789'); // gforge:allow — fake token assertion
+  });
 });
 
 describe('files', () => {

@@ -439,6 +439,14 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
         /Something other than Metro answered/,
       );
       await expect(readFile(adbLog, 'utf8')).rejects.toThrow();
+      const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+      expect(errs).toHaveLength(1);
+      expect(errs[0]).toMatchObject({
+        source: 'run',
+        matcher: 'service-ready',
+        status: 'open',
+      });
+      expect(errs[0].message).toMatch(/Something other than Metro answered/);
     } finally {
       if (!existsSync(metroFailNow)) writeFileSync(metroFailNow, '');
     }
@@ -493,9 +501,41 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
         new RegExp(`Port ${METRO_PORT} is already in use`),
       );
       await expect(readFile(adbLog, 'utf8')).rejects.toThrow();
+      const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+      expect(errs).toHaveLength(1);
+      expect(errs[0]).toMatchObject({
+        source: 'run',
+        matcher: 'service-ready',
+        status: 'open',
+      });
+      expect(errs[0].message).toContain(`Port ${METRO_PORT} is already in use`);
     } finally {
       blocker.close();
     }
+  });
+
+  it('records only a single error and stops Gradle when Metro crashes before readiness', async () => {
+    writeBareReactNative();
+    await t.ctx.projects.runOnboarding(projectId);
+    await clearInstall();
+    fakeGradlewBuildsApk(0, 10_000);
+    const adbLog = join(root, 'adb.log');
+    fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
+    fakeBin(join(root, 'bin'), 'npx', 'echo "metro boot failure"; exit 1');
+
+    const r = await start(device);
+    expect(r.statusCode).toBe(200);
+    await until(() => t.ctx.runner.status(projectId).status === 'crashed');
+    await until(async () => (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json().length >= 1);
+    await new Promise((res) => setTimeout(res, 150));
+
+    const final = t.ctx.runner.status(projectId);
+    expect(final.services.find((s) => s.name === 'metro')?.status).toBe('crashed');
+    expect(final.services.find((s) => s.name === 'app')?.status).toBe('stopped');
+    await expect(readFile(adbLog, 'utf8')).rejects.toThrow();
+    const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatchObject({ source: 'run', matcher: 'process-exit', status: 'open' });
   });
 
   it('stopping the run kills both the Gradle build and Metro', async () => {
@@ -517,6 +557,8 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
       'stopped',
     ]);
     expect(stop.json().status).toBe('stopped');
+    const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+    expect(errs).toHaveLength(0);
   });
 
   it('removes the ADB reverse mapping to Metro when the run stops', async () => {
@@ -568,6 +610,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     expect(stop.json().services.every((s: { status: string }) => s.status === 'stopped')).toBe(
       true,
     );
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
 
     // Metro's real process is confirmed gone (not just its status field) before trying again.
     await until(async () => !(await portInUse(METRO_PORT)));
@@ -584,6 +629,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     );
 
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
   });
 
   it('does not revert to running or crashed when stopped while afterBuild is still in flight', async () => {
@@ -648,6 +696,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
       const after = t.ctx.runner.status(projectId);
       expect(after.status).toBe('stopped');
       expect(after.services.every((s) => s.status === 'stopped' && s.error === null)).toBe(true);
+      expect(
+        (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+      ).toHaveLength(0);
 
       await until(async () => !(await portInUse(METRO_PORT)));
       const second = await start(device);
@@ -725,6 +776,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
         status: 'running',
         error: null,
       });
+      expect(
+        (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+      ).toHaveLength(0);
 
       await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
     } finally {
@@ -1049,12 +1103,18 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     expect(stop.json().services.every((s: { status: string }) => s.status === 'stopped')).toBe(
       true,
     );
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
 
     await until(async () => !(await portInUse(METRO_PORT)));
     const second = await start(device);
     expect(second.statusCode).toBe(200);
     await until(() => t.ctx.runner.status(projectId).status === 'running');
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
   });
 
   it('passes --dev-client when the prebuilt Expo project depends on expo-dev-client', async () => {
@@ -1071,6 +1131,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     // Stop before the test ends — otherwise Metro's still-pending readiness check can resolve
     // after afterEach() has already torn down the app/DB, throwing an unhandled rejection.
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    expect(
+      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+    ).toHaveLength(0);
   });
 
   it('never gives a managed Expo project a device Metro service (refused before Metro is ever considered)', async () => {

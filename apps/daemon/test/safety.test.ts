@@ -77,6 +77,90 @@ describe('classifier', () => {
     );
     expect(classifyTool('Grep', { pattern: 'TODO', path: 'src' }, ROOT).level).toBe('allow');
   });
+
+  it('protects mobile signing credentials while allowing Firebase client configs, templates and standard debug keystores', () => {
+    for (const c of [
+      'cat debug.keystore',
+      'cat /work/proj/debug.keystore',
+      'cat secrets/debug.keystore',
+      'cat sub/app/debug.keystore',
+      'cat /outside/android/app/debug.keystore',
+      'cat ../other/android/app/debug.keystore',
+      'cat android/app/release.keystore',
+      'cat app+release.keystore',
+      'cat android/upload.JKS',
+      'cat ios/AuthKey_1234.p8',
+      'cat ios/Profile.mobileprovision',
+      'cat android/key.properties',
+      'cat android/key.properties.example.local',
+      'cat keystore.properties.example.local',
+      'cat .env.example.local',
+      'cat .env.example.secret',
+      'cat keystore.properties.local',
+      'cat proj-firebase-adminsdk-123.json',
+      'cat my+app-firebase-adminsdk-1.json',
+    ]) {
+      expect([c, level(c)]).toEqual([c, 'confirm']);
+    }
+
+    for (const c of [
+      'cat app/debug.keystore',
+      'cat ./app/debug.keystore',
+      'cat /work/proj/app/debug.keystore',
+      'cat /work/proj/./app/debug.keystore',
+      'cat android/app/debug.keystore',
+      'cat apps/mobile/android/app/debug.keystore',
+      'cat android\\app\\debug.keystore',
+      'cat android/app/google-services.json',
+      'cat ios/Runner/GoogleService-Info.plist',
+      'cat android/key.properties.example',
+      'cat android/key.properties.sample',
+      'cat android/key.properties.template',
+      'cat android/key.properties.dist',
+      'cat keystore.properties.dist',
+      'cat .env.sample',
+      'cat .env.template',
+      'cat .env.dist',
+    ]) {
+      expect([c, level(c)]).toEqual([c, 'allow']);
+    }
+
+    expect(classifyTool('Read', { file_path: '/work/proj/debug.keystore' }, ROOT).level).toBe(
+      'confirm',
+    );
+    expect(classifyTool('Read', { file_path: '/outside/android/app/debug.keystore' }, ROOT).level).toBe(
+      'confirm',
+    );
+    expect(classifyTool('Read', { file_path: 'sub/app/debug.keystore' }, ROOT).level).toBe(
+      'confirm',
+    );
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/android/key.properties.example.local' }, ROOT)
+        .level,
+    ).toBe('confirm');
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/my+app-firebase-adminsdk-1.json' }, ROOT).level,
+    ).toBe('confirm');
+    expect(classifyTool('Edit', { file_path: '/work/proj/android/key.properties' }, ROOT).level).toBe(
+      'confirm',
+    );
+    expect(classifyTool('Read', { file_path: '/work/proj/android/app/debug.keystore' }, ROOT).level).toBe(
+      'allow',
+    );
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/apps/mobile/android/app/debug.keystore' }, ROOT)
+        .level,
+    ).toBe('allow');
+    expect(classifyTool('Read', { file_path: '/work/proj/app/debug.keystore' }, ROOT).level).toBe(
+      'allow',
+    );
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level,
+    ).toBe('allow');
+    expect(
+      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT).level,
+    ).toBe('allow');
+  });
 });
 
 describe('classifier — mobile device operations', () => {

@@ -1,12 +1,14 @@
 import type { GitActionResultDto, GitBranchDetailDto, GitOverviewDto } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { projects, tasks } from '../src/db/schema';
 import { newId } from '../src/lib/id';
+import { ensureSafeGitignore, isSecretFile } from '../src/services/git';
 import { parseStatus, redactUrl } from '../src/services/git-manager';
+import { commitAll } from '../src/services/orchestrator/git-ops';
 import { createTestApp, GIT_ID, tempDir, writeTree, type TestApp } from './helpers';
 
 const sh = (cwd: string, ...args: string[]) =>
@@ -318,5 +320,230 @@ describe('git tab', () => {
     expect(r.body.overview).toMatchObject({ isRepo: true, current: 'main', workingBranch: 'main' });
     expect(sh(dir, 'ls-files')).not.toContain('.env');
     expect((await req('POST', `/api/projects/${id}/git/init`)).status).toBe(409);
+  });
+});
+
+describe('mobile signing-credential secret protection and real-Git ignore negations', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0))
+      rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const makeRepo = (files: Record<string, string> = {}) => {
+    const dir = tempDir('af-git-secrets-');
+    dirs.push(dir);
+    sh(dir, 'init', '--initial-branch=main');
+    writeTree(dir, { 'README.md': '# Mobile\n', ...files });
+    sh(dir, 'add', '-A');
+    sh(dir, 'commit', '-m', 'initial');
+    return dir;
+  };
+
+  it('blocks private signing/admin credentials while keeping Firebase client configs, templates and standard debug keystores', () => {
+    for (const blocked of [
+      '.env',
+      '.ENV.local',
+      'certs/server.PEM',
+      'secrets/signing.key',
+      'ios/cert.p12',
+      '.npmrc',
+      'debug.keystore',
+      'secrets/debug.keystore',
+      'sub/app/debug.keystore',
+      'android/app/release.keystore',
+      'android/upload.JKS',
+      'AuthKey_ABCD1234.p8',
+      'ios/Profile.mobileprovision',
+      'android/key.properties',
+      'keystore.properties',
+      'config/my-app-firebase-adminsdk-xyz.json',
+      'my+app-firebase-adminsdk-1.json',
+      'android/app+release.keystore',
+      'android/key.properties.example.local',
+      'keystore.properties.example.local',
+      '.env.example.local',
+      'android/key.properties.local',
+      './sub/app/debug.keystore',
+    ]) {
+      expect([blocked, isSecretFile(blocked)]).toEqual([blocked, true]);
+    }
+
+    for (const allowed of [
+      'app/debug.keystore',
+      './app/debug.keystore',
+      '././app/debug.keystore',
+      'android/app/debug.keystore',
+      'apps/mobile/android/app/debug.keystore',
+      'android\\app\\debug.keystore',
+      'android/app/google-services.json',
+      'ios/Runner/GoogleService-Info.plist',
+      '.env.example',
+      '.env.sample',
+      '.env.template',
+      '.env.dist',
+      'android/key.properties.example',
+      'android/key.properties.sample',
+      'android/key.properties.template',
+      'android/key.properties.dist',
+      'keystore.properties.example',
+      'keystore.properties.sample',
+      'keystore.properties.template',
+      'keystore.properties.dist',
+      'src/App.tsx',
+    ]) {
+      expect([allowed, isSecretFile(allowed)]).toEqual([allowed, false]);
+    }
+  });
+
+  it('applies real Git .gitignore negations across root, monorepo, ignored parent dir, templates and tracked files', async () => {
+    const dir = makeRepo({
+      'android/app/google-services.json': '{"project_info":{}}',
+      'ios/Runner/GoogleService-Info.plist': '<plist/>',
+      'android/app/debug.keystore': 'already-tracked-debug-keystore',
+    });
+    // Add a user rule ignoring a parent folder to verify Git parent-dir behavior vs unignored monorepo.
+    writeFileSync(join(dir, '.gitignore'), 'ignored-parent/\n');
+    await ensureSafeGitignore(dir);
+
+    writeTree(dir, {
+      'debug.keystore': 'bad-root-keystore',
+      'release.keystore': 'secret-keystore',
+      'android/app/release.keystore': 'secret-release-keystore',
+      'app/debug.keystore': 'root-android-app-debug',
+      'apps/mobile/android/app/debug.keystore': 'monorepo-debug',
+      'ignored-parent/android/app/debug.keystore': 'under-ignored-parent',
+      'android/upload.jks': 'jks-secret',
+      'ios/AuthKey.p8': 'p8-secret',
+      'ios/App.mobileprovision': 'profile-secret',
+      'android/key.properties': 'storePassword=secret',
+      'android/key.properties.local': 'storePassword=secret-local',
+      'android/key.properties.example': 'storePassword=changeme',
+      'android/key.properties.sample': 'storePassword=changeme',
+      'android/key.properties.template': 'storePassword=changeme',
+      'android/key.properties.dist': 'storePassword=changeme',
+      'keystore.properties': 'keyPassword=secret',
+      'keystore.properties.prod': 'keyPassword=secret-prod',
+      'keystore.properties.example': 'keyPassword=changeme',
+      'keystore.properties.sample': 'keyPassword=changeme',
+      'keystore.properties.template': 'keyPassword=changeme',
+      'keystore.properties.dist': 'keyPassword=changeme',
+      '.env.example': 'A=1',
+      '.env.sample': 'A=1',
+      '.env.template': 'A=1',
+      '.env.dist': 'A=1',
+      'app-firebase-adminsdk-123.json': '{"type":"service_account"}',
+    });
+
+    const isIgnored = (relPath: string) =>
+      execFileSync('git', ['check-ignore', '--quiet', relPath], {
+        cwd: dir,
+        stdio: 'ignore',
+      });
+    const ignored = (relPath: string) => {
+      try {
+        isIgnored(relPath);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Ignored private credentials & arbitrary debug.keystore / ignored parent dir
+    for (const p of [
+      'debug.keystore',
+      'release.keystore',
+      'android/app/release.keystore',
+      'android/upload.jks',
+      'ios/AuthKey.p8',
+      'ios/App.mobileprovision',
+      'android/key.properties',
+      'android/key.properties.local',
+      'keystore.properties',
+      'keystore.properties.prod',
+      'app-firebase-adminsdk-123.json',
+      'ignored-parent/android/app/debug.keystore',
+    ]) {
+      expect([p, ignored(p)]).toEqual([p, true]);
+    }
+
+    // Allowed standard debug keystores & all 4 template suffixes
+    for (const p of [
+      'app/debug.keystore',
+      'apps/mobile/android/app/debug.keystore',
+      '.env.example',
+      '.env.sample',
+      '.env.template',
+      '.env.dist',
+      'android/key.properties.example',
+      'android/key.properties.sample',
+      'android/key.properties.template',
+      'android/key.properties.dist',
+      'keystore.properties.example',
+      'keystore.properties.sample',
+      'keystore.properties.template',
+      'keystore.properties.dist',
+    ]) {
+      expect([p, ignored(p)]).toEqual([p, false]);
+    }
+
+    // ensureSafeGitignore() never untracks already-tracked files
+    const tracked = sh(dir, 'ls-files').split('\n');
+    expect(tracked).toEqual(
+      expect.arrayContaining([
+        'android/app/google-services.json',
+        'ios/Runner/GoogleService-Info.plist',
+        'android/app/debug.keystore',
+      ]),
+    );
+
+    // Real commitAll() keeps Firebase client configs, templates & standard debug keystores, while
+    // withholding force-unignored or non-ignored private credentials if present in a fresh repo.
+    const wtDir = tempDir('af-wt-secrets-');
+    dirs.push(wtDir);
+    sh(wtDir, 'init', '--initial-branch=main');
+    writeTree(wtDir, { 'README.md': '# Init\n' });
+    sh(wtDir, 'add', '-A');
+    sh(wtDir, 'commit', '-m', 'init');
+    mkdirSync(join(wtDir, 'android', 'app'), { recursive: true });
+    mkdirSync(join(wtDir, 'apps', 'mobile', 'android', 'app'), { recursive: true });
+    mkdirSync(join(wtDir, 'ios', 'Runner'), { recursive: true });
+    writeTree(wtDir, {
+      'android/app/google-services.json': '{"client":true}',
+      'ios/Runner/GoogleService-Info.plist': '<plist/>',
+      'android/app/debug.keystore': 'standard-debug',
+      'apps/mobile/android/app/debug.keystore': 'monorepo-debug',
+      'android/key.properties.sample': 'sample',
+      'debug.keystore': 'root-debug-should-withhold',
+      'android/key.properties': 'secret=1',
+      'android/key.properties.example.local': 'secret=2',
+      'keystore.properties.example.local': 'secret=3',
+      'app+release.keystore': 'secret-plus',
+      'my+app-firebase-adminsdk-1.json': '{"type":"service_account"}',
+      'android/app/release.keystore': 'secret-ks',
+      'ios/AuthKey.p8': 'secret-p8',
+    });
+    const res = await commitAll(wtDir, 'test commit');
+    expect(res.files).toEqual(
+      expect.arrayContaining([
+        'android/app/google-services.json',
+        'ios/Runner/GoogleService-Info.plist',
+        'android/app/debug.keystore',
+        'apps/mobile/android/app/debug.keystore',
+        'android/key.properties.sample',
+      ]),
+    );
+    expect(res.skippedSecrets).toEqual(
+      expect.arrayContaining([
+        'debug.keystore',
+        'android/key.properties',
+        'android/key.properties.example.local',
+        'keystore.properties.example.local',
+        'app+release.keystore',
+        'my+app-firebase-adminsdk-1.json',
+        'android/app/release.keystore',
+        'ios/AuthKey.p8',
+      ]),
+    );
   });
 });

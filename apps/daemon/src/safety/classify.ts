@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path';
+import { isStandardAndroidDebugKeystore } from '../services/git';
 
 export type GuardLevel = 'allow' | 'confirm' | 'deny';
 export interface GuardVerdict {
@@ -9,8 +10,11 @@ export interface GuardVerdict {
 }
 
 const SECRET_PATH =
-  /(^|[\s/'"=])(\.env(\.[\w.-]+)?|[\w.-]*\.(pem|key|p12|pfx|keystore|jks)|id_(rsa|ed25519|ecdsa|dsa)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|credentials(\.json)?|\.aws\/credentials|\.ssh\/[\w.-]+|secrets?\.(json|ya?ml|toml))(?=$|[\s'";|&)])/i;
-const SAFE_ENV_TEMPLATE = /\.env\.(example|sample|template|dist)\b/gi;
+  /(^|[\s/'"=])(\.env(\.[^\s/'"=;|&)]+)?|[^\s/'"=;|&)]+\.(pem|key|p12|pfx|keystore|jks|p8|mobileprovision)|(?:key|keystore)\.properties(?:\.[^\s/'"=;|&)]+)?|[^\s/'"=;|&)]*firebase-adminsdk[^\s/'"=;|&)]*\.json|id_(rsa|ed25519|ecdsa|dsa)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|credentials(\.json)?|\.aws\/credentials|\.ssh\/[\w.-]+|secrets?\.(json|ya?ml|toml))(?=$|[\s'";|&)])/i;
+const SAFE_PROPERTIES_TEMPLATE =
+  /(^|[\s/'"=])(?:key|keystore)\.properties\.(example|sample|template|dist)(?=$|[\s'";|&)])/gi;
+const SAFE_ENV_TEMPLATE =
+  /(^|[\s/'"=])\.env\.(example|sample|template|dist)(?:\.bak)?(?=$|[\s'";|&)])/gi;
 
 const within = (root: string, p: string) => {
   const abs = isAbsolute(p) ? p : resolve(root, p);
@@ -23,8 +27,27 @@ const expandHome = (p: string) => p.replace(/^~(?=$|[\\/])/, homeDir());
 
 const allow = (summary: string): GuardVerdict => ({ level: 'allow', reason: '', summary });
 
-function mentionsSecretFile(text: string): boolean {
-  const cleaned = text.replace(SAFE_ENV_TEMPLATE, '');
+function mentionsSecretFile(text: string, root = ''): boolean {
+  const cleaned = text
+    .replace(/\\/g, '/')
+    .replace(SAFE_PROPERTIES_TEMPLATE, '$1')
+    .replace(SAFE_ENV_TEMPLATE, '$1')
+    .replace(
+      /(^|[\s'"=])([^\s'";|&=]*debug\.keystore)(?=$|[\s'";|&)])/gi,
+      (full, prefix: string, token: string) => {
+        const stripped = token.replace(/^(?:\.\/)+/, '');
+        if (root) {
+          const expanded = expandHome(stripped);
+          if (!within(root, expanded)) return full;
+          const abs = isAbsolute(expanded) ? expanded : resolve(root, expanded);
+          const rel = relative(resolve(root), abs).replace(/\\/g, '/');
+          return isStandardAndroidDebugKeystore(rel) ? prefix : full;
+        }
+        if (isAbsolute(stripped) || stripped.startsWith('../') || stripped.includes('/../'))
+          return full;
+        return isStandardAndroidDebugKeystore(stripped) ? prefix : full;
+      },
+    );
   return SECRET_PATH.test(cleaned);
 }
 
@@ -113,7 +136,8 @@ export function classifyCommand(command: string, root: string): GuardVerdict {
     /\bcat\s+\/proc\/\d+\/environ/.test(cmd)
   )
     return confirm('Prints environment variables (may contain secrets)');
-  if (mentionsSecretFile(cmd)) return confirm('Reads or writes a file that may contain secrets');
+  if (mentionsSecretFile(cmd, root))
+    return confirm('Reads or writes a file that may contain secrets');
 
   // Mobile device operations (adb, Gradle, xcrun simctl, Flutter, React Native/Expo native
   // execution). Read-only inspection (adb devices/logcat, flutter devices/doctor,
@@ -211,7 +235,7 @@ export function classifyTool(
       const summary = `${tool} ${path}`;
       if (path && !within(root, expandHome(path)))
         return { level: 'deny', reason: 'Agents may only write inside the project', summary };
-      if (mentionsSecretFile(` ${path}`))
+      if (mentionsSecretFile(` ${path}`, root))
         return { level: 'confirm', reason: 'Writes a file that may contain secrets', summary };
       return allow(summary);
     }
@@ -219,7 +243,7 @@ export function classifyTool(
     case 'Grep':
     case 'Glob': {
       const summary = `${tool} ${path || String(input.pattern ?? '')}`;
-      if (path && mentionsSecretFile(` ${path}`))
+      if (path && mentionsSecretFile(` ${path}`, root))
         return { level: 'confirm', reason: 'Reads a file that may contain secrets', summary };
       if (
         path &&

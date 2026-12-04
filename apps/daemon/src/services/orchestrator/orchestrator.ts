@@ -1898,7 +1898,9 @@ export class Orchestrator {
       project: {
         name: project.name,
         description: project.description,
+        origin: project.origin,
         stack: project.stack,
+        stackPreferences: project.stackPreferences,
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
         mobileProjects: project.onboardingReport?.mobileProjects,

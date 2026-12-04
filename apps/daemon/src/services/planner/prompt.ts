@@ -55,10 +55,16 @@ function memoryBlock(ctx: PlannerContext): string {
   return out.trim() || '(no project memory yet)';
 }
 
-function codebaseBlock(r: OnboardingReport | null): string {
-  if (!r) return '(not analysed yet)';
+function codebaseBlock(
+  r: OnboardingReport | null,
+  project: { origin: 'scratch' | 'existing'; stackPreferences: string | null },
+): string {
+  const mobileHint = mobileGuidanceBlock(r?.mobileProjects, project);
+  if (!r) return ['(not analysed yet)', mobileHint].filter(Boolean).join('\n');
   if (r.stats.files === 0 || r.notes.some((n) => n.includes('folder is empty')))
-    return 'The repository is empty. The first tasks must scaffold the project.';
+    return ['The repository is empty. The first tasks must scaffold the project.', mobileHint]
+      .filter(Boolean)
+      .join('\n');
   return [
     r.languages.length &&
       `Languages: ${r.languages.map((l) => `${l.name} ${l.share}%`).join(', ')}`,
@@ -66,7 +72,7 @@ function codebaseBlock(r: OnboardingReport | null): string {
     r.packageManagers.length && `Package manager: ${r.packageManagers.join(', ')}`,
     r.monorepo && `Monorepo (${r.monorepo.tool}): ${r.monorepo.packages.join(', ')}`,
     r.conventions.length && `Conventions:\n${r.conventions.map((c) => `- ${c}`).join('\n')}`,
-    mobileGuidanceBlock(r.mobileProjects),
+    mobileHint,
     `Structure:\n${clip(r.structure, 3000)}`,
   ]
     .filter(Boolean)
@@ -166,7 +172,7 @@ export function buildPlannerPrompt(ctx: PlannerContext): string {
   const sections = [
     `You are the Planner agent in AI Harness, a harness where specialised AI agents (Developer, Reviewer, Tester, Fixer, Documenter) build software from tasks you define. A human reviews and approves your plan before anything is built.`,
     `## Project\nName: ${p.name}\n${p.description ? `Description: ${p.description}\n` : ''}Path: ${p.localPath}\nOrigin: ${p.origin === 'scratch' ? 'new project from scratch' : 'existing codebase'}\n${p.stack.length ? `Detected stack: ${p.stack.join(', ')}\n` : ''}${p.stackPreferences ? `Stack preferences from the user: ${p.stackPreferences}\n` : ''}${cmds.length ? `Commands: ${cmds.map(([k, v]) => `${k}=\`${v}\``).join(', ')}` : ''}`.trim(),
-    `## Codebase summary\n${codebaseBlock(ctx.report)}`,
+    `## Codebase summary\n${codebaseBlock(ctx.report, { origin: p.origin, stackPreferences: p.stackPreferences })}`,
     `## Project memory\n${memoryBlock(ctx)}`,
   ];
   if (ctx.plan || ctx.tasks.length) {

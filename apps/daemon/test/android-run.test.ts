@@ -176,6 +176,14 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     await until(() => t.ctx.runner.status(projectId).status === 'crashed');
     const failed = t.ctx.runner.status(projectId);
     expect(failed.services[0]?.error).toMatch(/aapt|adb/);
+    await until(async () => {
+      const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+      return errs.length === 1;
+    });
+    const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
+    expect(errs).toMatchObject([
+      { source: 'run', matcher: 'mobile-install', status: 'open' },
+    ]);
   });
 
   it('refuses to start without a checked-in Gradle wrapper, never inventing a bare gradle command', async () => {

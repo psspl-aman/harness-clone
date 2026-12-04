@@ -1,19 +1,83 @@
-import type { MobileProjectInfo } from '@ai-harness/shared';
+import type { MobileFramework, MobileProjectInfo } from '@ai-harness/shared';
+
+export interface ScratchMobileHint {
+  origin: 'scratch' | 'existing';
+  stackPreferences: string | null;
+}
+
+const SCRATCH_FRAMEWORK_PATTERNS: [re: RegExp, framework: MobileFramework, extra: string[]][] = [
+  [
+    /\bexpo\b/i,
+    'Expo',
+    [
+      'If local native Android execution is needed in AI Harness, include native folders via `npx expo prebuild` (or bare workflow) and a working JS test script in `package.json`.',
+    ],
+  ],
+  [
+    /\breact[\s-]*native\b/i,
+    'React Native',
+    [
+      'Scaffold a bare React Native project with native `android/` (including a committed Gradle wrapper) and a working JS/TS unit test script in `package.json`.',
+    ],
+  ],
+  [
+    /\bflutter\b/i,
+    'Flutter',
+    [
+      'Include `pubspec.yaml`, `lib/main.dart`, and Dart unit/widget tests runnable via `flutter test`.',
+    ],
+  ],
+  [
+    /\b(?:android|jetpack\s+compose)\b/i,
+    'Android',
+    [
+      'Include a committed Gradle wrapper (`./gradlew` / `gradlew.bat`) and JUnit tests runnable via `./gradlew testDebugUnitTest`.',
+    ],
+  ],
+  [
+    /\b(?:ios|swiftui|xcode)\b/i,
+    'iOS (Xcode)',
+    ['Include a shared Xcode scheme in `.xcodeproj/xcshareddata/xcschemes/` so `xcodebuild` can discover it cleanly.'],
+  ],
+];
+
+function scratchMobileFramework(
+  stackPreferences: string,
+): { framework: MobileFramework; extra: string[] } | null {
+  for (const [re, framework, extra] of SCRATCH_FRAMEWORK_PATTERNS) {
+    if (re.test(stackPreferences)) return { framework, extra };
+  }
+  return null;
+}
 
 /**
  * Framework-aware guidance for the Planner/Developer/Reviewer/Tester/Fixer/Documenter
  * prompts, built from the project's own onboarding-detected mobile metadata (the same
- * `mobileProjects` analyzer.ts produces for CommandAdvisor) — not live filesystem probes
- * like CommandAdvisor's suggest-time context, since these prompts build from a project's
- * stored row, not a cwd being probed at the moment of asking. Returns '' when the root of
- * the project isn't a detected mobile project, so callers that `.filter(Boolean)` their
- * prompt sections stay byte-identical to before this existed.
+ * `mobileProjects` analyzer.ts produces for CommandAdvisor), with a scratch-only fallback
+ * from `stackPreferences` before Task 1 has scaffolded files on disk.
+ * Returns '' for non-mobile projects so non-mobile prompts stay byte-identical.
  */
 export function mobileGuidanceBlock(
   mobileProjects: MobileProjectInfo[] | null | undefined,
+  scratch?: ScratchMobileHint,
 ): string {
   const root = mobileProjects?.find((m) => m.path === '.');
-  if (!root) return '';
+  if (!root) {
+    if (scratch?.origin !== 'scratch' || !scratch.stackPreferences?.trim()) return '';
+    const inferred = scratchMobileFramework(scratch.stackPreferences);
+    if (!inferred) return '';
+    return [
+      `## Mobile project: ${inferred.framework} (app, planned from stack preferences)`,
+      ...frameworkNote({
+        path: '.',
+        framework: inferred.framework,
+        projectType: 'app',
+        targetPlatforms: [],
+        targetPlatformsVerified: false,
+      }),
+      ...inferred.extra,
+    ].join('\n');
+  }
   const nested = mobileProjects!.filter((m) => m.path !== '.').length;
   const lines = [
     `## Mobile project: ${root.framework} (${root.projectType})`,

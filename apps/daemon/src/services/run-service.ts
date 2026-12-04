@@ -20,7 +20,11 @@ import { badRequest, conflict, notFound } from '../http/errors';
 import { interactiveShell, shellCommand } from '../lib/platform';
 import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
-import type { ErrorService } from './errors/error-service';
+import {
+  MOBILE_INSTALL_MATCHER,
+  SERVICE_READY_MATCHER,
+  type ErrorService,
+} from './errors/error-service';
 import { ANDROID_STRATEGY } from './mobile/android-runner';
 import { FLUTTER_STRATEGY } from './mobile/flutter';
 import { IOS_STRATEGY } from './mobile/ios-runner';
@@ -374,8 +378,10 @@ export class RunService {
     // taken) still needs a resolved, failed `serviceReady` entry — onExit() only sees services
     // that reached launch() otherwise, and would wrongly proceed to install/launch the app.
     for (const s of run.services) {
-      if (s.status === 'crashed' && extraServices.some((e) => e.name === s.name))
+      if (s.status === 'crashed' && extraServices.some((e) => e.name === s.name)) {
         run.serviceReady.set(s.name, Promise.resolve({ error: s.error! }));
+        this.recordRunError(projectId, SERVICE_READY_MATCHER, s.error!, null);
+      }
     }
     const install = launches.length ? this.installFirst(p, launches) : null;
     if (install) {
@@ -570,9 +576,10 @@ export class RunService {
         run.serviceAbort.set(s.name, controller);
         const ready = extra.waitUntilReady(controller.signal).then(
           (r) => {
-            if (s.stopping || this.runs.get(run.projectId) !== run) return r;
+            if (s.stopping || s.terminalExited || this.runs.get(run.projectId) !== run) return r;
             if ('error' in r) {
               this.patch(run.projectId, s, { error: r.error });
+              this.recordRunError(run.projectId, SERVICE_READY_MATCHER, r.error, terminalId);
               void this.terminate(terminalId);
               this.stopSiblings(run, s.name, `Stopped — “${s.name}” failed: ${r.error}`);
             } else {
@@ -582,8 +589,10 @@ export class RunService {
           },
           (err: unknown) => {
             const error = err instanceof Error ? err.message : String(err);
-            if (s.stopping || this.runs.get(run.projectId) !== run) return { error };
+            if (s.stopping || s.terminalExited || this.runs.get(run.projectId) !== run)
+              return { error };
             this.patch(run.projectId, s, { error });
+            this.recordRunError(run.projectId, SERVICE_READY_MATCHER, error, terminalId);
             void this.terminate(terminalId);
             this.stopSiblings(run, s.name, `Stopped — “${s.name}” failed: ${error}`);
             return { error } as { error: string };
@@ -740,22 +749,44 @@ export class RunService {
         })
         .then((r) => {
           if (!r || stale()) return; // already patched above, or stopped/superseded while running
-          this.patch(
-            run.projectId,
-            s,
-            'error' in r
-              ? { status: 'crashed', exitCode: code, error: r.error }
-              : { status: 'running', exitCode: code },
-          );
+          if ('error' in r) {
+            this.patch(run.projectId, s, { status: 'crashed', exitCode: code, error: r.error });
+            this.recordRunError(run.projectId, MOBILE_INSTALL_MATCHER, r.error, terminalId);
+          } else {
+            this.patch(run.projectId, s, { status: 'running', exitCode: code });
+          }
         })
         .catch((err: unknown) => {
           if (stale()) return;
-          this.patch(run.projectId, s, {
-            status: 'crashed',
-            exitCode: code,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          const error = err instanceof Error ? err.message : String(err);
+          this.patch(run.projectId, s, { status: 'crashed', exitCode: code, error });
+          this.recordRunError(run.projectId, MOBILE_INSTALL_MATCHER, error, terminalId);
         });
+      return;
+    }
+    const wasStarting = s.status === 'starting';
+    const isExtraService = run.extraServices.some((e) => e.name === s.name);
+    if (!s.stopping && isExtraService) {
+      run.serviceAbort.get(s.name)?.abort();
+      const crashedEarly = code !== 0 || wasStarting;
+      const error =
+        s.error ??
+        (crashedEarly
+          ? `“${s.name}” exited unexpectedly before becoming ready${code !== null ? ` (exit ${code})` : ''}.`
+          : null);
+      this.patch(run.projectId, s, {
+        status: crashedEarly ? 'crashed' : 'stopped',
+        exitCode: code,
+        ...(error ? { error } : {}),
+      });
+      // Non-zero exits are already captured by ErrorService; only record here when an extra
+      // service exits cleanly (code 0) while still starting before ready.
+      if (code === 0 && wasStarting && error) {
+        this.recordRunError(run.projectId, SERVICE_READY_MATCHER, error, terminalId);
+      }
+      if (crashedEarly) {
+        this.stopSiblings(run, s.name, `Stopped — ${error}`);
+      }
       return;
     }
     this.patch(run.projectId, s, {
@@ -772,6 +803,20 @@ export class RunService {
     if (!terminalId) return;
     clearTimeout(this.settle.get(terminalId));
     this.settle.delete(terminalId);
+  }
+
+  private recordRunError(
+    projectId: string,
+    matcher: string,
+    message: string,
+    terminalSessionId: string | null,
+  ) {
+    this.errors.record(
+      projectId,
+      'run',
+      { matcher, message, filePath: null, line: null, column: null, excerpt: message },
+      { terminalSessionId },
+    );
   }
 
   private patch(projectId: string, s: ServiceState, patch: Partial<ServiceState>) {
