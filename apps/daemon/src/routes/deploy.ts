@@ -8,7 +8,7 @@ const DeploymentParams = z.object({
   deploymentId: z.string().regex(/^dep_[a-z0-9]{1,40}$/),
 });
 
-/** Deploying a project: its target config, manual deploys, history and logs. */
+/** Deploying a project: its target config, manual deploys, rollbacks, history and logs. */
 export function registerDeployRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/projects/:id/deploy', async (req) =>
     ctx.deploys.overview(ProjectId.parse(req.params).id),
@@ -22,6 +22,10 @@ export function registerDeployRoutes(app: FastifyInstance, ctx: AppContext): voi
   app.post('/api/projects/:id/deploy', async (req) =>
     ctx.deploys.deploy(ProjectId.parse(req.params).id, 'manual'),
   );
+  app.post('/api/projects/:id/deploy/:deploymentId/rollback', async (req) => {
+    const { id, deploymentId } = DeploymentParams.parse(req.params);
+    return ctx.deploys.rollback(id, deploymentId);
+  });
   app.post('/api/projects/:id/deploy/:deploymentId/cancel', async (req) => {
     const { id, deploymentId } = DeploymentParams.parse(req.params);
     return ctx.deploys.cancel(id, deploymentId);

@@ -12,7 +12,7 @@ export type DeployTarget = (typeof DEPLOY_TARGETS)[number];
 
 export const DEPLOY_STATUSES = ['running', 'success', 'failed', 'cancelled'] as const;
 export type DeployStatus = (typeof DEPLOY_STATUSES)[number];
-export type DeployTrigger = 'manual' | 'auto';
+export type DeployTrigger = 'manual' | 'auto' | 'rollback';
 
 /** Env var the saved token is passed in (never on the command line). */
 export const DEPLOY_TOKEN_ENV: Record<DeployTarget, string | null> = {

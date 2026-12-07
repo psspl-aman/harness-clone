@@ -101,14 +101,22 @@ export function deployDefaults(p: {
 }
 
 /** The deploy step itself. */
-export function deployStep(c: DeployConfig, bins: DeployBins): string {
+export function deployStep(
+  c: DeployConfig,
+  bins: DeployBins,
+  opts: { gitLease?: string } = {},
+): string {
   switch (c.target) {
     case 'vercel':
       return `${bins.vercel} deploy${c.dir?.trim() ? ` "${c.dir.trim()}"` : ''} --yes${c.production ? ' --prod' : ''}`;
     case 'firebase':
       return `${bins.firebase} deploy --only ${c.firebaseOnly?.trim() || 'hosting'}${c.firebaseProject ? ` --project ${c.firebaseProject}` : ''} --non-interactive`;
-    case 'git':
-      return `git push ${c.gitRemote || 'origin'} HEAD:refs/heads/${c.gitBranch || 'production'}`;
+    case 'git': {
+      const ref = `refs/heads/${c.gitBranch || 'production'}`;
+      const lease =
+        opts.gitLease !== undefined ? ` --force-with-lease=${ref}:${opts.gitLease}` : '';
+      return `git push${lease} ${c.gitRemote || 'origin'} HEAD:${ref}`;
+    }
     case 'custom':
       if (!c.command?.trim()) throw badRequest('Enter the deploy command');
       return c.command.trim();
@@ -120,13 +128,13 @@ export function deployCommand(
   c: DeployConfig,
   commands: Commands,
   bins: DeployBins,
-  opts: { install?: boolean } = {},
+  opts: { install?: boolean; gitLease?: string } = {},
 ): string {
   const steps: string[] = [];
   if (opts.install && commands.install?.trim()) steps.push(commands.install.trim());
   if (c.runTests && commands.test?.trim()) steps.push(commands.test.trim());
   if (c.runBuild && commands.build?.trim()) steps.push(commands.build.trim());
-  steps.push(deployStep(c, bins));
+  steps.push(deployStep(c, bins, opts));
   return steps.join(' && ');
 }
 
@@ -157,7 +165,7 @@ export interface DeployDeps {
   secrets: SecretStore;
   github: GithubService;
   errors: ErrorService;
-  /** AI Harness home: auto deploys of a branch that isn't checked out build in a worktree here. */
+  /** AI Harness home directory for deployments that build in an isolated worktree. */
   home: string;
 }
 
@@ -168,6 +176,7 @@ export interface DeployDeps {
  */
 export class DeployService {
   private readonly active = new Map<string, Active>();
+  private readonly starting = new Set<string>();
   private readonly checking = new Set<string>();
   private readonly soon = new Map<string, NodeJS.Timeout>();
   private timer: NodeJS.Timeout | null = null;
@@ -300,19 +309,50 @@ export class DeployService {
 
   // ── Deploying ──
 
+  /** Redeploy a successful, committed release using the current saved deploy settings. */
+  async rollback(projectId: string, deploymentId: string): Promise<DeploymentDto> {
+    this.project(projectId);
+    const source = this.dto(deploymentId);
+    if (source.projectId !== projectId) throw notFound('Deployment');
+    if (source.status !== 'success')
+      throw badRequest('Only successful deploys can be rolled back to');
+    if (!source.commit || source.dirty)
+      throw badRequest('This deploy cannot be restored because its exact source was not committed');
+    const config = this.configRow(projectId);
+    if (!config) throw badRequest('Set up deploying first (Deploy tab)');
+    if (config.config.target !== source.target)
+      throw badRequest('The saved deploy target must match the deployment being restored');
+    return this.deploy(projectId, 'rollback', { branch: source.branch, commit: source.commit });
+  }
+
   /**
    * Start a deploy. Manual deploys ship the project folder as it is (uncommitted changes
    * included); auto deploys ship the watched branch's commit — in the project folder when that
    * branch is checked out there, otherwise in a separate worktree (installing dependencies first).
+   * Rollbacks always use a clean worktree of the recorded commit.
    */
   async deploy(
     projectId: string,
     trigger: DeployTrigger = 'manual',
-    at?: { branch: string; commit: string },
+    at?: { branch: string | null; commit: string },
+  ): Promise<DeploymentDto> {
+    if (this.starting.has(projectId) || this.active.has(projectId))
+      throw conflict('A deploy is already running');
+    this.starting.add(projectId);
+    try {
+      return await this.startDeploy(projectId, trigger, at);
+    } finally {
+      this.starting.delete(projectId);
+    }
+  }
+
+  private async startDeploy(
+    projectId: string,
+    trigger: DeployTrigger,
+    at?: { branch: string | null; commit: string },
   ): Promise<DeploymentDto> {
     const p = this.project(projectId);
     if (p.archivedAt) throw conflict('This project is archived — restore it to deploy');
-    if (this.active.has(projectId)) throw conflict('A deploy is already running');
     const row = this.configRow(projectId);
     if (!row) throw badRequest('Set up deploying first (Deploy tab)');
     const config = row.config;
@@ -324,8 +364,10 @@ export class DeployService {
     let branch = current || null;
     let commit = head;
     let install = false;
-    if (at && !(at.branch === current && at.commit === head)) {
-      cwd = await this.worktree(p.localPath, projectId, at.commit);
+    if (at && (trigger === 'rollback' || !(at.branch === current && at.commit === head))) {
+      if ((await git(p.localPath, ['cat-file', '-e', `${at.commit}^{commit}`])) === null)
+        throw badRequest('The deployment commit is no longer available in this repository');
+      cwd = await this.worktree(p.localPath, projectId, at.commit, trigger === 'rollback');
       branch = at.branch;
       commit = at.commit;
       install = true;
@@ -336,23 +378,39 @@ export class DeployService {
         : false;
     const message = commit ? await git(cwd, ['log', '-1', '--format=%s', commit]) : null;
 
-    const command = deployCommand(config, p.commands, bins, { install });
     const env: Record<string, string> = { FORCE_COLOR: '1' };
     const tokenEnv = DEPLOY_TOKEN_ENV[config.target];
     const token = this.d.secrets.get(this.secretName(projectId));
     if (tokenEnv && token) env[tokenEnv] = token;
+    let gitLease: string | undefined;
     if (config.target === 'git') {
       const url = await git(p.localPath, ['remote', 'get-url', config.gitRemote || 'origin']);
       if (!url)
         throw badRequest(`This project has no git remote “${config.gitRemote || 'origin'}”`);
       Object.assign(env, this.d.github.gitEnvFor(url), { GIT_TERMINAL_PROMPT: '0' });
+      if (trigger === 'rollback') {
+        const remoteHead = await git(
+          p.localPath,
+          [
+            'ls-remote',
+            '--refs',
+            config.gitRemote || 'origin',
+            `refs/heads/${config.gitBranch || 'production'}`,
+          ],
+          env,
+        );
+        if (remoteHead === null)
+          throw badRequest('Could not read the deployment branch from the remote');
+        gitLease = remoteHead.split(/\s/)[0] ?? '';
+      }
     }
 
+    const command = deployCommand(config, p.commands, bins, { install, gitLease });
     const id = newId('dep');
     const sh = shellCommand(command);
     const term = this.d.terminals.create({
       kind: 'run',
-      title: `Deploy · ${LABELS[config.target]}`,
+      title: `${trigger === 'rollback' ? 'Rollback' : 'Deploy'} · ${LABELS[config.target]}`,
       cwd,
       command: sh.file,
       args: sh.args,
@@ -406,7 +464,8 @@ export class DeployService {
 
   /** Deploy the watched branch if it moved since the last look. */
   async check(projectId: string): Promise<DeploymentDto | null> {
-    if (this.checking.has(projectId) || this.active.has(projectId)) return null;
+    if (this.checking.has(projectId) || this.starting.has(projectId) || this.active.has(projectId))
+      return null;
     this.checking.add(projectId);
     try {
       const row = this.configRow(projectId);
@@ -528,8 +587,13 @@ export class DeployService {
     return this.emit(id);
   }
 
-  /** A clean checkout of `commit` for deploying a branch that isn't checked out (reused, so dependencies stay installed). */
-  private async worktree(repo: string, projectId: string, commit: string): Promise<string> {
+  /** Detached checkout of `commit`, reused for auto deploys and cleaned for rollbacks. */
+  private async worktree(
+    repo: string,
+    projectId: string,
+    commit: string,
+    clean = false,
+  ): Promise<string> {
     // Named like the project folder: CLIs (Vercel) name a new project after the folder.
     const path = join(this.d.home, 'deploys', projectId, basename(repo));
     const fail = (what: string) =>
@@ -544,6 +608,8 @@ export class DeployService {
       if ((await git(repo, ['worktree', 'add', '--force', '--detach', path, commit])) === null)
         throw fail('git worktree add failed');
     }
+    // Rollbacks must not inherit generated files or dependencies from a later release.
+    if (clean && (await git(path, ['clean', '-fdx'])) === null) throw fail('clean checkout failed');
     // Keep the project's Vercel link so deploys go to the same Vercel project.
     const link = join(repo, '.vercel');
     if (existsSync(link) && !existsSync(join(path, '.vercel')))

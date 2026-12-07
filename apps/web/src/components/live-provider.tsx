@@ -151,14 +151,23 @@ export function LiveProvider({ children }: { children: ReactNode }) {
               ?.deployments.find((x) => x.id === d.id);
             // Announce a deploy finishing (once: only when it was seen running).
             if (before?.status === 'running' && d.status === 'success')
-              toast.success(d.trigger === 'auto' ? 'Auto deploy finished' : 'Deployed', {
-                description: d.url ?? undefined,
-                action: d.url
-                  ? { label: 'Open', onClick: () => window.open(d.url!, '_blank', 'noopener') }
-                  : undefined,
-              });
+              toast.success(
+                d.trigger === 'auto'
+                  ? 'Auto deploy finished'
+                  : d.trigger === 'rollback'
+                    ? 'Rollback finished'
+                    : 'Deployed',
+                {
+                  description: d.url ?? undefined,
+                  action: d.url
+                    ? { label: 'Open', onClick: () => window.open(d.url!, '_blank', 'noopener') }
+                    : undefined,
+                },
+              );
             if (before?.status === 'running' && d.status === 'failed')
-              toast.error('Deploy failed', { description: d.error ?? undefined });
+              toast.error(d.trigger === 'rollback' ? 'Rollback failed' : 'Deploy failed', {
+                description: d.error ?? undefined,
+              });
             queryClient.setQueryData<DeployOverviewDto>(qk.deploy(d.projectId), (o) =>
               o
                 ? {

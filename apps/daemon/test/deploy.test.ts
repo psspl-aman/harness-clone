@@ -1,7 +1,10 @@
 import type { DeployOverviewDto, DeploymentDto } from '@ai-harness/shared';
+import { eq } from 'drizzle-orm';
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { deployments } from '../src/db/schema';
 import { deployCommand, deployDefaults, findDeployUrl } from '../src/services/deploy-service';
 import { createTestApp, GIT_ID, tempDir, type TestApp } from './helpers';
 
@@ -46,6 +49,9 @@ Hosting URL: https://demo.web.app`),
     expect(deployCommand(d.git, commands, BINS, { install: true })).toBe(
       'npm ci && git push origin HEAD:refs/heads/production',
     );
+    expect(deployCommand(d.git, commands, BINS, { gitLease: 'abc123' })).toBe(
+      'git push --force-with-lease=refs/heads/production:abc123 origin HEAD:refs/heads/production',
+    );
     // A Flutter app is built here and its web output uploaded.
     const flutter = deployDefaults({
       commands: { build: 'flutter build web' },
@@ -73,6 +79,11 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     (
       await t.app.inject({ method: 'POST', url: `/api/projects/${id}/deploy` })
     ).json() as DeploymentDto;
+  const rollback = (deploymentId: string, projectId = id) =>
+    t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/deploy/${deploymentId}/rollback`,
+    });
   const settled = async (depId: string) => {
     const end = Date.now() + 15_000;
     for (;;) {
@@ -173,6 +184,238 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toContain('build command');
   });
+
+  it.each([true, false])(
+    'restores committed source without changing working files (source is HEAD=%s)',
+    async (sourceIsHead) => {
+      writeFileSync(join(repo, 'source.txt'), 'release-one');
+      writeFileSync(join(repo, 'staged.txt'), 'original');
+      gitIn('add', '.');
+      gitIn('commit', '-qm', 'Release one');
+      const branch = gitIn('branch', '--show-current');
+      await configure({
+        target: 'custom',
+        command: node(
+          "console.log('SOURCE=' + require('node:fs').readFileSync('source.txt', 'utf8'))",
+        ),
+        auto: true,
+        autoBranch: branch,
+      });
+      const source = await deploy();
+      expect(await settled(source.id)).toBe('success');
+      if (!sourceIsHead) {
+        writeFileSync(join(repo, 'source.txt'), 'release-two');
+        gitIn('add', 'source.txt');
+        gitIn('commit', '-qm', 'Release two');
+        const newer = await t.ctx.deploys.check(id);
+        expect(await settled(newer!.id)).toBe('success');
+      }
+
+      // Rollback uses the saved settings, including install, tests, build and token.
+      await t.app.inject({
+        method: 'PATCH',
+        url: `/api/projects/${id}`,
+        payload: {
+          commands: {
+            install: node("console.log('INSTALL')"),
+            test: node("console.log('TEST')"),
+            build: node("console.log('BUILD')"),
+          },
+        },
+      });
+      await configure({
+        target: 'custom',
+        runTests: true,
+        runBuild: true,
+        command: node(
+          [
+            "const fs = require('node:fs');",
+            "console.log('SOURCE=' + fs.readFileSync('source.txt', 'utf8'));",
+            "console.log('ARTIFACT=' + fs.existsSync('artifact.txt'));",
+            "console.log(process.env.DEPLOY_TOKEN === 'rollback-test-token' ? 'TOKEN_OK' : 'NO_TOKEN');",
+            "console.log('Live URL: https://rollback.example.dev');",
+          ].join(' '),
+        ),
+        token: 'rollback-test-token',
+        auto: true,
+        autoBranch: branch,
+      });
+      const head = gitIn('rev-parse', 'HEAD');
+      writeFileSync(join(repo, 'source.txt'), 'working-edit');
+      writeFileSync(join(repo, 'staged.txt'), 'staged-edit');
+      gitIn('add', 'staged.txt');
+      writeFileSync(join(repo, 'scratch.txt'), 'untracked-edit');
+      const state = gitIn('status', '--porcelain');
+
+      const res = await rollback(source.id);
+      expect(res.statusCode).toBe(200);
+      const restored = res.json() as DeploymentDto;
+      expect(restored).toMatchObject({
+        trigger: 'rollback',
+        status: 'running',
+        commit: source.commit,
+        commitMessage: 'Release one',
+        branch,
+        dirty: false,
+      });
+      expect(restored.id).not.toBe(source.id);
+      expect(await settled(restored.id)).toBe('success');
+      const log = t.ctx.deploys.log(restored.id).log;
+      for (const expected of [
+        'INSTALL',
+        'TEST',
+        'BUILD',
+        'SOURCE=release-one',
+        'ARTIFACT=false',
+        'TOKEN_OK',
+      ])
+        expect(log).toContain(expected);
+      expect(log).not.toContain('rollback-test-token');
+      expect(gitIn('rev-parse', 'HEAD')).toBe(head);
+      expect(gitIn('branch', '--show-current')).toBe(branch);
+      expect(gitIn('status', '--porcelain')).toBe(state);
+      expect(readFileSync(join(repo, 'source.txt'), 'utf8')).toBe('working-edit');
+      expect(gitIn('show', ':staged.txt')).toBe('staged-edit');
+      expect(readFileSync(join(repo, 'scratch.txt'), 'utf8')).toBe('untracked-edit');
+      expect((await overview()).deployments.find((d) => d.id === source.id)).toMatchObject({
+        status: 'success',
+      });
+      expect((await overview()).deployments.find((d) => d.id === restored.id)?.url).toBe(
+        'https://rollback.example.dev',
+      );
+      expect(await t.ctx.deploys.check(id)).toBeNull();
+
+      // The reused checkout must discard untracked build output before another rollback.
+      writeFileSync(join(t.home, 'deploys', id, basename(repo), 'artifact.txt'), 'stale-output');
+      const repeated = (await rollback(source.id)).json() as DeploymentDto;
+      expect(await settled(repeated.id)).toBe('success');
+      expect(t.ctx.deploys.log(repeated.id).log).toContain('ARTIFACT=false');
+    },
+  );
+
+  it('rejects unrestorable deployments and deployments belonging to another project', async () => {
+    await configure({ target: 'custom', command: node('process.exit(0)') });
+    const source = await deploy();
+    expect(await settled(source.id)).toBe('success');
+    for (const patch of [
+      { dirty: true },
+      { commit: null },
+      { status: 'failed' as const },
+      { status: 'cancelled' as const },
+      { status: 'running' as const },
+    ]) {
+      t.ctx.db
+        .update(deployments)
+        .set({ dirty: false, commit: source.commit, status: 'success', ...patch })
+        .where(eq(deployments.id, source.id))
+        .run();
+      expect((await rollback(source.id)).statusCode).toBe(400);
+    }
+    t.ctx.db
+      .update(deployments)
+      .set({ status: 'success' })
+      .where(eq(deployments.id, source.id))
+      .run();
+    const other = await t.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: {
+        mode: 'scratch',
+        name: 'Other project',
+        location: { kind: 'local', parentDir: root, folderName: 'other' },
+      },
+    });
+    expect((await rollback(source.id, other.json().id)).statusCode).toBe(404);
+    expect((await rollback('dep_missing')).statusCode).toBe(404);
+    await configure({ target: 'vercel' });
+    expect((await rollback(source.id)).statusCode).toBe(400);
+    await t.app.inject({ method: 'DELETE', url: `/api/projects/${id}/deploy/config` });
+    expect((await rollback(source.id)).statusCode).toBe(400);
+    expect((await overview()).deployments).toHaveLength(1);
+  });
+
+  it('releases the startup guard when the recorded commit is unavailable', async () => {
+    await configure({ target: 'custom', command: node('process.exit(0)') });
+    const source = await deploy();
+    expect(await settled(source.id)).toBe('success');
+    t.ctx.db
+      .update(deployments)
+      .set({ commit: '0'.repeat(40) })
+      .where(eq(deployments.id, source.id))
+      .run();
+    const res = await rollback(source.id);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toContain('no longer available');
+    const next = await deploy();
+    expect(await settled(next.id)).toBe('success');
+  });
+
+  it('serializes rollback startup with other deploy requests and supports cancellation', async () => {
+    await configure({ target: 'custom', command: node('process.exit(0)') });
+    const source = await deploy();
+    expect(await settled(source.id)).toBe('success');
+    await configure({ target: 'custom', command: node('setTimeout(() => {}, 30000)') });
+    const responses = await Promise.all([
+      rollback(source.id),
+      rollback(source.id),
+      t.app.inject({ method: 'POST', url: `/api/projects/${id}/deploy` }),
+    ]);
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 409, 409]);
+    const active = responses.find((r) => r.statusCode === 200)!.json() as DeploymentDto;
+    expect(active.trigger).toBe('rollback');
+    await t.app.inject({ method: 'POST', url: `/api/projects/${id}/deploy/${active.id}/cancel` });
+    expect(await settled(active.id)).toBe('cancelled');
+  });
+
+  it.each([false, true])(
+    'rolls back a git deployment with a lease (remote changes=%s)',
+    async (remoteChanges) => {
+      const remote = tempDir('af-rollback-remote-');
+      const remoteHead = () =>
+        execFileSync('git', ['rev-parse', 'live'], { cwd: remote, encoding: 'utf8' }).trim();
+      try {
+        execFileSync('git', ['init', '-q', '--bare', remote]);
+        gitIn('remote', 'add', 'origin', remote);
+        await configure({ target: 'git', gitRemote: 'origin', gitBranch: 'live' });
+        const source = await deploy();
+        expect(await settled(source.id)).toBe('success');
+        writeFileSync(join(repo, 'release.txt'), 'release-two');
+        gitIn('add', '.');
+        gitIn('commit', '-qm', 'Release two');
+        const second = await deploy();
+        expect(await settled(second.id)).toBe('success');
+        const lease = remoteHead();
+        await t.app.inject({
+          method: 'PATCH',
+          url: `/api/projects/${id}`,
+          payload: {
+            commands: {
+              install: node(
+                "process.stdin.once('data', () => process.exit(0)); process.stdin.resume()",
+              ),
+            },
+          },
+        });
+        const res = await rollback(source.id);
+        expect(res.statusCode).toBe(200);
+        const restored = res.json() as DeploymentDto;
+        expect(restored.command).toContain(`--force-with-lease=refs/heads/live:${lease}`);
+        if (remoteChanges) {
+          writeFileSync(join(repo, 'release.txt'), 'release-three');
+          gitIn('add', '.');
+          gitIn('commit', '-qm', 'Concurrent release');
+          gitIn('push', '-q', 'origin', 'HEAD:refs/heads/live');
+        }
+        const head = gitIn('rev-parse', 'HEAD');
+        t.ctx.terminals.write(restored.terminalId!, 'continue\r');
+        expect(await settled(restored.id)).toBe(remoteChanges ? 'failed' : 'success');
+        expect(remoteHead()).toBe(remoteChanges ? head : source.commit);
+        expect(gitIn('rev-parse', 'HEAD')).toBe(head);
+      } finally {
+        rmSync(remote, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      }
+    },
+  );
 
   it('auto deploys new commits on the watched branch', async () => {
     gitIn('branch', 'release');

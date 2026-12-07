@@ -231,6 +231,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Choose whether to run tests and the build first, and whether it’s a production deploy.',
           'Press Deploy for a manual deploy. Turn on Auto deploy to ship whenever the chosen branch gets new commits.',
           'Every deploy keeps its log, and the live URL when it’s found.',
+          'Use Roll back on a successful deployment to redeploy its committed source with the current saved settings. Deployments with uncommitted changes cannot be restored.',
         ],
       },
       {

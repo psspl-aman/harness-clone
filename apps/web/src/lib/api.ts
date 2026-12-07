@@ -374,6 +374,8 @@ export const api = {
       request<DeployOverviewDto>('DELETE', `/api/projects/${projectId}/deploy/config`),
     start: (projectId: string) =>
       request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy`),
+    rollback: (projectId: string, deploymentId: string) =>
+      request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/rollback`),
     cancel: (projectId: string, deploymentId: string) =>
       request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
     log: (projectId: string, deploymentId: string) =>

@@ -16,6 +16,7 @@ import {
   GitBranch,
   Loader2,
   Rocket,
+  RotateCcw,
   Save,
   ScrollText,
   Square,
@@ -35,6 +36,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -496,13 +498,29 @@ const STATUS = {
 } as const;
 
 function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverviewDto }) {
+  const qc = useQueryClient();
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const [logOf, setLogOf] = useState<DeploymentDto | null>(null);
+  const [rollbackOf, setRollbackOf] = useState<DeploymentDto | null>(null);
+  const rollback = useMutation({
+    mutationFn: (id: string) => api.deploy.rollback(projectId, id),
+    onSuccess: (d) => {
+      qc.setQueryData<DeployOverviewDto>(qk.deploy(projectId), (o) =>
+        o && !o.deployments.some((x) => x.id === d.id)
+          ? { ...o, deployments: [d, ...o.deployments] }
+          : o,
+      );
+      setRollbackOf(null);
+      if (d.terminalId) showTerminal(d.terminalId);
+    },
+    onError: (e) => toast.error('Could not start rollback', { description: errMsg(e) }),
+  });
   const cancel = useMutation({
     mutationFn: (id: string) => api.deploy.cancel(projectId, id),
     onError: (e) => toast.error('Could not cancel', { description: errMsg(e) }),
   });
   const live = data.deployments.find((d) => d.status === 'success' && d.url);
+  const running = data.deployments.some((d) => d.status === 'running');
 
   return (
     <Card className="gap-3 shadow-xs">
@@ -543,7 +561,11 @@ function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverv
                         variant={d.trigger === 'auto' ? 'secondary' : 'outline'}
                         className="text-[10px] font-normal"
                       >
-                        {d.trigger === 'auto' ? 'Auto' : 'Manual'}
+                        {d.trigger === 'auto'
+                          ? 'Auto'
+                          : d.trigger === 'rollback'
+                            ? 'Rollback'
+                            : 'Manual'}
                       </Badge>
                       {d.url && (
                         <a
@@ -574,6 +596,32 @@ function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverv
                       {timeAgo(d.startedAt)}
                       {took && ` · ${took}`}
                     </span>
+                    {d.status === 'success' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        aria-label={`Roll back to ${d.commit?.slice(0, 7) ?? 'deployment'}`}
+                        title={
+                          !d.commit || d.dirty
+                            ? 'This deployment included source that was not committed'
+                            : !data.config || data.config.target !== d.target
+                              ? 'Save a matching deploy target first'
+                              : 'Redeploy this commit using the saved deploy settings'
+                        }
+                        disabled={
+                          rollback.isPending ||
+                          running ||
+                          !d.commit ||
+                          d.dirty ||
+                          !data.config ||
+                          data.config.target !== d.target
+                        }
+                        onClick={() => setRollbackOf(d)}
+                      >
+                        <RotateCcw className="size-3.5" /> Roll back
+                      </Button>
+                    )}
                     {d.status === 'running' && d.terminalId ? (
                       <>
                         <Button
@@ -619,6 +667,49 @@ function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverv
         )}
       </CardContent>
       <LogDialog projectId={projectId} deployment={logOf} onClose={() => setLogOf(null)} />
+      <Dialog
+        open={!!rollbackOf}
+        onOpenChange={(open) => !open && !rollback.isPending && setRollbackOf(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Roll back deployment?</DialogTitle>
+            <DialogDescription>
+              Redeploy commit {rollbackOf?.commit?.slice(0, 7)} using the current saved deploy
+              settings. This creates a new deployment and leaves your working files unchanged.
+            </DialogDescription>
+          </DialogHeader>
+          {data.config?.target === 'git' && (
+            <p className="text-muted-foreground text-sm">
+              The {data.config.gitBranch || 'production'} branch on{' '}
+              {data.config.gitRemote || 'origin'} will move to this commit. Rollback stops if that
+              branch changes before the push.
+            </p>
+          )}
+          {data.config?.auto && (
+            <p className="text-muted-foreground text-sm">
+              Auto deploy stays enabled. Future commits on {data.config.watchBranch} will deploy
+              normally.
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={rollback.isPending}
+              onClick={() => setRollbackOf(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={rollback.isPending || running || !rollbackOf}
+              onClick={() => rollbackOf && rollback.mutate(rollbackOf.id)}
+            >
+              {rollback.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+              Roll back
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
