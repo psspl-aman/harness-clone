@@ -1,6 +1,7 @@
 import type { DeployOverviewDto, DeploymentDto } from '@ai-harness/shared';
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { deployCommand, deployDefaults, findDeployUrl } from '../src/services/deploy-service';
 import { createTestApp, GIT_ID, tempDir, type TestApp } from './helpers';
@@ -109,11 +110,12 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     expect((await overview()).config).toBeNull();
     expect((await deploy()) as unknown).toMatchObject({ error: { code: 'BAD_REQUEST' } });
 
+    writeFileSync(join(repo, 'source.txt'), 'manual-working-copy');
     const token = 'tok_super_secret_value_123'; // gforge:allow — fake token for the redaction test
     const saved = await configure({
       target: 'custom',
       command: node(
-        "console.log(process.env.DEPLOY_TOKEN === 'tok_super_secret_value_123' ? 'token ok' : 'no token'); console.log('Production: https://deploy-app.example.dev')",
+        "console.log(require('node:fs').readFileSync('source.txt', 'utf8')); console.log(process.env.DEPLOY_TOKEN === 'tok_super_secret_value_123' ? 'token ok' : 'no token'); console.log('Production: https://deploy-app.example.dev')",
       ),
       token,
     });
@@ -124,7 +126,12 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     });
 
     const d = await deploy();
-    expect(d).toMatchObject({ status: 'running', trigger: 'manual', target: 'custom' });
+    expect(d).toMatchObject({
+      status: 'running',
+      trigger: 'manual',
+      target: 'custom',
+      dirty: true,
+    });
     expect(await settled(d.id)).toBe('success');
     const [latest] = (await overview()).deployments;
     expect(latest).toMatchObject({ id: d.id, url: 'https://deploy-app.example.dev' });
@@ -132,6 +139,7 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     const log = (await t.app.inject({ url: `/api/projects/${id}/deploy/${d.id}/log` })).json()
       .log as string;
     expect(log).toContain('token ok');
+    expect(log).toContain('manual-working-copy');
     expect(log).not.toContain(token);
   });
 
@@ -173,6 +181,58 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toContain('build command');
   });
+
+  it.each([true, false])(
+    'keeps automatic deployments on the recorded commit (initially dirty=%s)',
+    async (initiallyDirty) => {
+      writeFileSync(join(repo, 'source.txt'), 'initial-release');
+      writeFileSync(join(repo, 'staged.txt'), 'committed-stage');
+      gitIn('add', 'source.txt', 'staged.txt');
+      gitIn('commit', '-qm', 'Initial release');
+      const branch = gitIn('branch', '--show-current');
+      await configure({
+        target: 'custom',
+        command: node(
+          [
+            "process.stdin.once('data', () => {",
+            "const fs = require('node:fs');",
+            "console.log('SOURCE=' + fs.readFileSync('source.txt', 'utf8'));",
+            "console.log('STAGED=' + fs.readFileSync('staged.txt', 'utf8'));",
+            "console.log('SCRATCH=' + fs.existsSync('scratch.txt'));",
+            'process.exit(0);',
+            '});',
+            'process.stdin.resume();',
+          ].join(' '),
+        ),
+        auto: true,
+        autoBranch: branch,
+      });
+      writeFileSync(join(repo, 'source.txt'), 'release-v2');
+      gitIn('add', 'source.txt');
+      gitIn('commit', '-qm', 'Commit release');
+      const commit = gitIn('rev-parse', 'HEAD');
+      if (initiallyDirty) writeFileSync(join(repo, 'source.txt'), 'unsaved-before-deploy');
+
+      const d = (await t.ctx.deploys.check(id))!;
+      expect(d).toMatchObject({ trigger: 'auto', branch, commit, dirty: false });
+      // Edit the checkout while deployment is waiting for input to read its source.
+      writeFileSync(join(repo, 'source.txt'), 'working-copy-edit');
+      writeFileSync(join(repo, 'staged.txt'), 'staged-edit');
+      gitIn('add', 'staged.txt');
+      writeFileSync(join(repo, 'scratch.txt'), 'untracked-edit');
+      const checkoutState = gitIn('status', '--porcelain');
+      t.ctx.terminals.write(d.terminalId!, 'continue\r');
+
+      expect(await settled(d.id)).toBe('success');
+      const log = t.ctx.deploys.log(d.id).log;
+      expect(log).toContain('SOURCE=release-v2');
+      expect(log).toContain('STAGED=committed-stage');
+      expect(log).toContain('SCRATCH=false');
+      expect(readFileSync(join(repo, 'source.txt'), 'utf8')).toBe('working-copy-edit');
+      expect(gitIn('show', ':staged.txt')).toBe('staged-edit');
+      expect(gitIn('status', '--porcelain')).toBe(checkoutState);
+    },
+  );
 
   it('auto deploys new commits on the watched branch', async () => {
     gitIn('branch', 'release');

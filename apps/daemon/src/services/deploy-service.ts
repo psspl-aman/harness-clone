@@ -157,7 +157,7 @@ export interface DeployDeps {
   secrets: SecretStore;
   github: GithubService;
   errors: ErrorService;
-  /** AI Harness home: auto deploys of a branch that isn't checked out build in a worktree here. */
+  /** AI Harness home directory where auto deploys check out their recorded commit. */
   home: string;
 }
 
@@ -301,9 +301,9 @@ export class DeployService {
   // ── Deploying ──
 
   /**
-   * Start a deploy. Manual deploys ship the project folder as it is (uncommitted changes
-   * included); auto deploys ship the watched branch's commit — in the project folder when that
-   * branch is checked out there, otherwise in a separate worktree (installing dependencies first).
+   * Start a deploy. Manual deploys ship the project folder including uncommitted changes.
+   * Auto deploys ship the watched branch's commit from a separate worktree and run the
+   * configured install command first to prepare its dependencies.
    */
   async deploy(
     projectId: string,
@@ -324,7 +324,7 @@ export class DeployService {
     let branch = current || null;
     let commit = head;
     let install = false;
-    if (at && !(at.branch === current && at.commit === head)) {
+    if (at) {
       cwd = await this.worktree(p.localPath, projectId, at.commit);
       branch = at.branch;
       commit = at.commit;
@@ -528,7 +528,7 @@ export class DeployService {
     return this.emit(id);
   }
 
-  /** A clean checkout of `commit` for deploying a branch that isn't checked out (reused, so dependencies stay installed). */
+  /** A checkout of `commit` for auto deploys (reused, so dependencies stay installed). */
   private async worktree(repo: string, projectId: string, commit: string): Promise<string> {
     // Named like the project folder: CLIs (Vercel) name a new project after the folder.
     const path = join(this.d.home, 'deploys', projectId, basename(repo));
