@@ -22,6 +22,9 @@ export function registerDeployRoutes(app: FastifyInstance, ctx: AppContext): voi
   app.post('/api/projects/:id/deploy', async (req) =>
     ctx.deploys.deploy(ProjectId.parse(req.params).id, 'manual'),
   );
+  app.post('/api/projects/:id/deploy/ssh/test', async (req) =>
+    ctx.deploys.testSsh(ProjectId.parse(req.params).id, req.body ?? {}),
+  );
   app.post('/api/projects/:id/deploy/:deploymentId/cancel', async (req) => {
     const { id, deploymentId } = DeploymentParams.parse(req.params);
     return ctx.deploys.cancel(id, deploymentId);

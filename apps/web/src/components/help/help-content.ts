@@ -224,13 +224,19 @@ export const HELP_GROUPS: HelpGroup[] = [
         title: 'Deploy',
         icon: Rocket,
         where: 'Inside a project → Deploy tab, and the Deploy button in the header',
-        summary: 'Ship to Vercel, Firebase, a git remote, or with your own command.',
+        summary:
+          'Ship to Vercel, Firebase, your own server over SSH, the project’s own CI/CD pipeline, a git remote, or with your own command.',
         steps: [
-          'Open the Deploy tab and pick a target. AI Harness suggests one from files such as vercel.json or firebase.json.',
-          'Add a token if the target needs one; it’s stored encrypted on this machine.',
-          'Choose whether to run tests and the build first, and whether it’s a production deploy.',
+          'Open the Deploy tab and pick a target. AI Harness suggests one from the project’s files: an existing deploy pipeline, vercel.json or firebase.json.',
+          'SSH server: enter the server, user and folder, choose Upload files or Pull on the server, add the command to run there afterwards (restart the app…), then press Test connection. Log in with an SSH key (attach the key file or paste it, plus its passphrase if it has one; leave it empty to use this computer’s own keys) or with the user’s password.',
+          'CI/CD pipeline: pick the pipeline file (GitHub Actions, GitLab CI…) and the branch it runs on. Each deploy checks the YAML, pushes, and follows the GitHub Actions run until it passes or fails.',
+          'Add a token if the target needs one; tokens and keys are stored encrypted on this machine.',
+          'Choose whether to run tests and the build first.',
           'Press Deploy for a manual deploy. Turn on Auto deploy to ship whenever the chosen branch gets new commits.',
           'Every deploy keeps its log, and the live URL when it’s found.',
+        ],
+        tips: [
+          'The project’s CI/CD files are kept working: agents update them when a change affects building or deploying, and a task that leaves one invalid goes back for a fix.',
         ],
       },
       {

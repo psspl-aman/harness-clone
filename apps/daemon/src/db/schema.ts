@@ -45,6 +45,7 @@ import type {
   DeployConfig,
   DeployStatus,
   DeployTarget,
+  PipelineRunDto,
   DeployTrigger,
   Routing,
   RunStatus,
@@ -815,6 +816,8 @@ export const deployments = sqliteTable(
     dirty: bool('dirty').notNull().default(false),
     command: text('command').notNull(),
     url: text('url'),
+    /** Pipeline deploys: the CI run the push started. */
+    pipelineRun: json<PipelineRunDto>('pipeline_run'),
     terminalId: text('terminal_id'),
     error: text('error'),
     /** The tail of the (redacted) output, kept after the terminal is gone. */

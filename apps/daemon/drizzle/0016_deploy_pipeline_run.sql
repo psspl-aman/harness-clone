@@ -1,0 +1,1 @@
+ALTER TABLE `deployments` ADD `pipeline_run` text;
