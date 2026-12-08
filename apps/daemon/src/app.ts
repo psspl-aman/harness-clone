@@ -465,7 +465,9 @@ export function shouldReonboardForPaths(paths: readonly string[]): boolean {
   return paths.some((p) => REONBOARD_PATH_RE.test(p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')));
 }
 
-function wasEmptyWhenOnboarded(report: ReturnType<ProjectService['get']>['onboardingReport']): boolean {
+function wasEmptyWhenOnboarded(
+  report: ReturnType<ProjectService['get']>['onboardingReport'],
+): boolean {
   if (!report) return true;
   return report.stats.files === 0 || report.notes.some((n) => n.includes('folder is empty'));
 }

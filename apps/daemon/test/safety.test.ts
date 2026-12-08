@@ -129,9 +129,9 @@ describe('classifier', () => {
     expect(classifyTool('Read', { file_path: '/work/proj/debug.keystore' }, ROOT).level).toBe(
       'confirm',
     );
-    expect(classifyTool('Read', { file_path: '/outside/android/app/debug.keystore' }, ROOT).level).toBe(
-      'confirm',
-    );
+    expect(
+      classifyTool('Read', { file_path: '/outside/android/app/debug.keystore' }, ROOT).level,
+    ).toBe('confirm');
     expect(classifyTool('Read', { file_path: 'sub/app/debug.keystore' }, ROOT).level).toBe(
       'confirm',
     );
@@ -142,12 +142,12 @@ describe('classifier', () => {
     expect(
       classifyTool('Read', { file_path: '/work/proj/my+app-firebase-adminsdk-1.json' }, ROOT).level,
     ).toBe('confirm');
-    expect(classifyTool('Edit', { file_path: '/work/proj/android/key.properties' }, ROOT).level).toBe(
-      'confirm',
-    );
-    expect(classifyTool('Read', { file_path: '/work/proj/android/app/debug.keystore' }, ROOT).level).toBe(
-      'allow',
-    );
+    expect(
+      classifyTool('Edit', { file_path: '/work/proj/android/key.properties' }, ROOT).level,
+    ).toBe('confirm');
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/android/app/debug.keystore' }, ROOT).level,
+    ).toBe('allow');
     expect(
       classifyTool('Read', { file_path: '/work/proj/apps/mobile/android/app/debug.keystore' }, ROOT)
         .level,
@@ -155,11 +155,12 @@ describe('classifier', () => {
     expect(classifyTool('Read', { file_path: '/work/proj/app/debug.keystore' }, ROOT).level).toBe(
       'allow',
     );
+    expect(classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level).toBe(
+      'allow',
+    );
     expect(
-      classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level,
-    ).toBe('allow');
-    expect(
-      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT).level,
+      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT)
+        .level,
     ).toBe('allow');
   });
 });

@@ -545,12 +545,18 @@ function detectUnsupportedMobileProject(
 
   const ionicDeps = deps.filter((d) => d.startsWith('@ionic/'));
   const capacitorDeps = deps.filter((d) => d.startsWith('@capacitor/'));
-  const hasCapacitorConfig = ['ts', 'js', 'json'].some((ext) => fileSet.has(at(`capacitor.config.${ext}`)));
+  const hasCapacitorConfig = ['ts', 'js', 'json'].some((ext) =>
+    fileSet.has(at(`capacitor.config.${ext}`)),
+  );
   if (ionicDeps.length || (hasCapacitorConfig && capacitorDeps.length))
     return {
       path: dir,
       framework: 'Ionic',
-      evidence: [...ionicDeps, ...capacitorDeps, ...(hasCapacitorConfig ? ['capacitor.config'] : [])],
+      evidence: [
+        ...ionicDeps,
+        ...capacitorDeps,
+        ...(hasCapacitorConfig ? ['capacitor.config'] : []),
+      ],
     };
 
   return null;

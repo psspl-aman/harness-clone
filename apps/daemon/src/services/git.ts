@@ -76,7 +76,8 @@ const ENV_TEMPLATE_RE =
  * Standard Android debug signing keystore paths (root `app/` or Flutter/RN/Expo/monorepo
  * `.../android/app/`). Root-level or arbitrary `debug.keystore` files stay blocked.
  */
-const ANDROID_DEBUG_KEYSTORE_RE = /^(?:app\/debug\.keystore|(?:.+\/)?android\/app\/debug\.keystore)$/i;
+const ANDROID_DEBUG_KEYSTORE_RE =
+  /^(?:app\/debug\.keystore|(?:.+\/)?android\/app\/debug\.keystore)$/i;
 
 /** True only for repo-relative standard Android debug signing keystore paths. */
 export function isStandardAndroidDebugKeystore(relPath: string): boolean {

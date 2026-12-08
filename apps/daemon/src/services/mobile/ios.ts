@@ -137,9 +137,7 @@ export async function resolveBuildPlan(
   }
   const target = await resolveXcodeTarget(projectDir);
   if (!target.ok) return target;
-  let listing = entries.includes('Podfile')
-    ? null
-    : await listSchemes(xcodebuild, target.value);
+  let listing = entries.includes('Podfile') ? null : await listSchemes(xcodebuild, target.value);
   // Real CocoaPods `xcodebuild -list -json -workspace` omits `configurations` and mixes in Pod
   // schemes; inspect the sibling app `.xcodeproj` whenever Podfile is present or workspace listing
   // lacks configurations, while still building via `-workspace`.
@@ -165,7 +163,8 @@ export async function resolveBuildPlan(
       listing = await listSchemes(xcodebuild, target.value);
     }
   }
-  if (!listing || !listing.ok) return listing ?? { ok: false, error: 'Could not list Xcode schemes.' };
+  if (!listing || !listing.ok)
+    return listing ?? { ok: false, error: 'Could not list Xcode schemes.' };
   // CocoaPods workspaces expose generated `Pods-*` library schemes alongside the app schemes;
   // filter those out without ever guessing among multiple remaining application schemes.
   const schemes =

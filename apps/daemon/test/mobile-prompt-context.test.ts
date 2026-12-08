@@ -94,20 +94,22 @@ describe('mobileGuidanceBlock', () => {
     ).toContain('shared Xcode scheme');
 
     // Kotlin backend preferences, Web preferences, and existing repos remain empty.
-    for (const nonMobile of ['Kotlin', 'Kotlin + Ktor', 'Spring Boot + Kotlin', 'Next.js + Tailwind', null]) {
-      expect(
-        mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: nonMobile }),
-      ).toBe('');
+    for (const nonMobile of [
+      'Kotlin',
+      'Kotlin + Ktor',
+      'Spring Boot + Kotlin',
+      'Next.js + Tailwind',
+      null,
+    ]) {
+      expect(mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: nonMobile })).toBe('');
     }
-    expect(
-      mobileGuidanceBlock([], { origin: 'existing', stackPreferences: 'Flutter' }),
-    ).toBe('');
+    expect(mobileGuidanceBlock([], { origin: 'existing', stackPreferences: 'Flutter' })).toBe('');
 
     // Rebuild projects start on an empty orphan branch with fresh stackPreferences, so mobile
     // fallback applies cleanly there too, while Web/empty stackPreferences stay empty.
-    expect(
-      mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'Flutter' }),
-    ).toContain('flutter` CLI');
+    expect(mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'Flutter' })).toContain(
+      'flutter` CLI',
+    );
     expect(
       mobileGuidanceBlock([], { origin: 'rebuild', stackPreferences: 'React Native + Expo' }),
     ).toContain('expo prebuild');
@@ -178,9 +180,9 @@ describe('mobileGuidanceBlock', () => {
     expect(
       mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'Jetpack Compose' }),
     ).toContain('gradlew');
-    expect(
-      mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'SwiftUI' }),
-    ).toContain('shared Xcode scheme');
+    expect(mobileGuidanceBlock([], { origin: 'scratch', stackPreferences: 'SwiftUI' })).toContain(
+      'shared Xcode scheme',
+    );
   });
 
   it('warns instead of scaffolding for a Cordova/Ionic stack preference, and never substitutes a supported framework', () => {
@@ -214,7 +216,9 @@ describe('mobileGuidanceBlock', () => {
   });
 
   it('warns for a real detected Cordova/Ionic project instead of falling through as a generic web project', () => {
-    const cordova = mobileGuidanceBlock([], undefined, [unsupportedMobile({ framework: 'Cordova' })]);
+    const cordova = mobileGuidanceBlock([], undefined, [
+      unsupportedMobile({ framework: 'Cordova' }),
+    ]);
     expect(cordova).toContain('## Mobile project: Cordova (unsupported)');
     expect(cordova).toContain('Do not silently substitute React Native, Expo or Flutter');
 
@@ -235,7 +239,11 @@ describe('mobileGuidanceBlock', () => {
       mobileGuidanceBlock([mobile({ framework: 'Android', projectType: 'app' })], undefined, []),
     ).toContain('## Mobile project: Android (app)');
     expect(
-      mobileGuidanceBlock([mobile({ framework: 'Android', projectType: 'app' })], undefined, undefined),
+      mobileGuidanceBlock(
+        [mobile({ framework: 'Android', projectType: 'app' })],
+        undefined,
+        undefined,
+      ),
     ).toContain('## Mobile project: Android (app)');
   });
 });
@@ -438,15 +446,21 @@ describe('planner prompt — mobile awareness', () => {
     emptyRn.project.stackPreferences = 'React Native Bare (TypeScript, Android)';
     emptyRn.report = { ...emptyWebBase.report! };
     const rnPrompt = buildPlannerPrompt(emptyRn);
-    expect(rnPrompt).toContain('The repository is empty. The first tasks must scaffold the project.');
-    expect(rnPrompt).toContain('## Mobile project: React Native (app, planned from stack preferences)');
+    expect(rnPrompt).toContain(
+      'The repository is empty. The first tasks must scaffold the project.',
+    );
+    expect(rnPrompt).toContain(
+      '## Mobile project: React Native (app, planned from stack preferences)',
+    );
     expect(rnPrompt).toContain('Gradle wrapper');
 
     const rebuildFlutter = plannerContext(undefined);
     rebuildFlutter.project.origin = 'rebuild';
     rebuildFlutter.project.stackPreferences = 'Flutter';
     rebuildFlutter.report = null;
-    expect(buildPlannerPrompt(rebuildFlutter)).toContain('## Mobile project: Flutter (app, planned from stack preferences)');
+    expect(buildPlannerPrompt(rebuildFlutter)).toContain(
+      '## Mobile project: Flutter (app, planned from stack preferences)',
+    );
   });
 
   it('warns the Planner about an unsupported Cordova/Ionic project instead of silently substituting a supported one', () => {

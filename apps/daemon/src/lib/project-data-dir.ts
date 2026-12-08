@@ -13,7 +13,8 @@ export const PROJECT_DATA_DIR_NAMES = [PROJECT_DATA_DIR, LEGACY_PROJECT_DATA_DIR
  * already has the legacy folder keeps it, so stored attachment paths stay valid.
  */
 export function projectDataDirName(root: string): string {
-  return !existsSync(join(root, PROJECT_DATA_DIR)) && existsSync(join(root, LEGACY_PROJECT_DATA_DIR))
+  return !existsSync(join(root, PROJECT_DATA_DIR)) &&
+    existsSync(join(root, LEGACY_PROJECT_DATA_DIR))
     ? LEGACY_PROJECT_DATA_DIR
     : PROJECT_DATA_DIR;
 }

@@ -1940,7 +1940,10 @@ export class Orchestrator {
   private needsHuman(task: TaskRow, reason: string, state: Partial<PipelineState>) {
     const safeReason = this.redact(reason);
     const safeState: Partial<PipelineState> = state.lastError
-      ? { ...state, lastError: { ...state.lastError, message: this.redact(state.lastError.message) } }
+      ? {
+          ...state,
+          lastError: { ...state.lastError, message: this.redact(state.lastError.message) },
+        }
       : state;
     this.patchState(task.id, safeState, false);
     const current = this.row(task.id);
@@ -2178,11 +2181,15 @@ export class Orchestrator {
         : !(project.commands as Record<string, string | null | undefined>)[k]?.trim(),
     );
     if (missingCmds.length > 0) {
-      systemPrereqs.push(`Unconfigured project commands: ${missingCmds.map((k) => `\`${k}\``).join(', ')}`);
+      systemPrereqs.push(
+        `Unconfigured project commands: ${missingCmds.map((k) => `\`${k}\``).join(', ')}`,
+      );
     }
     for (const m of project.onboardingReport?.mobileProjects ?? []) {
       const platforms = m.targetPlatforms.length ? ` [${m.targetPlatforms.join(', ')}]` : '';
-      systemPrereqs.push(`Mobile target detected: \`${m.path}\` (${m.framework}, ${m.projectType}${platforms})`);
+      systemPrereqs.push(
+        `Mobile target detected: \`${m.path}\` (${m.framework}, ${m.projectType}${platforms})`,
+      );
     }
 
     const rawContent = [

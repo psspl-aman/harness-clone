@@ -218,7 +218,9 @@ function useIosDeviceList(open: boolean): DeviceList {
     ],
     isPending: sims.isPending || physical.isPending,
     isFetching: sims.isFetching || physical.isFetching,
-    prerequisiteErrors: [...new Set([errorOf(sims), errorOf(physical)].filter((e): e is string => !!e))],
+    prerequisiteErrors: [
+      ...new Set([errorOf(sims), errorOf(physical)].filter((e): e is string => !!e)),
+    ],
     refetch: () => {
       void sims.refetch();
       void physical.refetch();
@@ -562,9 +564,7 @@ function deviceEmptyMessage(capability: DeviceCapability): string {
   if (capability.kind === 'react-native') {
     const nf = capability.expo?.nativeFolders;
     if (nf && nf.android !== nf.ios)
-      return nf.android
-        ? 'No Android device/emulator available.'
-        : 'No iOS Simulator available.';
+      return nf.android ? 'No Android device/emulator available.' : 'No iOS Simulator available.';
     return 'No Android device/emulator or iOS Simulator available.';
   }
   if (capability.kind === 'android')

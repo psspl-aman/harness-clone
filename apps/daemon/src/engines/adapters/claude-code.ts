@@ -78,7 +78,9 @@ export class ClaudeCodeAdapter extends CliAdapter {
       args.push(
         '--mcp-config',
         JSON.stringify({
-          mcpServers: { [AGENT_TOOLS_SERVER]: { type: 'http', url: mcp.url, headers: mcp.headers } },
+          mcpServers: {
+            [AGENT_TOOLS_SERVER]: { type: 'http', url: mcp.url, headers: mcp.headers },
+          },
         }),
       );
     const own = mcp ? [`mcp__${AGENT_TOOLS_SERVER}`] : [];

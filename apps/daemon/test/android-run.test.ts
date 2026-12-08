@@ -193,9 +193,7 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
       return errs.length === 1;
     });
     const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
-    expect(errs).toMatchObject([
-      { source: 'run', matcher: 'mobile-install', status: 'open' },
-    ]);
+    expect(errs).toMatchObject([{ source: 'run', matcher: 'mobile-install', status: 'open' }]);
   });
 
   it('refuses to start without a checked-in Gradle wrapper, never inventing a bare gradle command', async () => {
@@ -234,7 +232,11 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     fakeGradlewBuildsApk(0);
     const adbLog = join(root, 'adb.log');
     fakeBin(join(sdk, 'platform-tools'), 'adb', `echo "$*" >> "${adbLog}"`);
-    const r = await start({ id: 'x; touch /tmp/pwned-android-device-id; echo', name: 'Evil', kind: 'android' });
+    const r = await start({
+      id: 'x; touch /tmp/pwned-android-device-id; echo',
+      name: 'Evil',
+      kind: 'android',
+    });
     expect(r.statusCode).toBe(400);
     const fs = await import('node:fs/promises');
     expect(

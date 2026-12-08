@@ -29,7 +29,10 @@ import type { ExtraServiceDef, RunnerContext, RunnerStrategy } from './runner-st
 /** Metro's conventional port — also what `adb reverse` bridges to Android devices over USB. */
 const METRO_PORT = 8081;
 
-async function metroExtraService(projectDir: string, rn: MobileProjectInfo): Promise<ExtraServiceDef> {
+async function metroExtraService(
+  projectDir: string,
+  rn: MobileProjectInfo,
+): Promise<ExtraServiceDef> {
   let metroCommand = `npx react-native start --port ${METRO_PORT}`;
   if (rn.framework === 'Expo') {
     const devClientFlag = (await hasExpoDevClient(projectDir)) ? ' --dev-client' : '';
@@ -106,7 +109,11 @@ export const REACT_NATIVE_STRATEGY: RunnerStrategy = {
       const built = await locateBuiltApp(plan.value, 'iphonesimulator');
       if (!built.ok) return { error: built.error };
       // iOS Simulators share host loopback directly with Metro — no `adb reverse`.
-      const result = await iosInstallAndLaunch(built.value.appPath, built.value.bundleId, device.id);
+      const result = await iosInstallAndLaunch(
+        built.value.appPath,
+        built.value.bundleId,
+        device.id,
+      );
       if ('error' in result) return { error: result.error };
       return { ok: true };
     }

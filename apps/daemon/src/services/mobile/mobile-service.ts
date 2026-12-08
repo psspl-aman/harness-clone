@@ -15,7 +15,12 @@ import { which } from '../../engines/binary';
 import { badRequest, AppError } from '../../http/errors';
 import { shellCommand } from '../../lib/platform';
 import { parseDevices, parseEmulators } from './flutter';
-import { bootSimulator, listPhysicalDevices, listSimulators, screenshot as iosScreenshot } from './ios';
+import {
+  bootSimulator,
+  listPhysicalDevices,
+  listSimulators,
+  screenshot as iosScreenshot,
+} from './ios';
 
 /** Android key codes for the mirrored screen's hardware buttons. */
 const KEYCODES: Record<AndroidKey, number> = {
@@ -154,15 +159,10 @@ export class MobileService {
     const bin = await this.emulator();
     if (!bin) return [];
     return new Promise((done) => {
-      execFile(
-        bin,
-        ['-list-avds'],
-        { timeout: 15_000, windowsHide: true },
-        (err, stdout) => {
-          if (err) return done([]);
-          done(parseEmulatorAvds(String(stdout)));
-        },
-      );
+      execFile(bin, ['-list-avds'], { timeout: 15_000, windowsHide: true }, (err, stdout) => {
+        if (err) return done([]);
+        done(parseEmulatorAvds(String(stdout)));
+      });
     });
   }
 

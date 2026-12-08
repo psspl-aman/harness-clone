@@ -281,7 +281,13 @@ export class RunService {
         const extraServices = result.extraServices ?? [];
         return {
           defs: [
-            { name: 'app', command: result.command, cwd: result.cwd, port: null, exec: result.exec },
+            {
+              name: 'app',
+              command: result.command,
+              cwd: result.cwd,
+              port: null,
+              exec: result.exec,
+            },
             ...extraServices.map((e) => ({
               name: e.name,
               command: e.command,

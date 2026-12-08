@@ -33,7 +33,9 @@ function envReader(env: NodeJS.ProcessEnv, deprecations: string[]) {
     if (current) return current;
     const legacy = env[LEGACY_ENV_PREFIX + key]?.trim();
     if (legacy) {
-      deprecations.push(`${LEGACY_ENV_PREFIX + key} is deprecated; rename it to ${ENV_PREFIX + key}`);
+      deprecations.push(
+        `${LEGACY_ENV_PREFIX + key} is deprecated; rename it to ${ENV_PREFIX + key}`,
+      );
       return legacy;
     }
     return undefined;
@@ -49,7 +51,9 @@ function resolveHome(explicit: string | undefined, deprecations: string[]): stri
   const home = join(homedir(), HOME_DIR);
   const legacy = join(homedir(), LEGACY_HOME_DIR);
   if (!existsSync(home) && existsSync(legacy)) {
-    deprecations.push(`Using the existing data dir ${legacy}; move it to ${home} to drop this notice`);
+    deprecations.push(
+      `Using the existing data dir ${legacy}; move it to ${home} to drop this notice`,
+    );
     return legacy;
   }
   return home;

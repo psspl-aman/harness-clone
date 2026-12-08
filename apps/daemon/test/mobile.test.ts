@@ -229,11 +229,9 @@ describe.skipIf(process.platform === 'win32')('running a Flutter app on a device
     // `commands.run` here is a real `flutter run`, so if the id ever reached `withDevice()` it
     // would actually invoke the fake `fvm` binary below.
     const log = join(root, 'fvm.log');
-    writeFileSync(
-      join(root, 'bin', 'fvm'),
-      `#!/bin/sh\necho "args: $*" >> "${log}"\n`,
-      { mode: 0o755 },
-    );
+    writeFileSync(join(root, 'bin', 'fvm'), `#!/bin/sh\necho "args: $*" >> "${log}"\n`, {
+      mode: 0o755,
+    });
     const bad = await start({
       device: { id: 'x; touch /tmp/pwned-flutter-device-id; echo', name: 'Evil', kind: 'android' },
     });
@@ -321,7 +319,9 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
   it('discovers Android AVDs and launches only validated AVDs with exact args', async () => {
     const bin = join(root, 'bin');
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', {
+      mode: 0o755,
+    });
     const emuLog = join(root, 'emu.log');
     writeFileSync(
       join(bin, 'emulator'),
@@ -371,7 +371,9 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
   it('keeps launched AVD alive when emulator writes stdout/stderr continuously after the 1.5s settle window', async () => {
     const bin = join(root, 'bin');
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', {
+      mode: 0o755,
+    });
     const survived = join(root, 'survived.txt');
     writeFileSync(
       join(bin, 'emulator'),
@@ -412,7 +414,9 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
   it('reports early non-zero emulator exit clearly during AVD launch', async () => {
     const bin = join(root, 'bin');
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'adb'), '#!/bin/sh\necho "List of devices attached"\n', {
+      mode: 0o755,
+    });
     writeFileSync(
       join(bin, 'emulator'),
       [
@@ -436,9 +440,9 @@ describe.skipIf(process.platform === 'win32')('GET /api/mobile/android/devices',
   });
 
   it('parseEmulatorAvds strips diagnostic noise and empty lines', () => {
-    expect(parseEmulatorAvds('\nINFO | banner\nWARN | something\nPixel_7\r\nPixel_7\nFold\n')).toEqual(
-      [{ name: 'Pixel_7' }, { name: 'Fold' }],
-    );
+    expect(
+      parseEmulatorAvds('\nINFO | banner\nWARN | something\nPixel_7\r\nPixel_7\nFold\n'),
+    ).toEqual([{ name: 'Pixel_7' }, { name: 'Fold' }]);
   });
 
   it('reports adb and emulator binaries missing clearly without crashing', async () => {
