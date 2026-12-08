@@ -1,4 +1,4 @@
-import type { Redactor } from '../safety/redact';
+import { hasOpenAssignmentTail, type Redactor } from '../safety/redact';
 import { Topics, type TerminalInfo } from '@ai-harness/shared';
 import { eq } from 'drizzle-orm';
 import { spawnSync } from 'node:child_process';
@@ -25,6 +25,15 @@ const REDACT_CARRY_BYTES = 512;
 /** How long held-back output may sit idle before it's committed anyway — bounds the delay a
  *  slow/interactive session (typing a few characters, then pausing) would otherwise see. */
 const REDACT_CARRY_IDLE_MS = 200;
+/**
+ * Extra time a carry whose tail looks like an in-progress credential assignment (`token=`,
+ * `password: "`, …) may be held past the normal idle flush, so a value chunk arriving just
+ * over 200ms later (e.g. behind a shell's own control-sequence output) still gets redacted
+ * instead of being released as `key=` now and the bare value later, each half innocuous on
+ * its own. Still bounded, so a key with no value ever following (process exits mid-assignment,
+ * or it wasn't a real assignment at all) doesn't hold output back indefinitely.
+ */
+const REDACT_DANGLING_MAX_MS = 2000;
 const OPEN_PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const CLOSE_PRIVATE_KEY_RE = /-----END [A-Z ]*PRIVATE KEY-----/g;
 
@@ -81,6 +90,9 @@ interface Session {
   /** Already-redacted trailing output not yet committed — see `splitRedactedCarry`. */
   redactCarry: string;
   carryTimer: NodeJS.Timeout | null;
+  /** When the current carry first started looking like a dangling credential assignment, or
+   *  `null` if it doesn't (or there's no carry) — see `REDACT_DANGLING_MAX_MS`. */
+  carryDanglingSince: number | null;
   onExit?: (code: number | null) => void;
 }
 
@@ -168,6 +180,7 @@ export class TerminalService {
       flushTimer: null,
       redactCarry: '',
       carryTimer: null,
+      carryDanglingSince: null,
       onExit: input.onExit,
     };
     this.sessions.set(id, session);
@@ -285,22 +298,49 @@ export class TerminalService {
     s.redactCarry = carry;
     if (carry) {
       if (s.carryTimer) clearTimeout(s.carryTimer);
-      s.carryTimer = setTimeout(() => this.forceFlushCarry(s), REDACT_CARRY_IDLE_MS).unref();
-    } else if (s.carryTimer) {
-      clearTimeout(s.carryTimer);
+      s.carryDanglingSince = hasOpenAssignmentTail(carry)
+        ? (s.carryDanglingSince ?? Date.now())
+        : null;
+      s.carryTimer = setTimeout(() => this.maybeFlushCarry(s), REDACT_CARRY_IDLE_MS).unref();
+    } else {
+      if (s.carryTimer) clearTimeout(s.carryTimer);
       s.carryTimer = null;
+      s.carryDanglingSince = null;
     }
     if (commit) this.commit(s, commit);
   }
 
-  /** Commits whatever's currently held back — on terminal exit, or after a short idle pause. */
+  /**
+   * Idle-timeout handler: flushes held-back output, unless it still looks like a credential
+   * assignment whose value hasn't arrived yet (`hasOpenAssignmentTail`) and hasn't already been
+   * waiting past `REDACT_DANGLING_MAX_MS` — in which case it's given one more idle period before
+   * being released regardless, so a value that never arrives can't hold output back forever.
+   */
+  private maybeFlushCarry(s: Session): void {
+    if (
+      s.carryDanglingSince !== null &&
+      Date.now() - s.carryDanglingSince < REDACT_DANGLING_MAX_MS
+    ) {
+      s.carryTimer = setTimeout(() => this.maybeFlushCarry(s), REDACT_CARRY_IDLE_MS).unref();
+      return;
+    }
+    this.forceFlushCarry(s);
+  }
+
+  /**
+   * Unconditionally commits whatever's currently held back — on terminal exit/removal, or once
+   * `maybeFlushCarry` gives up waiting. Runs one more redaction pass first: harmless if the carry
+   * is already fully redacted, but it's the only chance left to catch a dangling assignment whose
+   * value showed up in this exact text without a further `ingest()` call seeing it (e.g. exit).
+   */
   private forceFlushCarry(s: Session): void {
     if (s.carryTimer) {
       clearTimeout(s.carryTimer);
       s.carryTimer = null;
     }
+    s.carryDanglingSince = null;
     if (!s.redactCarry) return;
-    const data = s.redactCarry;
+    const data = this.redact ? this.redact(s.redactCarry) : s.redactCarry;
     s.redactCarry = '';
     this.commit(s, data);
   }

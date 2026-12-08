@@ -205,6 +205,25 @@ export class Orchestrator {
     loop();
   }
 
+  /**
+   * Logs a worktree-removal failure instead of letting it vanish silently (`removeWorktree`
+   * itself only retries transient Windows lock failures, bounded — see its doc comment). Never
+   * throws: a stale worktree directory left on disk after a task otherwise finished, merged or
+   * was cancelled successfully shouldn't mask that outcome, just be visible for someone to clean
+   * up or investigate if it keeps happening.
+   */
+  private logWorktreeCleanupFailure(
+    taskId: string,
+    worktreePath: string,
+    result: { ok: boolean; error?: string },
+  ): void {
+    if (!result.ok)
+      this.d.log.warn(
+        { taskId, worktreePath, error: result.error },
+        'worktree removal failed after retries — it may still be on disk',
+      );
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
@@ -918,7 +937,11 @@ export class Orchestrator {
           title,
           body,
         });
-        await gitops.removeWorktree(project.localPath, task.worktreePath!);
+        this.logWorktreeCleanupFailure(
+          taskId,
+          task.worktreePath!,
+          await gitops.removeWorktree(project.localPath, task.worktreePath!),
+        );
         done(`Pull request #${pr.number} opened`, { pullRequestUrl: pr.url });
         this.notify(task, 'success', `${task.key} done — PR #${pr.number} opened`, task.title);
       } catch (err) {
@@ -937,7 +960,11 @@ export class Orchestrator {
       this.redact(`Merge ${task.key}: ${task.title}\n\nBuilt by AI Harness.`),
     );
     if (outcome.status === 'merged') {
-      await gitops.removeWorktree(project.localPath, task.worktreePath!);
+      this.logWorktreeCleanupFailure(
+        taskId,
+        task.worktreePath!,
+        await gitops.removeWorktree(project.localPath, task.worktreePath!),
+      );
       await gitops.deleteBranch(project.localPath, task.branchName!);
       this.patchState(taskId, { mergeCommit: outcome.commit, mergedInto: working });
       done(`Merged into ${working}`);
@@ -949,7 +976,11 @@ export class Orchestrator {
         const original = this.row(originalId);
         if (original.status === 'BLOCKED') {
           if (original.worktreePath)
-            await gitops.removeWorktree(project.localPath, original.worktreePath);
+            this.logWorktreeCleanupFailure(
+              originalId,
+              original.worktreePath,
+              await gitops.removeWorktree(project.localPath, original.worktreePath),
+            );
           if (original.branchName)
             await gitops.deleteBranch(project.localPath, original.branchName);
           this.patchState(originalId, {
@@ -1068,7 +1099,11 @@ export class Orchestrator {
       await gitops
         .commitAll(t.worktreePath, `WIP ${t.key}: ${t.title} (cancelled)`)
         .catch((err: Error) => this.d.log.warn({ err, taskId }, 'could not save cancelled work'));
-      await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath);
+      this.logWorktreeCleanupFailure(
+        t.id,
+        t.worktreePath,
+        await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath),
+      );
     }
   }
 
@@ -1113,7 +1148,12 @@ export class Orchestrator {
     const t = this.row(taskId);
     if (t.status !== 'CANCELLED') throw conflict(`${t.key} can only be restarted once cancelled`);
     const project = this.project(t.projectId);
-    if (t.worktreePath) await gitops.removeWorktree(project.localPath, t.worktreePath);
+    if (t.worktreePath)
+      this.logWorktreeCleanupFailure(
+        taskId,
+        t.worktreePath,
+        await gitops.removeWorktree(project.localPath, t.worktreePath),
+      );
     if (t.branchName) await gitops.deleteBranch(project.localPath, t.branchName);
     // Fresh pipeline state; a conflict-resolution task keeps what it is resolving.
     const s = t.pipelineState;

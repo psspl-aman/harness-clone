@@ -15,6 +15,35 @@ import type {
   LoginFlow,
 } from './types';
 
+/**
+ * Kills a Windows process tree (`taskkill /t /f`) after a short grace period that lets cmd.exe
+ * stay alive long enough to enumerate its children — see the `run()` comment above its call site
+ * for why Windows can't just let execa's own `cancelSignal` handle this. Resolves once taskkill
+ * has actually run and reported an outcome, not merely been scheduled, so a caller that needs to
+ * know termination is *complete* (not just requested) has something to await. Safe to call on an
+ * already-exited process: `taskkill` simply reports it not found, which resolves `ok: false` with
+ * that reason rather than throwing — this is reported, not silently swallowed.
+ */
+export function killWindowsProcessTree(
+  pid: number,
+  graceMs = 200,
+): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      try {
+        const r = spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { encoding: 'utf8' });
+        resolve(
+          r.status === 0
+            ? { ok: true }
+            : { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).trim() },
+        );
+      } catch (err) {
+        resolve({ ok: false, error: (err as Error).message });
+      }
+    }, graceMs).unref();
+  });
+}
+
 export const emptyUsage = (): UsageDelta => ({
   inputTokens: 0,
   outputTokens: 0,
@@ -206,19 +235,16 @@ export abstract class CliAdapter implements AgentEngineAdapter {
     // short grace so output already written can be read, kill the whole tree via
     // `taskkill /t` (cmd.exe must still be alive to enumerate its children). No-op
     // on POSIX, where the binary is the direct child and execa handles the signal.
+    // `windowsKill` is awaited below before this run is reported as settled, so a caller
+    // relying on the result (e.g. worktree cleanup right after) knows termination actually
+    // finished rather than merely having been requested.
+    let windowsKill: Promise<{ ok: boolean; error?: string } | null> = Promise.resolve(null);
     if (isWindows && input.signal) {
       input.signal.addEventListener(
         'abort',
         () => {
           const pid = child.pid;
-          if (!pid) return;
-          setTimeout(() => {
-            try {
-              spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
-            } catch {
-              /* best effort — the tree may already be gone */
-            }
-          }, 200);
+          if (pid) windowsKill = killWindowsProcessTree(pid);
         },
         { once: true },
       );
@@ -252,6 +278,9 @@ export abstract class CliAdapter implements AgentEngineAdapter {
 
     const result = await child;
     await Promise.all([stdoutDone, stderrDone]);
+    const killOutcome = await windowsKill;
+    if (killOutcome && !killOutcome.ok)
+      emit({ kind: 'log', stream: 'stderr', line: `taskkill: ${killOutcome.error}` });
     const exitCode = result.exitCode ?? null;
     const finalText = state.finalText ?? state.text;
 
