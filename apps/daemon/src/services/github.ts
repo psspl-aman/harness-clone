@@ -300,6 +300,46 @@ export class GithubService {
     }
   }
 
+  /** GitHub Actions runs for a commit (newest first). Needs a connected token. */
+  async workflowRuns(
+    fullName: string,
+    sha: string,
+  ): Promise<
+    {
+      name: string;
+      path: string;
+      number: number;
+      url: string;
+      status: string;
+      conclusion: string | null;
+    }[]
+  > {
+    const [owner, repo] = fullName.split('/') as [string, string];
+    try {
+      const res = await this.client().request('GET /repos/{owner}/{repo}/actions/runs', {
+        owner,
+        repo,
+        head_sha: sha,
+        per_page: 20,
+      });
+      return res.data.workflow_runs.map((r) => ({
+        name: r.name ?? 'Workflow',
+        path: r.path,
+        number: r.run_number,
+        url: r.html_url,
+        status: r.status ?? 'queued',
+        conclusion: r.conclusion ?? null,
+      }));
+    } catch (err) {
+      throw ghError(err, `read the workflow runs of ${fullName}`);
+    }
+  }
+
+  /** Whether a GitHub token is saved (API calls can be made). */
+  get connected(): boolean {
+    return !!this.secrets.get(TOKEN_SECRET);
+  }
+
   /** Env that lets git talk to `url` with the connected GitHub token (empty for other hosts). */
   gitEnvFor(url: string): Record<string, string> {
     if (!/^https:\/\/github\.com\//i.test(url)) return {};

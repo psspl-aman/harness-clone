@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b2406406-c375-44c8-91cf-690c4fac0ac5",
+  "id": "3fa63274-6cb9-43f1-9ea6-0d328a9a1af5",
   "prevId": "9d77df1d-fd99-4ea9-9e20-3e7d44141b08",
   "tables": {
     "agent_runs": {
@@ -549,6 +549,13 @@
         },
         "url": {
           "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "pipeline_run": {
+          "name": "pipeline_run",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -3671,13 +3678,6 @@
         "build_passed": {
           "name": "build_passed",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "check_results": {
-          "name": "check_results",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

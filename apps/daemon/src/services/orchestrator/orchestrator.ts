@@ -80,6 +80,7 @@ import {
   type TestsCatchChangeResult,
 } from './tests-catch-change';
 import { formatCheckSummary, formatChecks, runProjectChecks, type CheckOptions } from './verify';
+import { brokenPipelines, detectPipelines, pipelineNotes } from '../deploy-pipelines';
 import type { ProjectEnvProvider } from '../project-secrets';
 import type { Redactor } from '../../safety/redact';
 
@@ -642,8 +643,11 @@ export class Orchestrator {
     const checkOpts = this.checkOptions(task.projectId, signal);
     const checks = await runProjectChecks(task.worktreePath!, project.commands, checkOpts);
     if (signal.aborted) return;
+    // The project's CI/CD YAML must still parse: a task that breaks it goes back for a fix.
+    const broken = brokenPipelines(project.localPath, task.worktreePath!);
     const ranChecks = checks.steps.length > 0;
-    const passed = agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok);
+    const passed =
+      agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok) && !broken.length;
     // Only worth asking whether the tests catch the change once they pass at all.
     const failBefore: TestsCatchChangeResult | null =
       passed && cfg.checkTestsFailWithoutChange
@@ -676,14 +680,20 @@ export class Orchestrator {
     const log = [
       `## AI Harness checks\n${formatCheckSummary(checkResults)}${ranChecks ? `\n\n${formatChecks(sanitizedSteps)}` : ''}`,
       failBefore ? this.redact(formatTestsCatchChange(failBefore)) : '',
+      broken.length
+        ? this.redact(
+            `## Broken CI/CD files\nThese pipeline files are no longer valid YAML — fix them:\n${broken.map((p) => `- \`${p.path}\`: ${p.error}`).join('\n')}`,
+          )
+        : '',
       agentFailures.length
         ? `## Failures reported by the Tester\n${agentFailures.map((f) => `- ${f}`).join('\n')}`
         : '',
     ]
       .filter(Boolean)
       .join('\n\n');
-    const summaryBase =
-      ranChecks && !checks.ok && agent.passed
+    const summaryBase = broken.length
+      ? `${agentSummary}\n\nThis change breaks ${broken.map((p) => p.path).join(', ')} (invalid YAML): ${this.redact(broken[0]!.error ?? '')}.`
+      : ranChecks && !checks.ok && agent.passed
         ? `${agentSummary}\n\nAI Harness's own checks failed: \`${sanitizedSteps.at(-1)!.command}\` exited ${sanitizedSteps.at(-1)!.exitCode}.`
         : missed
           ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
@@ -718,8 +728,10 @@ export class Orchestrator {
       this.notify(
         task,
         'warning',
-        `Tests failed on ${task.key}`,
-        agentFailures[0] ?? agentSummary,
+        broken.length ? `${task.key} broke a CI/CD file` : `Tests failed on ${task.key}`,
+        broken.length
+          ? `${broken[0]!.path}: ${this.redact(broken[0]!.error ?? '')}`
+          : (agentFailures[0] ?? agentSummary),
       );
       return;
     }
@@ -1961,6 +1973,7 @@ export class Orchestrator {
         mobileProjects: project.onboardingReport?.mobileProjects,
         unsupportedMobileProjects: project.onboardingReport?.unsupportedMobileProjects,
         legacy: project.legacy ?? null,
+        pipelines: pipelineNotes(detectPipelines(task.worktreePath ?? project.localPath)),
       },
       memory,
       memoryBudget: this.d.settings.get().memory.maxPromptChars,

@@ -63,18 +63,21 @@ describe('migrations by hash', () => {
     expect(columns(db, 'project_settings')).toContain('auto_push');
     expect(columns(db, 'test_results')).toContain('check_results');
     expect(columns(db, 'test_results')).toContain('tester_passed');
+    expect(columns(db, 'deployments')).toContain('pipeline_run');
   });
 
   it('runs a migration merged in later even though newer ones already ran', () => {
-    // A database from this branch: its migrations applied, dev's deploy tables not.
+    // A database from this branch: its migrations applied, dev's deploy tables not (nor the
+    // later migration that extends them).
     const db = database();
+    const extendsDeploys = (e: Entry) => e.tag === '0016_deploy_pipeline_run';
     migrateByHash(
       db,
-      folderWith((e) => e.tag !== '0012_deploys'),
+      folderWith((e) => e.tag !== '0012_deploys' && !extendsDeploys(e)),
     );
     expect(tables(db)).not.toContain('deployments');
 
-    expect(migrateByHash(db, REAL)).toHaveLength(1);
+    expect(migrateByHash(db, REAL)).toHaveLength(2);
     expect(tables(db)).toEqual(expect.arrayContaining(['deployments', 'deploy_configs']));
     // Nothing left to do afterwards.
     expect(migrateByHash(db, REAL)).toEqual([]);

@@ -72,7 +72,11 @@ export interface BuildOptions {
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
-  deploy?: { pollMs?: number };
+  /** Auto deploy polling, and how pipeline runs are followed (tests shorten the waits). */
+  deploy?: {
+    pollMs?: number;
+    follow?: { everyMs?: number; noRunMs?: number; timeoutMs?: number };
+  };
   /** Telegram Bot API base URL (tests use a fake) and whether to connect on start. */
   telegram?: { apiBase?: string; autoStart?: boolean };
 }
@@ -266,6 +270,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     github,
     errors: errorService,
     home: config.home,
+    follow: opts.deploy?.follow,
   });
   deploys.attach(opts.deploy?.pollMs ?? (process.env.NODE_ENV === 'test' ? 0 : 20_000));
   const mcp = new McpService(dbHandle.db, bus, secrets);

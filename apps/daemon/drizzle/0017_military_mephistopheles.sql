@@ -1,1 +1,0 @@
-ALTER TABLE `test_results` ADD `tester_passed` integer;

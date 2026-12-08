@@ -5,6 +5,7 @@ import type {
   DeployConfigInput,
   DeployOverviewDto,
   DeploymentDto,
+  SshTestResult,
   TelegramConfigInput,
   TelegramStatusDto,
   GitActionResultDto,
@@ -399,6 +400,8 @@ export const api = {
       request<DeploymentDto>('POST', `/api/projects/${projectId}/deploy/${deploymentId}/cancel`),
     log: (projectId: string, deploymentId: string) =>
       request<{ log: string }>('GET', `/api/projects/${projectId}/deploy/${deploymentId}/log`),
+    testSsh: (projectId: string, input: Partial<DeployConfigInput>) =>
+      request<SshTestResult>('POST', `/api/projects/${projectId}/deploy/ssh/test`, input),
   },
   runtime: {
     run: (projectId: string) => request<ProjectRunDto>('GET', `/api/projects/${projectId}/run`),

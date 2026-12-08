@@ -23,6 +23,8 @@ export interface RoleContext {
     unsupportedMobileProjects?: UnsupportedMobileProjectInfo[];
     /** Rebuild projects only: the old code being replaced. */
     legacy?: LegacyCodebase | null;
+    /** CI/CD and deploy YAML files (one line each) agents must keep working. */
+    pipelines?: string[];
   };
   memory: { title: string; content: string; pinned: boolean }[];
   memoryBudget: number;
@@ -46,6 +48,14 @@ function memoryBlock(ctx: RoleContext): string {
   return out.trim() || '(none)';
 }
 
+/** The project's own CI/CD files: keep them in step with the code, never break them. */
+function pipelineBlock(files: string[]): string {
+  return `## CI/CD pipelines (keep them working)
+This project builds and deploys with:
+${files.map((f) => `- ${f}`).join('\n')}
+If your change affects how the project installs, builds, tests, runs or deploys — commands, runtime or tool versions, dependencies, environment variables, ports, output folders or file paths — update these files in the same change so they keep passing. Never delete, disable or weaken them, and keep their YAML valid (AI Harness checks it).`;
+}
+
 function contextBlock(ctx: RoleContext): string {
   const t = ctx.task;
   const cmds = Object.entries(ctx.project.commands).filter(([, v]) => v);
@@ -66,6 +76,7 @@ function contextBlock(ctx: RoleContext): string {
         : undefined,
       ctx.project.unsupportedMobileProjects,
     ),
+    ctx.project.pipelines?.length ? pipelineBlock(ctx.project.pipelines) : '',
     ctx.project.legacy ? `## Old codebase\n${legacyInstructions(ctx.project.legacy)}` : '',
     `## Project memory\n${memoryBlock(ctx)}`,
     `## Task ${t.key}: ${t.title}`,
