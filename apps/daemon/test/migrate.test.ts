@@ -16,7 +16,11 @@ const journal = JSON.parse(readFileSync(join(REAL, 'meta/_journal.json'), 'utf8'
 };
 
 const dirs: string[] = [];
+const dbs: Database.Database[] = [];
 afterEach(() => {
+  // Close every handle `database()` opened before removing its directory — on Windows an open
+  // sqlite file keeps its directory locked, and `rmSync` can't delete it out from under it.
+  for (const db of dbs.splice(0)) db.close();
   for (const d of dirs.splice(0))
     rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
@@ -35,7 +39,9 @@ function folderWith(keep: (e: Entry) => boolean): string {
 function database(): Database.Database {
   const dir = tempDir('af-db-');
   dirs.push(dir);
-  return new Database(join(dir, 'test.db'));
+  const db = new Database(join(dir, 'test.db'));
+  dbs.push(db);
+  return db;
 }
 
 const tables = (db: Database.Database) =>

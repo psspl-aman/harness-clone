@@ -698,6 +698,7 @@ export class RunService {
       cwd: opts.cwd ?? p.localPath,
       command: sh.file,
       args: sh.args,
+      verbatim: 'verbatim' in sh ? sh.verbatim : undefined,
       projectId: p.id,
       env: {
         ...this.projectEnv(p.id, kind === 'run' ? 'run' : 'checks'),

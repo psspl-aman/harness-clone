@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { shellCommand } from '../src/lib/platform';
 import { classifyCommand, classifyTool } from '../src/safety/classify';
 import { createRedactor, redactDeep } from '../src/safety/redact';
 import { createTestApp, type TestApp } from './helpers';
@@ -506,12 +507,18 @@ describe('guard hook (end to end through the daemon)', () => {
     t.ctx.runs.sink(runId)({ kind: 'text', text: `found ${secret} in config` });
     expect(seen[0]).toMatchObject({ kind: 'text', text: 'found [REDACTED] in config' });
 
+    // `&&` (not POSIX `;`) so the same script sequences correctly as a shell command on every
+    // platform `shellCommand()` targets: bash understands `;` but cmd.exe (Windows) does not.
+    const sh = shellCommand(
+      `echo leaked=${secret} && echo token=abcdefghijkl123`, // gforge:allow — test fixture, not a secret
+    );
     const term = t.ctx.terminals.create({
       kind: 'shell',
       title: 'x',
       cwd,
-      command: 'sh',
-      args: ['-c', `echo leaked=${secret}; echo token=abcdefghijkl123`], // gforge:allow — test fixture, not a secret
+      command: sh.file,
+      args: sh.args,
+      verbatim: sh.verbatim,
     });
     const end = Date.now() + 5000;
     while (!t.ctx.terminals.get(term.id).scrollback.includes(TOKEN_MARK)) {

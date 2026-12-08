@@ -679,19 +679,22 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
           baseBranch: 'main',
         })
         .run();
-      orch.runRole = async () => ({
+      orch.runRole = async (_task, _driver, role) => ({
         runId: null as unknown as string,
-        value: {
-          passed: false,
-          summary: 'Tester observed failing assertions.',
-          total: null,
-          failed: null,
-          skipped: null,
-          buildPassed: null,
-          commands: [],
-          failures: [],
-          testsAdded: [],
-        },
+        value:
+          role === 'reviewer'
+            ? { verdict: 'APPROVE', summary: 'Tests look solid.', comments: [] }
+            : {
+                passed: false,
+                summary: 'Tester observed failing assertions.',
+                total: null,
+                failed: null,
+                skipped: null,
+                buildPassed: null,
+                commands: [],
+                failures: [],
+                testsAdded: [],
+              },
       });
       await orch.test(customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task1)).get()!, {
         controller: new AbortController(),
@@ -743,19 +746,22 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
           baseBranch: 'main',
         })
         .run();
-      orch.runRole = async () => ({
+      orch.runRole = async (_task, _driver, role) => ({
         runId: null as unknown as string,
-        value: {
-          passed: true,
-          summary: 'Tester suite green.',
-          total: 2,
-          failed: 0,
-          skipped: 0,
-          buildPassed: true,
-          commands: ['node test'],
-          failures: [],
-          testsAdded: [],
-        },
+        value:
+          role === 'reviewer'
+            ? { verdict: 'APPROVE', summary: 'Tests look solid.', comments: [] }
+            : {
+                passed: true,
+                summary: 'Tester suite green.',
+                total: 2,
+                failed: 0,
+                skipped: 0,
+                buildPassed: true,
+                commands: ['node test'],
+                failures: [],
+                testsAdded: [],
+              },
       });
       await orch.test(customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task2)).get()!, {
         controller: new AbortController(),

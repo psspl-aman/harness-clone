@@ -169,6 +169,7 @@ describe.skipIf(process.platform === 'win32')('readApkManifest / installAndLaunc
   let androidHome: string;
   const path = process.env.PATH;
   const androidHomeEnv = process.env.ANDROID_HOME;
+  const androidSdkRootEnv = process.env.ANDROID_SDK_ROOT;
   const homeEnv = process.env.HOME;
 
   const fakeBin = (binDir: string, name: string, script: string) => {
@@ -181,12 +182,18 @@ describe.skipIf(process.platform === 'win32')('readApkManifest / installAndLaunc
     androidHome = join(dir, 'sdk');
     process.env.PATH = '';
     delete process.env.ANDROID_HOME;
+    // A real Android SDK install (e.g. ANDROID_SDK_ROOT=/usr/local/lib/android/sdk on Ubuntu
+    // CI runners) would otherwise still resolve via this fallback even with ANDROID_HOME
+    // cleared, routing these tests to the real adb/aapt2 instead of each test's fake one.
+    delete process.env.ANDROID_SDK_ROOT;
     process.env.HOME = join(dir, 'empty-home');
   });
   afterEach(() => {
     process.env.PATH = path;
     if (androidHomeEnv === undefined) delete process.env.ANDROID_HOME;
     else process.env.ANDROID_HOME = androidHomeEnv;
+    if (androidSdkRootEnv === undefined) delete process.env.ANDROID_SDK_ROOT;
+    else process.env.ANDROID_SDK_ROOT = androidSdkRootEnv;
     if (homeEnv === undefined) delete process.env.HOME;
     else process.env.HOME = homeEnv;
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

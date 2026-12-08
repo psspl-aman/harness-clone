@@ -135,7 +135,12 @@ export class MobileService {
       execFile(
         sh.file,
         sh.args,
-        { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+        {
+          timeout: timeoutMs,
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: sh.verbatim,
+        },
         (err, stdout, stderr) => {
           const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
           done({ code, stdout: String(stdout), stderr: String(stderr) });
@@ -295,6 +300,7 @@ export class MobileService {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: sh.verbatim,
     });
     let output = '';
     child.stdout?.on('data', (d: Buffer) => (output += d.toString()));

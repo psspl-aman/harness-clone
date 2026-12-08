@@ -90,6 +90,9 @@ export interface CreateTerminalInput {
   cwd: string;
   command: string;
   args: string[];
+  /** `args` is a pre-built Windows command line (see `SpawnSpec.verbatim`), not a normal argv
+   *  array — pass it to node-pty as one string so it isn't re-escaped. No-op on POSIX. */
+  verbatim?: boolean;
   env?: Record<string, string>;
   projectId?: string | null;
   engineId?: string | null;
@@ -133,8 +136,12 @@ export class TerminalService {
     // On Windows a `.cmd`/`.bat` or extensionless npm shim can't be launched
     // directly (error 193); route it through cmd.exe. No-op on POSIX.
     const spawn = ptyCommand(input.command, input.args);
+    // `verbatim`: args is one pre-built command line, not separate argv elements — node-pty's
+    // array mode backslash-escapes any quotes already inside it (see `SpawnSpec.verbatim`), so
+    // pass it as a string instead to go through node-pty's verbatim command-line mode.
+    const ptyArgs = input.verbatim ? spawn.args.join(' ') : spawn.args;
     try {
-      proc = pty.spawn(spawn.file, spawn.args, {
+      proc = pty.spawn(spawn.file, ptyArgs, {
         name: 'xterm-256color',
         cols: input.cols ?? 100,
         rows: input.rows ?? 28,

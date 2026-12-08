@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -20,14 +21,50 @@ describe('platform: shellCommand', () => {
       args: ['-c', 'npm run build'],
     });
   });
-  it('uses cmd.exe on Windows', () => {
+  it('uses cmd.exe on Windows, wrapped in a fresh quote pair with verbatim set', () => {
     expect(shellCommand('npm run build', 'win32', { ComSpec: 'C:\\Windows\\cmd.exe' })).toEqual({
       file: 'C:\\Windows\\cmd.exe',
-      args: ['/d', '/s', '/c', 'npm run build'],
+      args: ['/d', '/s', '/c', '"npm run build"'],
+      verbatim: true,
     });
   });
   it('falls back to cmd.exe when %ComSpec% is unset', () => {
     expect(shellCommand('x', 'win32', {}).file).toBe('cmd.exe');
+  });
+  it('does not set verbatim on POSIX', () => {
+    expect(shellCommand('npm run build', 'linux').verbatim).toBeUndefined();
+  });
+
+  // Regression test for a Windows CI failure: a command whose own quoting both starts and
+  // ends the string (a quoted exe path followed by a quoted argument) was corrupted because
+  // node-pty's array-mode argv escaping unconditionally backslash-escapes every `"` it finds,
+  // even inside an argument that's already fully quote-enclosed. Verified directly against
+  // node-pty's own shipped escaping (`argsToCommandLine`, deep-imported since it isn't part of
+  // its public API) rather than just reasoning about it.
+  it('round-trips a command with embedded quotes through node-pty’s real Windows escaping', () => {
+    // node-pty's public export doesn't re-export its escaping internals; deep-import the
+    // same module it ships so this test exercises its real behaviour, not a re-implementation.
+    const require = createRequire(import.meta.url);
+    const { argsToCommandLine } = require('node-pty/lib/windowsPtyAgent.js') as {
+      argsToCommandLine: (file: string, args: string[] | string) => string;
+    };
+    const command =
+      '"C:\\hostedtoolcache\\windows\\node\\22.23.5\\x64\\node.exe" -e "console.log(1)"';
+    const spec = shellCommand(command, 'win32', { ComSpec: 'cmd.exe' });
+    expect(spec.verbatim).toBe(true);
+    // What terminals.ts actually sends: args joined into one string, per `verbatim: true`.
+    // node-pty's string-mode just appends this verbatim after the (escaped) file name — it
+    // does not itself apply cmd.exe's `/s` semantics, so the fresh wrapping quotes are still
+    // literally present here; cmd.exe strips them at its own parse time, simulated below.
+    const line = argsToCommandLine(spec.file, spec.args.join(' '));
+    expect(line).toBe(`cmd.exe /d /s /c "${command}"`);
+
+    // Simulate cmd.exe's documented `/s` behaviour: strip exactly the first and last quote
+    // character of the text after `/c `, regardless of what's in between — leaving the
+    // command's own internal quoting (which itself starts and ends with `"`) untouched.
+    const afterC = line.slice(line.indexOf('/c ') + 3);
+    const unwrapped = afterC.slice(1, -1);
+    expect(unwrapped).toBe(command);
   });
 
   // A login shell (`-l`) sources /etc/profile on macOS, which runs `path_helper` and

@@ -65,6 +65,16 @@ export const comSpec = (env: Env = process.env): string => env.ComSpec || 'cmd.e
 export interface SpawnSpec {
   file: string;
   args: string[];
+  /**
+   * On Windows, `args` is a single pre-built command line that must reach
+   * cmd.exe byte-for-byte, not a normal argv array. Both node-pty and
+   * `child_process.execFile` auto-escape every array element for a "real argv"
+   * command, which backslash-escapes quote characters already inside a
+   * command string (e.g. a quoted exe path) and corrupts it. Consumers must
+   * join `args` into one string (or pass `windowsVerbatimArguments: true`)
+   * instead of letting that auto-escaping run. Always `undefined` on POSIX.
+   */
+  verbatim?: boolean;
 }
 
 /**
@@ -75,6 +85,15 @@ export interface SpawnSpec {
  * `path_helper` and reorders PATH to put system directories (`/usr/bin`, …)
  * ahead of whatever PATH this process was given — silently resolving a
  * same-named system binary instead of one a caller deliberately put first.
+ *
+ * On Windows, `command` is wrapped in a fresh pair of quotes and `verbatim` is
+ * set so callers pass it through untouched: `/s` strips exactly the first and
+ * last quote character of the post-`/c` text (regardless of what's between
+ * them), so the added pair is what gets stripped, leaving any quoting already
+ * inside `command` (e.g. a quoted exe path) intact. Without the wrap-and-pass-
+ * through, `command`'s own quotes would either get stripped by `/s` (if it has
+ * none of its own leading/trailing quotes) or get double-escaped by argv
+ * auto-escaping, corrupting the command cmd.exe actually runs.
  */
 export function shellCommand(
   command: string,
@@ -82,7 +101,7 @@ export function shellCommand(
   env: Env = process.env,
 ): SpawnSpec {
   return platform === 'win32'
-    ? { file: comSpec(env), args: ['/d', '/s', '/c', command] }
+    ? { file: comSpec(env), args: ['/d', '/s', '/c', `"${command}"`], verbatim: true }
     : { file: 'bash', args: ['-c', command] };
 }
 

@@ -17,6 +17,8 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   let repo: string;
   let sdk: string;
   const path = process.env.PATH;
+  const androidHomeEnv = process.env.ANDROID_HOME;
+  const androidSdkRootEnv = process.env.ANDROID_SDK_ROOT;
 
   const until = async (fn: () => boolean | Promise<boolean>, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -58,6 +60,12 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     sdk = join(root, 'sdk');
     const bin = join(root, 'bin');
     process.env.PATH = `${bin}${delimiter}${path}`;
+    // `MobileService`/`android.ts` resolve adb/aapt2 from the daemon's own live `process.env`
+    // (never from `createTestApp`'s config), so the fake SDK must be set here directly. A real
+    // ANDROID_SDK_ROOT (set on Android CI runners) is cleared so it can't resolve a real adb
+    // ahead of — or instead of — the fake one this test installs.
+    process.env.ANDROID_HOME = sdk;
+    delete process.env.ANDROID_SDK_ROOT;
     t = await createTestApp({ ANDROID_HOME: sdk }, { orchestrator: { autoStart: false } });
     const res = await t.app.inject({
       method: 'POST',
@@ -79,6 +87,10 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   });
   afterEach(async () => {
     process.env.PATH = path;
+    if (androidHomeEnv === undefined) delete process.env.ANDROID_HOME;
+    else process.env.ANDROID_HOME = androidHomeEnv;
+    if (androidSdkRootEnv === undefined) delete process.env.ANDROID_SDK_ROOT;
+    else process.env.ANDROID_SDK_ROOT = androidSdkRootEnv;
     await t.cleanup();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });

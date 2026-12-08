@@ -568,6 +568,7 @@ export class DeployService {
       cwd,
       command: sh.file,
       args: sh.args,
+      verbatim: sh.verbatim,
       projectId,
       env,
     });

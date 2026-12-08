@@ -642,7 +642,7 @@ describe('buildMobileContext()', () => {
   it('detects a Unix Gradle wrapper for an Android project, computed only for Android', async () => {
     const dir = fixture({ gradlew: '#!/bin/sh\nexec gradle "$@"\n' });
     const r = report([mobileInfo({ path: '.', framework: 'Android', projectType: 'app' })]);
-    const ctx = await buildMobileContext(dir, r, noopLog);
+    const ctx = await withPlatform('linux', () => buildMobileContext(dir, r, noopLog));
     expect(ctx?.gradlewCommand).toBe('./gradlew');
     expect(ctx?.nativeFolders).toBeUndefined();
     expect(ctx?.swiftProductKind).toBeUndefined();
@@ -673,7 +673,7 @@ describe('buildMobileContext()', () => {
   it('does not pick a Windows-only wrapper when the host is not Windows', async () => {
     const dir = fixture({ 'gradlew.bat': '@echo off\r\ngradle %*\r\n' });
     const r = report([mobileInfo({ path: '.', framework: 'Android', projectType: 'app' })]);
-    const ctx = await buildMobileContext(dir, r, noopLog);
+    const ctx = await withPlatform('linux', () => buildMobileContext(dir, r, noopLog));
     expect(ctx?.gradlewCommand).toBeNull();
   });
 
