@@ -69,7 +69,12 @@ export interface SpawnSpec {
 
 /**
  * How to run a shell *command string* (e.g. a project's build command) in a PTY
- * or child process. POSIX: a login shell via bash. Windows: cmd.exe.
+ * or child process. POSIX: a non-login, non-interactive bash. Windows: cmd.exe.
+ *
+ * Not `-lc` (a login shell): on macOS that sources `/etc/profile`, which runs
+ * `path_helper` and reorders PATH to put system directories (`/usr/bin`, …)
+ * ahead of whatever PATH this process was given — silently resolving a
+ * same-named system binary instead of one a caller deliberately put first.
  */
 export function shellCommand(
   command: string,
@@ -78,7 +83,7 @@ export function shellCommand(
 ): SpawnSpec {
   return platform === 'win32'
     ? { file: comSpec(env), args: ['/d', '/s', '/c', command] }
-    : { file: 'bash', args: ['-lc', command] };
+    : { file: 'bash', args: ['-c', command] };
 }
 
 /** An interactive shell (no command) in the current directory. */
