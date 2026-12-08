@@ -240,14 +240,16 @@ export abstract class CliAdapter implements AgentEngineAdapter {
     // finished rather than merely having been requested.
     let windowsKill: Promise<{ ok: boolean; error?: string } | null> = Promise.resolve(null);
     if (isWindows && input.signal) {
-      input.signal.addEventListener(
-        'abort',
-        () => {
-          const pid = child.pid;
-          if (pid) windowsKill = killWindowsProcessTree(pid);
-        },
-        { once: true },
-      );
+      const triggerWindowsKill = () => {
+        const pid = child.pid;
+        if (pid) windowsKill = killWindowsProcessTree(pid);
+      };
+      // `addEventListener('abort', ...)` never fires for a signal that's *already* aborted —
+      // and the `await this.requireBinary()` above is a real window for that: a cancel that
+      // lands while it's still resolving would otherwise silently orphan the Windows process
+      // tree, since nothing above here checks `input.signal` at all yet.
+      if (input.signal.aborted) triggerWindowsKill();
+      else input.signal.addEventListener('abort', triggerWindowsKill, { once: true });
     }
 
     let stderrTail = '';

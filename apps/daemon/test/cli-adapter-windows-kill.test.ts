@@ -144,6 +144,36 @@ describe('run() Windows abort path (isWindows forced true)', () => {
     expect(spawnSync).toHaveBeenCalled();
   });
 
+  it('still kills the process when the signal was already aborted before run() attached its listener', async () => {
+    // `addEventListener('abort', ...)` never fires for a signal that's already aborted, and
+    // `run()`'s own `await this.requireBinary()` is a real window for that to happen before the
+    // listener is even attached — abort synchronously, before `run()` is called at all, to
+    // reproduce the worst case of that race deterministically rather than trying to time it.
+    spawnSync.mockReturnValue({
+      status: 0,
+      stdout: '',
+      stderr: '',
+      pid: 0,
+      output: [],
+      signal: null,
+    });
+    fake.setResponses([
+      {
+        match: '-p',
+        stdout: '{"type":"system","subtype":"init","session_id":"s"}\n',
+        sleepMs: 600,
+      },
+    ]);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await new ClaudeCodeAdapter(env()).run(
+      input({ signal: controller.signal }),
+      () => {},
+    );
+    expect(result.status).toBe('cancelled');
+    expect(spawnSync).toHaveBeenCalled();
+  });
+
   it('logs rather than silently swallows a failed taskkill', async () => {
     spawnSync.mockReturnValue({
       status: 1,

@@ -9,8 +9,16 @@ import { newId } from '../src/lib/id';
 import { runProjectChecks } from '../src/services/orchestrator/verify';
 import { createTestApp, GIT_ID, installFakeEngine, tempDir, writeTree, type TestApp } from './helpers';
 
+// Matches the `-c core.autocrlf=false -c core.eol=lf` every production git call forces (see
+// git-ops.ts's own `git()` helper) — without it, a worktree this fixture creates and commits into
+// picks up the *host's* autocrlf setting instead, so on a host where that defaults to true, line
+// endings on disk diverge from what production's own git calls (forced to LF) expect, and its
+// isClean()-style checks see a line-ending-only "change" that isn't really there.
 const sh = (cwd: string, ...args: string[]) =>
-  execFileSync('git', [...GIT_ID, ...args], { cwd, encoding: 'utf8' }).trim();
+  execFileSync('git', [...GIT_ID, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
 
 describe('Items 4 & 10 — authoritative checkResults, report separation, and pre-persistence/PR redaction', () => {
   let t: TestApp;
