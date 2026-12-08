@@ -23,6 +23,7 @@ import type {
   AgentRole,
   AppSettings,
   AuthStatus,
+  CheckResultDto,
   Complexity,
   EngineErrorKind,
   ErrorSource,
@@ -464,7 +465,9 @@ export const testResults = sqliteTable(
     total: integer('total'),
     failed: integer('failed'),
     skipped: integer('skipped'),
+    testerPassed: bool('tester_passed'),
     buildPassed: bool('build_passed'),
+    checkResults: json<CheckResultDto[] | null>('check_results'),
     commands: json<string[]>('commands')
       .notNull()
       .default(sql`'[]'`),

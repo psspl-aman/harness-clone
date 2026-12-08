@@ -8,6 +8,7 @@ const MASK = '[REDACTED]';
 const PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, // gforge:allow — detection pattern
   /\b(?:sk|rk)-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}/g, // gforge:allow — detection pattern
+  /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g, // gforge:allow — Stripe-style key shape
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, // gforge:allow — detection pattern
   /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, // gforge:allow — detection pattern
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/g, // gforge:allow — detection pattern
@@ -16,9 +17,18 @@ const PATTERNS: RegExp[] = [
   /\bglpat-[A-Za-z0-9_-]{20,}\b/g, // gforge:allow — detection pattern
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // gforge:allow — JWT shape
 ];
-/** `Authorization: Bearer x`, `password=x`, `API_KEY: "x"` … keep the key, mask the value. */
+/**
+ * `Authorization: Bearer x`, `password=x`, `API_KEY: "x"`, `MY_API_KEY=x`, `STRIPE_SECRET_KEY=x`
+ * … keep the key, mask the value. The `(?<![A-Za-z0-9])` lookbehind (rather than a plain `\b`)
+ * is what lets a prefixed env-var name (`MY_API_KEY`, `DATABASE_PASSWORD`, …) still match: `_`/`-`
+ * are "word" characters to `\b`, so a bare `\b` sits only between the prefix and the keyword, not
+ * before the prefix — it would never fire there. A fixed-width lookbehind still rejects a
+ * same-case run with no separator at all (`mypassword=`), same as the original `\b` did, without
+ * the catastrophic-backtracking risk a repeated "consume the prefix" group would add on
+ * attacker-influenced terminal output.
+ */
 const ASSIGNMENT =
-  /\b((?:authorization|bearer|api[_-]?key|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|password|passwd|pwd|token)\b["']?\s*[:=]\s*(?:bearer\s+)?["']?)([^\s"'`,;]{8,})/gi; // gforge:allow — detection pattern
+  /(?<![A-Za-z0-9])((?:authorization|bearer|secret[_-]?access[_-]?key|secret[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|password|passwd|pwd|token)\b["']?\s*[:=]\s*(?:bearer\s+)?["']?)([^\s"'`,;]{8,})/gi; // gforge:allow — detection pattern
 
 export type Redactor = (text: string) => string;
 

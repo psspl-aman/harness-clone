@@ -27,10 +27,32 @@ export const SECRET_IGNORE_PATTERNS = [
   '.env',
   '.env.*',
   '!.env.example',
+  '!.env.sample',
+  '!.env.template',
+  '!.env.dist',
   '*.pem',
   '*.key',
   '*.p12',
   '.npmrc',
+  '*.keystore',
+  '!app/debug.keystore',
+  '!**/android/app/debug.keystore',
+  '*.jks',
+  '*.p8',
+  '*.mobileprovision',
+  'key.properties',
+  'key.properties.*',
+  '!key.properties.example',
+  '!key.properties.sample',
+  '!key.properties.template',
+  '!key.properties.dist',
+  'keystore.properties',
+  'keystore.properties.*',
+  '!keystore.properties.example',
+  '!keystore.properties.sample',
+  '!keystore.properties.template',
+  '!keystore.properties.dist',
+  '*firebase-adminsdk*.json',
 ];
 const HEAVY_DIRS = [
   'node_modules',
@@ -42,16 +64,31 @@ const HEAVY_DIRS = [
   'dist',
   'build',
 ];
-const SECRET_FILE_RE = /(^|\/)(\.env(\..+)?|.+\.(pem|key|p12)|\.npmrc)$/;
+const SECRET_FILE_RE =
+  /(^|\/)(\.env(\..+)?|.+\.(pem|key|p12|keystore|jks|p8|mobileprovision)|\.npmrc|(?:key|keystore)\.properties(\..+)?|[^/]*firebase-adminsdk[^/]*\.json)$/i;
 /**
  * Config templates that document variables with placeholder values. Projects are expected
  * to commit these (reviewers check for them), so they are not treated as secrets.
  */
-const ENV_TEMPLATE_RE = /(^|\/)\.env\.(example|sample|template|dist)$/;
+const ENV_TEMPLATE_RE =
+  /(^|\/)(?:\.env|(?:key|keystore)\.properties)\.(example|sample|template|dist)$/i;
+/**
+ * Standard Android debug signing keystore paths (root `app/` or Flutter/RN/Expo/monorepo
+ * `.../android/app/`). Root-level or arbitrary `debug.keystore` files stay blocked.
+ */
+const ANDROID_DEBUG_KEYSTORE_RE = /^(?:app\/debug\.keystore|(?:.+\/)?android\/app\/debug\.keystore)$/i;
+
+/** True only for repo-relative standard Android debug signing keystore paths. */
+export function isStandardAndroidDebugKeystore(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  return ANDROID_DEBUG_KEYSTORE_RE.test(normalized);
+}
 
 /** True for paths that may hold real secrets and must never be committed or displayed. */
 export function isSecretFile(path: string): boolean {
-  return SECRET_FILE_RE.test(path) && !ENV_TEMPLATE_RE.test(path);
+  const normalized = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (ENV_TEMPLATE_RE.test(normalized) || isStandardAndroidDebugKeystore(normalized)) return false;
+  return SECRET_FILE_RE.test(normalized);
 }
 
 const FALLBACK_IDENTITY = ['user.name=AI Harness', 'user.email=ai-harness@localhost'];

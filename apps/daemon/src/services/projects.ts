@@ -69,6 +69,25 @@ function newCodebaseFields(input: CreateInput): NewCodebaseFields | null {
 /** The requirement text when the wizard got files but no description. */
 const ATTACHMENTS_ONLY_REQUIREMENT = 'Build what the attached documents describe.';
 
+/**
+ * Whether a project is a runnable Flutter *app* — prefers the analyzer's
+ * app/library-aware `mobileProjects` classification (so a Flutter library is
+ * never treated as runnable) when a fresh onboarding report has it, and falls
+ * back to the live `isFlutterProject` filesystem check only when there's no
+ * mobileProjects data to consult at all (e.g. a report onboarded before mobile
+ * project detection existed), to stay backward compatible with existing
+ * project records.
+ */
+export function deriveIsFlutter(
+  report: OnboardingReport | null | undefined,
+  localPath: string,
+): boolean {
+  const rootMobile = report?.mobileProjects?.find((m) => m.path === '.');
+  return rootMobile
+    ? rootMobile.framework === 'Flutter' && rootMobile.projectType === 'app'
+    : isFlutterProject(localPath);
+}
+
 export interface ProjectServiceDeps {
   db: Db;
   bus: EventBus;
@@ -82,6 +101,7 @@ export interface ProjectServiceDeps {
 export class ProjectService {
   private readonly db: Db;
   private readonly onboardingInFlight = new Map<string, Promise<void>>();
+  private readonly onboardingQueued = new Set<string>();
 
   constructor(private readonly deps: ProjectServiceDeps) {
     this.db = deps.db;
@@ -144,7 +164,7 @@ export class ProjectService {
         row.localPath,
         (row.commands.services ?? []).map((s) => s.cwd ?? null),
       ),
-      isFlutter: isFlutterProject(row.localPath),
+      isFlutter: deriveIsFlutter(row.onboardingReport, row.localPath),
       roleEngines: settings?.roleEngines ?? {},
       roleModels: settings?.roleModels ?? {},
       effort: settings?.effort ?? null,
@@ -514,18 +534,36 @@ export class ProjectService {
 
   // ─── Onboarding ────────────────────────────────────────────────────────────
 
-  /** Analyse the project folder (idempotent; concurrent calls share one run). */
-  runOnboarding(id: string): Promise<void> {
+  /**
+   * Analyse the project folder. Concurrent calls share the active run by default;
+   * pass `queueIfRunning: true` after files land on disk so changes arriving mid-scan
+   * schedule one trailing pass without dropping updates.
+   */
+  runOnboarding(id: string, opts?: { queueIfRunning?: boolean }): Promise<void> {
     const existing = this.onboardingInFlight.get(id);
-    if (existing) return existing;
-    const run = this.doOnboarding(id).finally(() => this.onboardingInFlight.delete(id));
+    if (existing) {
+      if (opts?.queueIfRunning) this.onboardingQueued.add(id);
+      return existing;
+    }
+    const run = this.doOnboarding(id).finally(() => {
+      // Clear the active entry before launching any queued trailing run so it
+      // starts a fresh scan instead of coalescing back into this finished promise.
+      this.onboardingInFlight.delete(id);
+      if (this.onboardingQueued.delete(id)) {
+        void this.runOnboarding(id).catch((err) => {
+          this.deps.log.error({ err, projectId: id }, 'queued onboarding failed');
+        });
+      }
+    });
     this.onboardingInFlight.set(id, run);
     return run;
   }
 
-  /** Wait for background analyses to finish (used on shutdown). */
+  /** Wait for background analyses (including queued trailing runs) to finish. */
   async drain(): Promise<void> {
-    await Promise.allSettled([...this.onboardingInFlight.values()]);
+    while (this.onboardingInFlight.size) {
+      await Promise.allSettled([...this.onboardingInFlight.values()]);
+    }
   }
 
   /** Resume analyses interrupted by a daemon restart. */

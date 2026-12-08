@@ -1,4 +1,13 @@
-import type { AndroidInput, AndroidKey, MobileDevicesDto } from '@ai-harness/shared';
+import type {
+  AndroidDeviceDto,
+  AndroidDevicesDto,
+  AndroidEmulatorDto,
+  AndroidInput,
+  AndroidKey,
+  IosPhysicalDeviceDto,
+  MobileDevicesDto,
+  SimulatorDto,
+} from '@ai-harness/shared';
 import { execFile, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +15,7 @@ import { which } from '../../engines/binary';
 import { badRequest, AppError } from '../../http/errors';
 import { shellCommand } from '../../lib/platform';
 import { parseDevices, parseEmulators } from './flutter';
+import { bootSimulator, listPhysicalDevices, listSimulators, screenshot as iosScreenshot } from './ios';
 
 /** Android key codes for the mirrored screen's hardware buttons. */
 const KEYCODES: Record<AndroidKey, number> = {
@@ -17,17 +27,56 @@ const KEYCODES: Record<AndroidKey, number> = {
   recents: 187,
 };
 
-/** Where the Android SDK's platform-tools (adb) usually live, besides the PATH. */
-export function platformToolsDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+function androidSdkRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const h = homedir();
-  const roots = [
+  return [
     env.ANDROID_HOME,
     env.ANDROID_SDK_ROOT,
     join(h, 'Android', 'Sdk'), // Linux (Android Studio default)
     join(h, 'Library', 'Android', 'sdk'), // macOS
     env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Android', 'Sdk') : undefined, // Windows
-  ];
-  return roots.filter((r): r is string => !!r).map((r) => join(r, 'platform-tools'));
+  ].filter((r): r is string => !!r);
+}
+
+/** Where the Android SDK's platform-tools (adb) usually live, besides the PATH. */
+export function platformToolsDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  return androidSdkRoots(env).map((r) => join(r, 'platform-tools'));
+}
+
+/** Where the Android SDK's emulator binary usually lives, besides the PATH. */
+export function emulatorDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  return androidSdkRoots(env).map((r) => join(r, 'emulator'));
+}
+
+/** Parse AVD names printed by `emulator -list-avds` (ignoring diagnostic INFO/WARN/ERROR lines). */
+export function parseEmulatorAvds(stdout: string): AndroidEmulatorDto[] {
+  const seen = new Set<string>();
+  const out: AndroidEmulatorDto[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^(?:INFO|WARN(?:ING)?|ERROR|DEBUG)\b/i.test(line)) continue;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    out.push({ name: line });
+  }
+  return out;
+}
+
+/**
+ * `adb devices -l` (header line, one device per line after it: `<serial> <state> [key:value…]`).
+ * Only `device` (authorized and ready) entries are runnable; `unauthorized`/`offline` are
+ * dropped, same as Flutter's own device list only showing usable targets.
+ */
+export function parseAdbDevicesL(stdout: string): AndroidDeviceDto[] {
+  const out: AndroidDeviceDto[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^(\S+)\s+(device|unauthorized|offline)\b(.*)$/.exec(line.trim());
+    if (!m || m[2] !== 'device') continue;
+    const serial = m[1]!;
+    const model = /\bmodel:(\S+)/.exec(m[3] ?? '')?.[1]?.replace(/_/g, ' ') ?? null;
+    out.push({ serial, model, emulator: /^emulator-\d+$/.test(serial) });
+  }
+  return out;
 }
 
 /**
@@ -55,6 +104,7 @@ interface ExecResult {
  */
 export class MobileService {
   private adbPath: Promise<string | null> | null = null;
+  private emulatorPath: Promise<string | null> | null = null;
   /** One screencap in flight per device; concurrent viewers share it. */
   private readonly frames = new Map<string, Promise<Buffer>>();
 
@@ -69,6 +119,16 @@ export class MobileService {
     return this.adbPath;
   }
 
+  private emulator(): Promise<string | null> {
+    if (!this.emulatorPath) {
+      this.emulatorPath = which('emulator', emulatorDirs()).then((p) => {
+        if (!p) this.emulatorPath = null;
+        return p;
+      });
+    }
+    return this.emulatorPath;
+  }
+
   private flutter(args: string, timeoutMs: number): Promise<ExecResult> {
     const sh = shellCommand(`flutter ${args}`);
     return new Promise((done) => {
@@ -81,6 +141,114 @@ export class MobileService {
           done({ code, stdout: String(stdout), stderr: String(stderr) });
         },
       );
+    });
+  }
+
+  /** Available Android Virtual Devices from `emulator -list-avds` (no shell). */
+  async listAndroidAvds(): Promise<AndroidEmulatorDto[]> {
+    const bin = await this.emulator();
+    if (!bin) return [];
+    return new Promise((done) => {
+      execFile(
+        bin,
+        ['-list-avds'],
+        { timeout: 15_000, windowsHide: true },
+        (err, stdout) => {
+          if (err) return done([]);
+          done(parseEmulatorAvds(String(stdout)));
+        },
+      );
+    });
+  }
+
+  /**
+   * Android devices/emulators for native Android/React Native execution — reads `adb` and
+   * `emulator -list-avds` directly (not `flutter`, which native projects can't rely on).
+   */
+  async androidDevices(): Promise<AndroidDevicesDto> {
+    const [adb, emulators] = await Promise.all([this.adb(), this.listAndroidAvds()]);
+    if (!adb)
+      return {
+        adb: false,
+        devices: [],
+        emulators,
+        error:
+          'Android platform-tools (adb) not found — install the Android SDK or set ANDROID_HOME.',
+      };
+    return new Promise((done) => {
+      execFile(
+        adb,
+        ['devices', '-l'],
+        { timeout: 15_000, windowsHide: true },
+        (err, stdout, stderr) => {
+          if (err)
+            return done({
+              adb: true,
+              devices: [],
+              emulators,
+              error: String(stderr).trim() || err.message,
+            });
+          done({ adb: true, devices: parseAdbDevicesL(String(stdout)), emulators, error: null });
+        },
+      );
+    });
+  }
+
+  /** Launch a validated Android AVD directly via `emulator -avd <name>` (`shell: false`). */
+  async launchAndroidAvd(name: string, opts?: { settleMs?: number }): Promise<{ launched: true }> {
+    const bin = await this.emulator();
+    if (!bin) {
+      throw new AppError(
+        412,
+        'EMULATOR_MISSING',
+        'Android emulator binary not found — install the Android Emulator or set ANDROID_HOME.',
+      );
+    }
+    const avds = await this.listAndroidAvds();
+    if (!avds.some((a) => a.name === name)) {
+      throw badRequest(`Unknown Android AVD “${name}”.`);
+    }
+    // Use `stdio: 'ignore'` so long-lived emulator logs never trigger SIGPIPE after detaching.
+    const child = spawn(bin, ['-avd', name], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+    });
+    return new Promise((done, fail) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        child.removeListener('error', onError);
+        child.removeListener('exit', onExit);
+      };
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fail(badRequest(`Could not launch the Android emulator: ${err.message}`));
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (code === 0) return done({ launched: true });
+        const detail =
+          code !== null ? `exit ${code}` : signal ? `signal ${signal}` : 'exited unexpectedly';
+        fail(badRequest(`Could not launch “${name}” (${detail}).`));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        // Guard against late async errors after detaching so Node never throws an unhandled error.
+        child.on('error', () => {});
+        child.unref();
+        done({ launched: true });
+      }, opts?.settleMs ?? 1500);
+      timer.unref();
+      child.once('error', onError);
+      child.once('exit', onExit);
     });
   }
 
@@ -192,6 +360,48 @@ export class MobileService {
       this.frames.delete(serial),
     );
     this.frames.set(serial, frame);
+    return frame;
+  }
+
+  /** Every known iOS Simulator, for the Preview tab's device list. */
+  async iosSimulators(): Promise<SimulatorDto[]> {
+    const r = await listSimulators();
+    if (!r.ok) throw new AppError(412, 'XCODE_MISSING', r.error);
+    return r.value;
+  }
+
+  /** Explicitly boot a known iOS Simulator by UDID. */
+  async bootIosSimulator(udid: string): Promise<{ booted: true; alreadyBooted: boolean }> {
+    const r = await bootSimulator(udid);
+    if (!r.ok) {
+      if (r.error.includes('Xcode command-line tools not found'))
+        throw new AppError(412, 'XCODE_MISSING', r.error);
+      throw badRequest(r.error);
+    }
+    return r.value;
+  }
+
+  /** Every physical iPhone/iPad known to `devicectl` (paired with this Mac, connected or not),
+   *  for the Preview tab's device list — a completely separate list/tool from iosSimulators(). */
+  async iosPhysicalDevices(): Promise<IosPhysicalDeviceDto[]> {
+    const r = await listPhysicalDevices();
+    if (!r.ok) throw new AppError(412, 'XCODE_MISSING', r.error);
+    return r.value;
+  }
+
+  /** The simulator's current screen as a PNG (`simctl io screenshot`) — mirrors screen()'s
+   *  one-in-flight-per-device dedup, since several Preview-tab polls can overlap. */
+  iosScreen(udid: string): Promise<Buffer> {
+    const key = `ios:${udid}`;
+    const pending = this.frames.get(key);
+    if (pending) return pending;
+    const frame = iosScreenshot(udid)
+      .then((r) => {
+        if (!r.ok) throw new AppError(502, 'SIMCTL_FAILED', r.error);
+        return r.value;
+      })
+      .finally(() => this.frames.delete(key));
+    this.frames.set(key, frame);
     return frame;
   }
 

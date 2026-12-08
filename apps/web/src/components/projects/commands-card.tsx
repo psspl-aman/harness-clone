@@ -4,6 +4,7 @@ import {
   COMMAND_KEYS,
   ProjectCommandsSchema,
   type CommandSuggestionDto,
+  type MobileProjectInfo,
   type ProjectCommandsDto,
   type ProjectDetail,
   type ProjectServiceDto,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Trash2,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -39,6 +41,15 @@ const LABELS: Record<Key, string> = {
   test: 'Test',
   lint: 'Lint / check',
 };
+/**
+ * "Run (dev server)" only holds for a plain web/backend project or a React
+ * Native/Expo one (Metro really is a dev server there) — for a native iOS,
+ * Android, Flutter or Swift Package root, "run" may mean launching on a
+ * simulator/device or nothing at all, so the "(dev server)" qualifier is dropped.
+ */
+function labelFor(k: Key, isServerLike: boolean): string {
+  return k === 'run' && !isServerLike ? 'Run' : LABELS[k];
+}
 const errMsg = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
 interface Draft {
@@ -87,6 +98,14 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
   const detected = project.onboardingReport?.commands ?? {};
   const parsed = ProjectCommandsSchema.safeParse(fromDraft(draft));
   const suggestion = useSuggestion(project.id).data?.suggestion ?? null;
+  const rootMobile = project.onboardingReport?.mobileProjects?.find((m) => m.path === '.') ?? null;
+  // Metro/Expo's dev server only really exists for a confirmed app — a library
+  // or an unresolved project type gets the same neutral "Run" label as iOS,
+  // Android, Flutter and Swift Package.
+  const isServerLike =
+    !rootMobile ||
+    ((rootMobile.framework === 'React Native' || rootMobile.framework === 'Expo') &&
+      rootMobile.projectType === 'app');
 
   const save = useMutation({
     mutationFn: (commands: ProjectCommandsDto) => api.projects.update(project.id, { commands }),
@@ -164,11 +183,13 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {rootMobile && <HostCapabilitiesPanel mobile={rootMobile} />}
         {suggestion && (
           <SuggestionPanel
             s={suggestion}
             current={project.commands}
             applying={save.isPending}
+            isServerLike={isServerLike}
             onApply={() => apply(suggestion)}
             onDismiss={() => dismiss.mutate()}
             onRetry={() => suggest.mutate()}
@@ -176,9 +197,19 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
         )}
         {!suggestion && nothingSet && (
           <p className="bg-muted/50 text-muted-foreground rounded-lg px-3 py-2 text-xs">
-            No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
-            changing anything) and works out how to install and start it, including apps with
-            several servers.
+            {rootMobile ? (
+              <>
+                No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
+                changing anything) and works out how to install, build and run it for this{' '}
+                {rootMobile.framework} project.
+              </>
+            ) : (
+              <>
+                No commands yet. Press <b>Suggest with AI</b> — an agent reads the project (without
+                changing anything) and works out how to install and start it, including apps with
+                several servers.
+              </>
+            )}
           </p>
         )}
 
@@ -191,7 +222,7 @@ export function CommandsCard({ project }: { project: ProjectDetail }) {
             return (
               <div key={k} className="grid items-center gap-1.5 sm:grid-cols-[150px_1fr]">
                 <label htmlFor={`cmd-${k}`} className="text-sm font-medium">
-                  {LABELS[k]}
+                  {labelFor(k, isServerLike)}
                 </label>
                 <div>
                   <Input
@@ -359,10 +390,98 @@ function ServicesEditor({
   );
 }
 
+type ToolKey = 'flutter' | 'adb' | 'jdk' | 'xcode';
+const ALL_TOOLS: ToolKey[] = ['flutter', 'adb', 'jdk', 'xcode'];
+const TOOL_LABELS: Record<ToolKey, string> = {
+  flutter: 'Flutter SDK',
+  adb: 'Android platform-tools (adb)',
+  jdk: 'JDK',
+  xcode: 'Xcode',
+};
+
+/** Which host tools this mobile project actually needs, from its detected framework/targets. */
+function relevantTools(m: MobileProjectInfo): ToolKey[] {
+  const tools: ToolKey[] = [];
+  if (m.framework === 'Flutter') tools.push('flutter');
+  if (m.targetPlatforms.includes('android')) tools.push('jdk', 'adb');
+  if (m.targetPlatforms.includes('ios')) tools.push('xcode');
+  return tools;
+}
+
+/**
+ * What this host (the machine running the daemon) has installed for building/running this
+ * mobile project — checked once per daemon start, not re-probed here. Distinguishes available,
+ * missing, platform-incompatible (Xcode off macOS) and not-needed-for-this-project tools.
+ */
+function HostCapabilitiesPanel({ mobile }: { mobile: MobileProjectInfo }) {
+  const caps = useQuery({
+    queryKey: qk.hostCapabilities,
+    queryFn: api.mobile.hostCapabilities,
+    staleTime: Infinity,
+  });
+  const needed = relevantTools(mobile);
+  if (!needed.length) return null;
+
+  if (caps.isPending)
+    return (
+      <p className="text-muted-foreground flex items-center gap-2 text-xs">
+        <Loader2 className="size-3.5 animate-spin" /> Checking host tools…
+      </p>
+    );
+  if (caps.isError)
+    return (
+      <p className="text-muted-foreground text-xs">
+        Couldn’t check host tools ({errMsg(caps.error)}).
+      </p>
+    );
+
+  const data = caps.data;
+  const notNeeded = ALL_TOOLS.filter((t) => !needed.includes(t));
+  return (
+    <div className="space-y-1.5 rounded-lg border border-dashed p-3">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        <Wrench className="size-3.5" /> Host tools for this project
+      </p>
+      <ul className="space-y-1.5 text-xs">
+        {needed.map((t) => {
+          const tool = data[t];
+          const platformIncompatible = t === 'xcode' && data.platform !== 'darwin';
+          return (
+            <li key={t} className="flex items-start gap-2">
+              {tool.available ? (
+                <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-600" />
+              ) : platformIncompatible ? (
+                <AlertTriangle className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+              ) : (
+                <X className="text-destructive mt-0.5 size-3.5 shrink-0" />
+              )}
+              <span className="flex-1">
+                <span className="font-medium">{TOOL_LABELS[t]}</span>
+                {tool.available && tool.version && (
+                  <span className="text-muted-foreground"> — {tool.version}</span>
+                )}
+                {!tool.available && tool.detail && (
+                  <span className="text-muted-foreground block">{tool.detail}</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {notNeeded.length > 0 && (
+        <p className="text-muted-foreground pt-1 text-[11px]">
+          Not needed for this project: {notNeeded.map((t) => TOOL_LABELS[t]).join(', ')}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function SuggestionPanel({
   s,
   current,
   applying,
+  isServerLike,
   onApply,
   onDismiss,
   onRetry,
@@ -370,6 +489,7 @@ function SuggestionPanel({
   s: CommandSuggestionDto;
   current: ProjectCommandsDto;
   applying: boolean;
+  isServerLike: boolean;
   onApply: () => void;
   onDismiss: () => void;
   onRetry: () => void;
@@ -428,7 +548,7 @@ function SuggestionPanel({
           const changed = (next ?? '') !== (current[k] ?? '');
           return (
             <div key={k} className="contents">
-              <dt className="text-muted-foreground">{LABELS[k]}</dt>
+              <dt className="text-muted-foreground">{labelFor(k, isServerLike)}</dt>
               <dd className="flex flex-wrap items-center gap-2 font-mono">
                 {next ?? <span className="text-muted-foreground font-sans">none</span>}
                 {changed && current[k] && (
@@ -442,7 +562,11 @@ function SuggestionPanel({
       </dl>
       {s.services.length > 0 && (
         <div className="space-y-1.5">
-          <p className="text-xs font-medium">{s.services.length} servers run together:</p>
+          <p className="text-xs font-medium">
+            {s.services.length === 1
+              ? '1 server runs:'
+              : `${s.services.length} servers run together:`}
+          </p>
           <ul className="space-y-1">
             {s.services.map((x: ProjectServiceDto) => (
               <li key={x.name} className="flex flex-wrap items-center gap-2 text-xs">

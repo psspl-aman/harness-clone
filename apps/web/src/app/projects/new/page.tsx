@@ -5,6 +5,7 @@ import {
   BranchNameSchema,
   cheapModelFor,
   DEFAULT_REBUILD_BRANCH,
+  detectUnsupportedMobileFrameworkText,
   type CreateProjectInput,
   type ExistingApproach,
   type LegacyAccess,
@@ -15,6 +16,7 @@ import {
 } from '@ai-harness/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -101,6 +103,12 @@ const STACK_CHIPS = [
   'SQLite',
   'Prisma',
   'Vitest',
+  'Android (Kotlin / Jetpack Compose)',
+  'iOS (Swift / SwiftUI)',
+  'Flutter',
+  'React Native',
+  'Expo (Managed)',
+  'Expo (Prebuilt)',
 ];
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 const toFolder = (name: string) =>
@@ -843,6 +851,24 @@ function Wizard({ mode }: { mode: Mode }) {
             );
           })}
         </div>
+        {(() => {
+          const unsupported = detectUnsupportedMobileFrameworkText(stack);
+          return (
+            unsupported && (
+              <div
+                role="alert"
+                className="bg-warning/10 text-warning border-warning/20 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+              >
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {unsupported} mobile orchestration is not currently supported. Harness can
+                  inspect the project, but native mobile build, install and run workflows are
+                  unavailable. You can still create the project with this stack.
+                </span>
+              </div>
+            )
+          );
+        })()}
       </div>
     ),
     engines: (

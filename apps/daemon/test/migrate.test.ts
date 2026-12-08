@@ -61,6 +61,8 @@ describe('migrations by hash', () => {
     expect(tables(db)).toContain('project_secrets');
     expect(columns(db, 'projects')).toContain('legacy');
     expect(columns(db, 'project_settings')).toContain('auto_push');
+    expect(columns(db, 'test_results')).toContain('check_results');
+    expect(columns(db, 'test_results')).toContain('tester_passed');
     expect(columns(db, 'deployments')).toContain('pipeline_run');
   });
 

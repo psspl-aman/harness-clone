@@ -20,11 +20,32 @@ import { badRequest, conflict, notFound } from '../http/errors';
 import { interactiveShell, shellCommand } from '../lib/platform';
 import { needsInstall } from './dependency-check';
 import { stripAnsi } from './errors/matchers';
-import type { ErrorService } from './errors/error-service';
+import {
+  MOBILE_INSTALL_MATCHER,
+  SERVICE_READY_MATCHER,
+  type ErrorService,
+} from './errors/error-service';
 import type { ProjectEnvProvider } from './project-secrets';
-import { isFlutterProject, isFlutterRun, withDevice } from './mobile/flutter';
+import { ANDROID_STRATEGY } from './mobile/android-runner';
+import { FLUTTER_STRATEGY } from './mobile/flutter';
+import { IOS_STRATEGY } from './mobile/ios-runner';
+import { REACT_NATIVE_STRATEGY } from './mobile/react-native-runner';
+import type { ExtraServiceDef, RunnerContext, RunnerStrategy } from './mobile/runner-strategy';
 import type { ProjectService } from './projects';
 import type { TerminalService } from './terminals';
+
+/** Frameworks RunService can point a device at. */
+const STRATEGIES: RunnerStrategy[] = [
+  FLUTTER_STRATEGY,
+  ANDROID_STRATEGY,
+  REACT_NATIVE_STRATEGY,
+  IOS_STRATEGY,
+];
+const strategyFor = (command: string) => STRATEGIES.find((s) => s.matches?.(command)) ?? null;
+const runnerCtx = (p: typeof projects.$inferSelect): RunnerContext => ({
+  localPath: p.localPath,
+  mobileProjects: p.onboardingReport?.mobileProjects,
+});
 
 const URL_RE =
   /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d{2,5})?(?:\/[^\s'"<>)]*)?/gi;
@@ -41,11 +62,23 @@ const TITLES: Record<RunKind, string> = {
 const RESERVED = new Set([4317, 4318]);
 const SETTLE_MS = 4000;
 const MAIN_SERVICE = /^(web|frontend|front|client|ui|app|site|www)$/i;
-/** `flutter run` on a phone/emulator/desktop is up once it prints its key commands. */
-const FLUTTER_READY_RE = /Flutter run key commands|To hot reload changes|Syncing files to device/;
+
+/** `definitions()`'s internal service shape — `ProjectServiceDto` plus the optional, never
+ *  publicly-exposed `exec` a native-build strategy can attach (see `ServiceState.exec`). */
+type ServiceDef = ProjectServiceDto & { exec?: { command: string; args: string[] } };
 
 interface ServiceState extends ServiceRunDto {
   stopping: boolean;
+  /** Whether this service's terminal has ever actually exited — independent of `status`, which
+   *  for a native build's one-shot `app` service keeps reporting `running` after success (the
+   *  build is done, but the app it produced is running on the device — see Observation 1). Once
+   *  a terminal exits, no further `terminal.exit` event will ever arrive for it, so `stop()`
+   *  reads this instead of waiting on one that can't come. */
+  terminalExited: boolean;
+  /** When a strategy supplies it (iOS's xcodebuild invocation): the real argv `command` is
+   *  actually spawned with, bypassing the shell entirely — `command` stays a display-only
+   *  preview. Never exposed in the public DTO. */
+  exec: { command: string; args: string[] } | null;
 }
 
 /** A server waiting to start, with its resolved folder. */
@@ -66,8 +99,30 @@ interface ProjectRun {
   startedAt: number;
   services: ServiceState[];
   install: PendingInstall | null;
-  /** Flutter: the device picked in Run (null → the command's own `-d`). */
+  /** The device picked in Run (null → Flutter's command's own `-d`, or no device at all). */
   device: RunDeviceDto | null;
+  /** The strategy resolved for `device` in start(), if any — read by launch()/onOutput()/
+   *  onExit() instead of re-matching a command string, which a native build command has none
+   *  of (it's a plain Gradle/xcodebuild invocation, not a device-aware CLI like `flutter run`). */
+  deviceStrategy: RunnerStrategy | null;
+  /** Second, independently-lifecycled services the strategy declared besides the main build
+   *  (e.g. React Native's Metro bundler) — kept here, not on ServiceState/the DTO, since
+   *  `waitUntilReady` is a function and is never sent to the frontend. Always `[]` outside a
+   *  native device run that declared one. */
+  extraServices: ExtraServiceDef[];
+  /** Each extra service's readiness result, by name, resolved once (never re-invoked) right
+   *  after its terminal spawns — awaited before a native build's afterBuild() installs/
+   *  launches. Never rejects: a failure resolves to `{ error }`. */
+  serviceReady: Map<string, Promise<{ ok: true } | { error: string }>>;
+  /** Aborts an extra service's still-pending readiness check — called wherever that service
+   *  gets torn down, so nothing keeps polling in the background past the run's own lifetime. */
+  serviceAbort: Map<string, AbortController>;
+  /** Whether this run's device-side cleanup (`deviceStrategy.afterStop`, e.g. undoing `adb
+   *  reverse`) has already been attempted — set at most once, however many times `/run/stop`
+   *  or an archive/delete reaches this run (a native build's own service can get permanently
+   *  stuck reporting `running`, so `stop()`'s normal "nothing live" check can't be relied on
+   *  here to make a repeat call a no-op). */
+  reverseCleanupAttempted: boolean;
 }
 
 /** A Flutter run on a native device (phone, emulator, simulator, desktop) — no URL to preview. */
@@ -106,6 +161,14 @@ const portOf = (url: string) => {
 export class RunService {
   private readonly runs = new Map<string, ProjectRun>();
   private readonly settle = new Map<string, NodeJS.Timeout>();
+  /** Which run currently "owns" a device for `afterStop` cleanup purposes, keyed by device id —
+   *  a fresh `start()` on that device always supersedes whoever claimed it before. Without this,
+   *  a stale run's belated `/run/stop` or archive/delete (e.g. a project nobody ever explicitly
+   *  stopped, reached long after a different project started reusing the same physical device)
+   *  could remove a newer, currently-active run's own `adb reverse` mapping — per-run idempotency
+   *  alone only stops the SAME run from cleaning up twice; it says nothing about whether the
+   *  device has since moved on to a different run entirely. */
+  private readonly deviceOwners = new Map<string, ProjectRun>();
 
   constructor(
     private readonly db: Db,
@@ -129,17 +192,41 @@ export class RunService {
 
   /** An archived or removed project's processes are stopped (its files are left alone). */
   private forget(projectId: string) {
-    for (const s of this.runs.get(projectId)?.services ?? []) this.clearSettle(s.terminalId);
+    const r = this.runs.get(projectId);
+    for (const s of r?.services ?? []) this.clearSettle(s.terminalId);
+    for (const controller of r?.serviceAbort.values() ?? []) controller.abort();
+    if (r) void this.cleanupDeviceReverse(r);
     this.runs.delete(projectId);
     for (const t of this.terminals.list({ projectId })) {
       if (t.status === 'running') this.terminals.kill(t.id);
     }
   }
 
+  /**
+   * Undoes `run`'s device-side state (e.g. `adb reverse`) via its strategy's `afterStop`, at
+   * most once per run — however many times `/run/stop` or an archive/delete reaches it — and
+   * only while `run` is still the registered owner of its device (see `deviceOwners`): a stale,
+   * never-stopped run reached long after a different project started reusing the same physical
+   * device must never remove that newer run's own mapping. A no-op for any run whose strategy
+   * doesn't declare `afterStop` (native Android, Flutter, iOS, non-device runs).
+   */
+  private async cleanupDeviceReverse(run: ProjectRun): Promise<void> {
+    if (!run.device || !run.deviceStrategy?.afterStop || run.reverseCleanupAttempted) return;
+    run.reverseCleanupAttempted = true;
+    if (this.deviceOwners.get(run.device.id) !== run) return;
+    try {
+      await run.deviceStrategy.afterStop(run.device);
+    } catch {
+      // Best-effort cleanup only — a run is tearing down either way.
+    }
+  }
+
   status(projectId: string): ProjectRunDto {
     this.project(projectId);
     const r = this.runs.get(projectId);
-    const services: ServiceRunDto[] = (r?.services ?? []).map(({ stopping: _s, ...dto }) => dto);
+    const services: ServiceRunDto[] = (r?.services ?? []).map(
+      ({ stopping: _s, terminalExited: _te, exec: _ex, ...dto }) => dto,
+    );
     const has = (st: ProcessStatus) => services.some((s) => s.status === st);
     const status: ProcessStatus = has('starting')
       ? 'starting'
@@ -172,16 +259,43 @@ export class RunService {
   }
 
   /**
-   * The services Run would start: the configured list, or the single run command. With a
-   * device (Flutter), each `flutter run …` is pointed at it; a Flutter app with no run command
-   * yet just runs `flutter run -d <device>`.
+   * The services Run would start, and the device strategy used (if any). With a device, a
+   * single-command strategy (Flutter) rewrites the configured command with a device flag; a
+   * native build strategy (Android) instead builds a fresh service from its own resolved build
+   * command, ignoring whatever `commands.run` holds — there's no user-typed command to retarget.
    */
-  private definitions(
+  private async definitions(
     p: typeof projects.$inferSelect,
     device: RunDeviceDto | null,
-  ): ProjectServiceDto[] {
+  ): Promise<{
+    defs: ServiceDef[];
+    strategy: RunnerStrategy | null;
+    extraServices: ExtraServiceDef[];
+  }> {
+    const ctx = runnerCtx(p);
+    if (device) {
+      const native = STRATEGIES.find((s) => s.isProject(ctx) && s.buildCommandForDevice);
+      if (native) {
+        const result = await native.buildCommandForDevice!(ctx, device);
+        if ('error' in result) throw badRequest(result.error);
+        const extraServices = result.extraServices ?? [];
+        return {
+          defs: [
+            { name: 'app', command: result.command, cwd: result.cwd, port: null, exec: result.exec },
+            ...extraServices.map((e) => ({
+              name: e.name,
+              command: e.command,
+              cwd: e.cwd,
+              port: e.port,
+            })),
+          ],
+          strategy: native,
+          extraServices,
+        };
+      }
+    }
     const list = p.commands.services?.filter((s) => s.command.trim()) ?? [];
-    const command = p.commands.run?.trim() || (device ? 'flutter run' : '');
+    const command = p.commands.run?.trim() || (device ? STRATEGIES[0]!.bareCommand! : '');
     const defs = list.length
       ? list
       : command
@@ -189,16 +303,25 @@ export class RunService {
         : [];
     if (!defs.length)
       throw badRequest('No run command configured — set one under Overview → Commands');
-    if (!device) return defs;
-    if (!isFlutterProject(p.localPath))
-      throw badRequest('Running on a device is only available for Flutter projects');
-    if (!defs.some((d) => isFlutterRun(d.command)))
+    if (!device) return { defs, strategy: null, extraServices: [] };
+    const strategy = STRATEGIES.find((s) => s.isProject(ctx) && s.matches);
+    if (!strategy)
       throw badRequest(
-        `The run command isn’t “flutter run …”, so it can’t target ${device.name} — change it in Overview → Commands`,
+        `Running on a device is only available for ${STRATEGIES.map((s) => s.name).join('/')} projects`,
       );
-    return defs.map((d) =>
-      isFlutterRun(d.command) ? { ...d, command: withDevice(d.command, device.id) } : d,
-    );
+    if (!defs.some((d) => strategy.matches!(d.command)))
+      throw badRequest(
+        `The run command isn’t “${strategy.exampleCommand}”, so it can’t target ${device.name} — change it in Overview → Commands`,
+      );
+    return {
+      defs: defs.map((d) =>
+        strategy.matches!(d.command)
+          ? { ...d, command: strategy.withDevice!(d.command, device.id) }
+          : d,
+      ),
+      strategy,
+      extraServices: [],
+    };
   }
 
   async start(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
@@ -207,7 +330,7 @@ export class RunService {
     if (current?.services.some((s) => s.status === 'running' || s.status === 'starting'))
       throw conflict('The project is already running — stop or restart it');
     const device = input.device ?? null;
-    const defs = this.definitions(p, device);
+    const { defs, strategy, extraServices } = await this.definitions(p, device);
     // Check every declared port first, so a clash is reported before anything starts.
     const busy = await Promise.all(
       defs.map(async (d) => {
@@ -225,8 +348,16 @@ export class RunService {
       services: [],
       install: null,
       device,
+      deviceStrategy: strategy,
+      extraServices,
+      serviceReady: new Map(),
+      serviceAbort: new Map(),
+      reverseCleanupAttempted: false,
     };
     this.runs.set(projectId, run);
+    // This run now owns `device` for cleanup purposes, superseding whichever run (if any,
+    // possibly a different, stale project) claimed it before.
+    if (device && strategy?.afterStop) this.deviceOwners.set(device.id, run);
     const launches: Launch[] = [];
     defs.forEach((d, i) => {
       const s: ServiceState = {
@@ -241,6 +372,8 @@ export class RunService {
         exitCode: null,
         error: busy[i] ?? null,
         stopping: false,
+        terminalExited: false,
+        exec: d.exec ?? null,
       };
       run.services.push(s);
       if (s.error) {
@@ -254,6 +387,15 @@ export class RunService {
         s.error = (err as Error).message;
       }
     });
+    // An extra service (e.g. Metro) that crashed before ever launching (its port was already
+    // taken) still needs a resolved, failed `serviceReady` entry — onExit() only sees services
+    // that reached launch() otherwise, and would wrongly proceed to install/launch the app.
+    for (const s of run.services) {
+      if (s.status === 'crashed' && extraServices.some((e) => e.name === s.name)) {
+        run.serviceReady.set(s.name, Promise.resolve({ error: s.error! }));
+        this.recordRunError(projectId, SERVICE_READY_MATCHER, s.error!, null);
+      }
+    }
     const install = launches.length ? this.installFirst(p, launches) : null;
     if (install) {
       const term = this.spawn(p, 'install', install);
@@ -278,10 +420,21 @@ export class RunService {
       ) ?? [];
     const install = r?.install;
     if (!live.length && !install) return this.status(projectId);
-    const ids = live.map((s) => {
+    const ids: string[] = [];
+    for (const s of live) {
       s.stopping = true;
-      return s.terminalId!;
-    });
+      r?.serviceAbort.get(s.name)?.abort();
+      if (s.terminalExited) {
+        // Its terminal already exited (a native build's one-shot `app` service, still reporting
+        // `running` per Observation 1) — there's no live process to kill, and no further
+        // `terminal.exit` event will ever arrive to clear it, so clear it here directly instead
+        // of handing it to terminate(), which would otherwise wait out its full fallback timeout
+        // for nothing.
+        this.patch(projectId, s, { status: 'stopped' });
+      } else {
+        ids.push(s.terminalId!);
+      }
+    }
     if (install) {
       // Servers still waiting on the install never started: stopping them is immediate.
       install.stopping = true;
@@ -290,6 +443,7 @@ export class RunService {
       this.update(projectId);
     }
     await Promise.all(ids.map((id) => this.terminate(id)));
+    if (r) await this.cleanupDeviceReverse(r);
     return this.status(projectId);
   }
 
@@ -312,6 +466,33 @@ export class RunService {
     return exited;
   }
 
+  /**
+   * Stops every OTHER still-starting/running service of `run` (by name) — used when a native
+   * device run's Gradle build or its extra service (e.g. Metro) fails, so the other one isn't
+   * left running for a run that can no longer succeed. Marks them `stopping` first, so their
+   * own eventual exit is reported as `stopped`, not `crashed` — they didn't fail on their own.
+   * Only ever reached for runs that declared extra services; an ordinary multi-service
+   * project's services still fail independently, unchanged.
+   */
+  private stopSiblings(run: ProjectRun, exceptName: string, reason: string) {
+    for (const sib of run.services) {
+      if (sib.name !== exceptName) run.serviceAbort.get(sib.name)?.abort();
+      if (
+        sib.name !== exceptName &&
+        sib.terminalId &&
+        (sib.status === 'running' || sib.status === 'starting')
+      ) {
+        sib.stopping = true;
+        if (sib.terminalExited) {
+          this.patch(run.projectId, sib, { status: 'stopped', error: reason });
+        } else {
+          this.patch(run.projectId, sib, { error: reason });
+          void this.terminate(sib.terminalId);
+        }
+      }
+    }
+  }
+
   /** Restart on the given device, or on the one the last run used. */
   async restart(projectId: string, input: StartRunInput = {}): Promise<ProjectRunDto> {
     const device =
@@ -327,13 +508,15 @@ export class RunService {
     const s = run?.services.find(
       (x) =>
         x.terminalId &&
-        isFlutterRun(x.command) &&
-        (x.status === 'running' || x.status === 'starting'),
+        (x.status === 'running' || x.status === 'starting') &&
+        strategyFor(x.command)?.reloadKeys,
     );
-    if (!run || !s?.terminalId) throw conflict('No Flutter app is running — start it first');
-    const key = full ? 'R' : 'r';
+    const strategy = s ? strategyFor(s.command) : null;
+    if (!run || !s?.terminalId || !strategy?.reloadKeys)
+      throw conflict('No Flutter app is running — start it first');
+    const key = full ? strategy.reloadKeys.full : strategy.reloadKeys.quick;
     this.terminals.write(s.terminalId, key);
-    return { key };
+    return { key: key as 'r' | 'R' };
   }
 
   /** One-shot build/test/install in a fresh terminal; errors are detected like any run output. */
@@ -376,6 +559,8 @@ export class RunService {
 
   stopAll(): void {
     for (const t of this.settle.values()) clearTimeout(t);
+    for (const run of this.runs.values())
+      for (const controller of run.serviceAbort.values()) controller.abort();
   }
 
   /**
@@ -388,6 +573,7 @@ export class RunService {
     return needsInstall(
       p.localPath,
       launches.map((l) => l.cwd),
+      command,
     )
       ? command
       : null;
@@ -398,14 +584,62 @@ export class RunService {
     const multi = run.services.length > 1;
     for (const { s, cwd } of launches) {
       s.startedAt = Date.now();
-      const term = this.spawn(p, 'run', s.command, {
-        cwd,
-        title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
-        env: s.port ? { PORT: String(s.port) } : {},
-      });
+      // `s.exec`, when a strategy supplied it, is run directly as argv — `s.command` stays the
+      // display text shown in the UI either way (see `ServiceState.exec`).
+      const term = s.exec
+        ? this.spawn(p, 'run', s.exec.command, {
+            cwd,
+            title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
+            env: s.port ? { PORT: String(s.port) } : {},
+            argv: s.exec.args,
+          })
+        : this.spawn(p, 'run', s.command, {
+            cwd,
+            title: multi ? `${TITLES.run} · ${s.name}` : TITLES.run,
+            env: s.port ? { PORT: String(s.port) } : {},
+          });
       s.terminalId = term.id;
-      // A Flutter build for a device can take minutes: it's running once flutter says so.
-      if (onNativeDevice(run) && isFlutterRun(s.command)) continue;
+      const extra = run.extraServices.find((e) => e.name === s.name);
+      if (extra) {
+        const terminalId = term.id;
+        // Resolved once; never re-invoked. Awaited by onExit() before afterBuild() runs — the
+        // app is never installed/launched before this service is genuinely ready. A failure
+        // here (it never becomes ready, or crashes) tears down the rest of this run: there's
+        // no point letting the build keep going, or leaving it running, for a run that can no
+        // longer succeed. Deliberately not `s.stopping = true` for this service itself, so its
+        // own eventual exit is reported as `crashed` (with the real reason) rather than
+        // `stopped`, unlike the siblings it takes down with it.
+        const controller = new AbortController();
+        run.serviceAbort.set(s.name, controller);
+        const ready = extra.waitUntilReady(controller.signal).then(
+          (r) => {
+            if (s.stopping || s.terminalExited || this.runs.get(run.projectId) !== run) return r;
+            if ('error' in r) {
+              this.patch(run.projectId, s, { error: r.error });
+              this.recordRunError(run.projectId, SERVICE_READY_MATCHER, r.error, terminalId);
+              void this.terminate(terminalId);
+              this.stopSiblings(run, s.name, `Stopped — “${s.name}” failed: ${r.error}`);
+            } else {
+              this.patch(run.projectId, s, { status: 'running' });
+            }
+            return r;
+          },
+          (err: unknown) => {
+            const error = err instanceof Error ? err.message : String(err);
+            if (s.stopping || s.terminalExited || this.runs.get(run.projectId) !== run)
+              return { error };
+            this.patch(run.projectId, s, { error });
+            this.recordRunError(run.projectId, SERVICE_READY_MATCHER, error, terminalId);
+            void this.terminate(terminalId);
+            this.stopSiblings(run, s.name, `Stopped — “${s.name}” failed: ${error}`);
+            return { error } as { error: string };
+          },
+        );
+        run.serviceReady.set(s.name, ready);
+        continue;
+      }
+      // A device build can take minutes: it's running once its strategy says so, not on a timer.
+      if (onNativeDevice(run) && (run.deviceStrategy ?? strategyFor(s.command))) continue;
       // No URL printed? Consider it running once it has stayed up for a few seconds.
       this.settle.set(
         term.id,
@@ -453,9 +687,11 @@ export class RunService {
     p: typeof projects.$inferSelect,
     kind: RunKind,
     command: string,
-    opts: { cwd?: string; title?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string; title?: string; env?: Record<string, string>; argv?: string[] } = {},
   ): TerminalInfo {
-    const sh = shellCommand(command);
+    // `argv`, when given, is run directly — `command` is the executable itself, never shell
+    // text, so nothing in it (or in any of `argv`) is ever interpreted by a shell.
+    const sh = opts.argv ? { file: command, args: opts.argv } : shellCommand(command);
     return this.terminals.create({
       kind: 'run',
       title: opts.title ?? TITLES[kind],
@@ -496,9 +732,12 @@ export class RunService {
         });
       }
     }
-    if (onNativeDevice(run) && isFlutterRun(s.command)) {
-      // The URLs a device run prints are DevTools / the VM service, not the app.
-      if (s.status === 'starting' && FLUTTER_READY_RE.test(text))
+    const strategy = run.deviceStrategy ?? strategyFor(s.command);
+    if (onNativeDevice(run) && strategy) {
+      // The URLs a device run prints are DevTools / the VM service, not the app. A native
+      // build strategy (Android) has no output ready-pattern at all — its readiness comes
+      // from the build terminal exiting 0, handled in onExit(), not from anything it prints.
+      if (s.status === 'starting' && strategy.readyPattern?.test(text))
         this.patch(run.projectId, s, { status: 'running' });
       return;
     }
@@ -521,17 +760,107 @@ export class RunService {
     }
     const hit = this.find(terminalId);
     if (!hit) return;
+    const { run, s } = hit;
     this.clearSettle(terminalId);
-    this.patch(hit.run.projectId, hit.s, {
-      status: hit.s.stopping || code === 0 ? 'stopped' : 'crashed',
+    // Reaching here at all means this service's terminal genuinely exited — regardless of what
+    // `status` we go on to report for it (a native build's `app` service keeps reporting
+    // `running` below, per Observation 1). No further `terminal.exit` event will ever arrive for
+    // this terminal, which is exactly what `stop()` needs to know.
+    s.terminalExited = true;
+    // A native build (Android) exiting 0 isn't "stopped" — it means the build succeeded and
+    // the app is ready to install+launch, which afterBuild() now does as a plain async step
+    // (not a terminal), the same way MobileService.launchEmulator() already works.
+    if (onNativeDevice(run) && !s.stopping && code === 0 && run.deviceStrategy?.afterBuild) {
+      const p = this.db.select().from(projects).where(eq(projects.id, run.projectId)).get();
+      if (!p) return;
+      const stale = () => s.stopping || this.runs.get(run.projectId) !== run;
+      // Extra services (e.g. Metro) started alongside this build: never install/launch before
+      // every one of them is confirmed ready — a failed/timed-out one skips afterBuild entirely.
+      const pending = [...run.serviceReady.values()];
+      Promise.all(pending)
+        .then((results) => {
+          if (stale()) return undefined;
+          const failed = results.find((r): r is { error: string } => 'error' in r);
+          if (failed) {
+            this.patch(run.projectId, s, {
+              status: 'crashed',
+              exitCode: code,
+              error: `The build succeeded, but ${failed.error}`,
+            });
+            return undefined;
+          }
+          return run.deviceStrategy!.afterBuild!(runnerCtx(p), run.device!);
+        })
+        .then((r) => {
+          if (!r || stale()) return; // already patched above, or stopped/superseded while running
+          if ('error' in r) {
+            this.patch(run.projectId, s, { status: 'crashed', exitCode: code, error: r.error });
+            this.recordRunError(run.projectId, MOBILE_INSTALL_MATCHER, r.error, terminalId);
+          } else {
+            this.patch(run.projectId, s, { status: 'running', exitCode: code });
+          }
+        })
+        .catch((err: unknown) => {
+          if (stale()) return;
+          const error = err instanceof Error ? err.message : String(err);
+          this.patch(run.projectId, s, { status: 'crashed', exitCode: code, error });
+          this.recordRunError(run.projectId, MOBILE_INSTALL_MATCHER, error, terminalId);
+        });
+      return;
+    }
+    const wasStarting = s.status === 'starting';
+    const isExtraService = run.extraServices.some((e) => e.name === s.name);
+    if (!s.stopping && isExtraService) {
+      run.serviceAbort.get(s.name)?.abort();
+      const crashedEarly = code !== 0 || wasStarting;
+      const error =
+        s.error ??
+        (crashedEarly
+          ? `“${s.name}” exited unexpectedly before becoming ready${code !== null ? ` (exit ${code})` : ''}.`
+          : null);
+      this.patch(run.projectId, s, {
+        status: crashedEarly ? 'crashed' : 'stopped',
+        exitCode: code,
+        ...(error ? { error } : {}),
+      });
+      // Non-zero exits are already captured by ErrorService; only record here when an extra
+      // service exits cleanly (code 0) while still starting before ready.
+      if (code === 0 && wasStarting && error) {
+        this.recordRunError(run.projectId, SERVICE_READY_MATCHER, error, terminalId);
+      }
+      if (crashedEarly) {
+        this.stopSiblings(run, s.name, `Stopped — ${error}`);
+      }
+      return;
+    }
+    this.patch(run.projectId, s, {
+      status: s.stopping || code === 0 ? 'stopped' : 'crashed',
       exitCode: code,
     });
+    // The build itself failed (not a deliberate stop): a run with an extra service (Metro)
+    // shouldn't leave it running for a build that can no longer succeed.
+    if (onNativeDevice(run) && !s.stopping && code !== 0 && run.extraServices.length)
+      this.stopSiblings(run, s.name, 'Stopped — the build it was serving failed.');
   }
 
   private clearSettle(terminalId: string | null) {
     if (!terminalId) return;
     clearTimeout(this.settle.get(terminalId));
     this.settle.delete(terminalId);
+  }
+
+  private recordRunError(
+    projectId: string,
+    matcher: string,
+    message: string,
+    terminalSessionId: string | null,
+  ) {
+    this.errors.record(
+      projectId,
+      'run',
+      { matcher, message, filePath: null, line: null, column: null, excerpt: message },
+      { terminalSessionId },
+    );
   }
 
   private patch(projectId: string, s: ServiceState, patch: Partial<ServiceState>) {

@@ -71,7 +71,15 @@ export class EventBus {
       try {
         l(event as unknown as AnyAppEvent);
       } catch (err) {
-        this.onListenerError(err, event as unknown as AnyAppEvent);
+        // The error-reporting path itself must never be able to crash the bus (and so the
+        // whole daemon) — e.g. a logger whose async transport worker has died. Falling back to
+        // console.error (which has no such dependency) keeps both errors visible instead of
+        // losing them to an unhandled exception.
+        try {
+          this.onListenerError(err, event as unknown as AnyAppEvent);
+        } catch (reportingErr) {
+          console.error('[bus] onListenerError itself threw', reportingErr, 'original error:', err);
+        }
       }
     }
     return event;

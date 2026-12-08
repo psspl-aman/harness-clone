@@ -10,6 +10,7 @@ import {
   TestOutputSchema,
   Topics,
   type AgentRole,
+  type CheckResultDto,
   type Effort,
   type AgentRunResultDto,
   type CheckpointDto,
@@ -78,7 +79,7 @@ import {
   isTestPath,
   type TestsCatchChangeResult,
 } from './tests-catch-change';
-import { formatChecks, runProjectChecks, type CheckOptions } from './verify';
+import { formatCheckSummary, formatChecks, runProjectChecks, type CheckOptions } from './verify';
 import { brokenPipelines, detectPipelines, pipelineNotes } from '../deploy-pipelines';
 import type { ProjectEnvProvider } from '../project-secrets';
 import type { Redactor } from '../../safety/redact';
@@ -158,6 +159,10 @@ export class Orchestrator {
   } | null = null;
 
   constructor(private readonly d: OrchestratorDeps) {}
+
+  private redact(s: string): string {
+    return this.d.redact ? this.d.redact(s) : s;
+  }
 
   /** Options for running the project's own commands: its secrets in, secrets masked out. */
   private checkOptions(projectId: string, signal: AbortSignal): CheckOptions {
@@ -658,27 +663,45 @@ export class Orchestrator {
         : null;
     if (signal.aborted) return;
     const missed = failBefore?.kind === 'missed';
+    const agentSummary = this.redact(agent.summary);
+    const agentFailures = agent.failures.map((f) => this.redact(f));
+    const checkResults: CheckResultDto[] = checks.results.map((c) => ({
+      ...c,
+      command: c.command ? this.redact(c.command) : null,
+      reason: c.reason ? this.redact(c.reason) : null,
+    }));
+    const sanitizedSteps = checks.steps.map((s) => ({ ...s, command: this.redact(s.command) }));
+    const commands = [...agent.commands, ...checks.steps.map((s) => s.command)].map((c) =>
+      this.redact(c),
+    );
+    const unexecutedRequired = checkResults
+      .filter((r) => (r.name === 'build' || r.name === 'test') && r.status === 'not_executed')
+      .map((r) => r.name);
     const log = [
-      ranChecks
-        ? `## AI Harness checks\n${formatChecks(checks.steps)}`
-        : '## AI Harness checks\nNo build/test commands are configured for this project — relying on the Tester’s report.',
-      failBefore ? formatTestsCatchChange(failBefore) : '',
+      `## AI Harness checks\n${formatCheckSummary(checkResults)}${ranChecks ? `\n\n${formatChecks(sanitizedSteps)}` : ''}`,
+      failBefore ? this.redact(formatTestsCatchChange(failBefore)) : '',
       broken.length
-        ? `## Broken CI/CD files\nThese pipeline files are no longer valid YAML — fix them:\n${broken.map((p) => `- \`${p.path}\`: ${p.error}`).join('\n')}`
+        ? this.redact(
+            `## Broken CI/CD files\nThese pipeline files are no longer valid YAML — fix them:\n${broken.map((p) => `- \`${p.path}\`: ${p.error}`).join('\n')}`,
+          )
         : '',
-      agent.failures.length
-        ? `## Failures reported by the Tester\n${agent.failures.map((f) => `- ${f}`).join('\n')}`
+      agentFailures.length
+        ? `## Failures reported by the Tester\n${agentFailures.map((f) => `- ${f}`).join('\n')}`
         : '',
     ]
       .filter(Boolean)
       .join('\n\n');
-    const summary = broken.length
-      ? `${agent.summary}\n\nThis change breaks ${broken.map((p) => p.path).join(', ')} (invalid YAML): ${broken[0]!.error}.`
+    const summaryBase = broken.length
+      ? `${agentSummary}\n\nThis change breaks ${broken.map((p) => p.path).join(', ')} (invalid YAML): ${this.redact(broken[0]!.error ?? '')}.`
       : ranChecks && !checks.ok && agent.passed
-        ? `${agent.summary}\n\nAI Harness's own checks failed: \`${checks.steps.at(-1)!.command}\` exited ${checks.steps.at(-1)!.exitCode}.`
+        ? `${agentSummary}\n\nAI Harness's own checks failed: \`${sanitizedSteps.at(-1)!.command}\` exited ${sanitizedSteps.at(-1)!.exitCode}.`
         : missed
-          ? `${agent.summary}\n\nThe tests also pass without this task's change, so they don't test it.`
-          : agent.summary;
+          ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
+          : agentSummary;
+    const summary =
+      passed && !missed && unexecutedRequired.length > 0
+        ? `${summaryBase}\n\nIndependent checks NOT EXECUTED: ${unexecutedRequired.join(', ')} (relying on Tester self-report).`
+        : summaryBase;
     const id = newId('test');
     this.d.db
       .insert(testResults)
@@ -690,9 +713,10 @@ export class Orchestrator {
         total: agent.total ?? null,
         failed: agent.failed ?? null,
         skipped: agent.skipped ?? null,
-        buildPassed:
-          agent.buildPassed ?? (checks.steps.some((s) => s.name === 'build') ? checks.ok : null),
-        commands: [...agent.commands, ...checks.steps.map((s) => s.command)],
+        testerPassed: agent.passed,
+        buildPassed: agent.buildPassed ?? null,
+        checkResults,
+        commands,
         summary,
         log,
       })
@@ -706,8 +730,8 @@ export class Orchestrator {
         'warning',
         broken.length ? `${task.key} broke a CI/CD file` : `Tests failed on ${task.key}`,
         broken.length
-          ? `${broken[0]!.path}: ${broken[0]!.error}`
-          : (agent.failures[0] ?? agent.summary),
+          ? `${broken[0]!.path}: ${this.redact(broken[0]!.error ?? '')}`
+          : (agentFailures[0] ?? agentSummary),
       );
       return;
     }
@@ -885,18 +909,22 @@ export class Orchestrator {
       try {
         await this.d.github.push(project.localPath, project.githubRepo, task.branchName!);
         const report = this.report(taskId);
+        const rawBody = report?.content ?? task.description;
+        const title = this.redact(`${task.key}: ${task.title}`);
+        const body = this.redact(rawBody);
         const pr = await this.d.github.createPullRequest(project.githubRepo, {
           head: task.branchName!,
           base: working,
-          title: `${task.key}: ${task.title}`,
-          body: report?.content ?? task.description,
+          title,
+          body,
         });
         await gitops.removeWorktree(project.localPath, task.worktreePath!);
         done(`Pull request #${pr.number} opened`, { pullRequestUrl: pr.url });
         this.notify(task, 'success', `${task.key} done — PR #${pr.number} opened`, task.title);
       } catch (err) {
-        this.needsHuman(task, `Could not open a pull request: ${(err as Error).message}`, {
-          lastError: { kind: 'MERGE', message: (err as Error).message },
+        const message = this.redact((err as Error).message);
+        this.needsHuman(task, `Could not open a pull request: ${message}`, {
+          lastError: { kind: 'MERGE', message },
         });
       }
       return;
@@ -906,7 +934,7 @@ export class Orchestrator {
       project.localPath,
       task.branchName!,
       working,
-      `Merge ${task.key}: ${task.title}\n\nBuilt by AI Harness.`,
+      this.redact(`Merge ${task.key}: ${task.title}\n\nBuilt by AI Harness.`),
     );
     if (outcome.status === 'merged') {
       await gitops.removeWorktree(project.localPath, task.worktreePath!);
@@ -1315,7 +1343,9 @@ export class Orchestrator {
         total: t.total,
         failed: t.failed,
         skipped: t.skipped,
+        testerPassed: t.testerPassed ?? null,
         buildPassed: t.buildPassed,
+        checkResults: t.checkResults ?? null,
         commands: t.commands,
         summary: t.summary,
         log: t.log,
@@ -1639,7 +1669,9 @@ export class Orchestrator {
       probe++;
     }
     const sessionId = run.sessionId ?? current.pipelineState.sessions?.[run.role] ?? null;
-    const summary = run.partial.trim().slice(0, 8000);
+    const summary = this.redact(run.partial.trim().slice(0, 8000));
+    const safeReason = this.redact(reason);
+    const safeDetail = this.redact(detail);
     const lastStep =
       this.d.tasks
         .history(task.id)
@@ -1658,7 +1690,7 @@ export class Orchestrator {
         branchName: current.branchName,
         lastCompletedStep: lastStep,
         notes: summary,
-        data: { resumeAt, reason },
+        data: { resumeAt, reason: safeReason },
       })
       .run();
     this.d.db
@@ -1673,7 +1705,7 @@ export class Orchestrator {
         resumeHint: { role: run.role, sessionId, summary },
         lastError: {
           kind: status === 'PAUSED_QUOTA' ? 'QUOTA_EXPIRED' : 'AUTH_EXPIRED',
-          message: detail,
+          message: safeDetail,
         },
       },
       false,
@@ -1681,8 +1713,8 @@ export class Orchestrator {
     const when = resumeAt
       ? `resumes at ${new Date(resumeAt).toLocaleTimeString()}`
       : 'resumes after you log in';
-    this.d.tasks.transition(task.id, status, `${reason} — ${when}`, 'orchestrator');
-    this.notify(task, 'warning', `${task.key} paused`, `${reason}. It ${when} automatically.`);
+    this.d.tasks.transition(task.id, status, `${safeReason} — ${when}`, 'orchestrator');
+    this.notify(task, 'warning', `${task.key} paused`, `${safeReason}. It ${when} automatically.`);
   }
 
   /** Resume hint (and checkpoint) for a run interrupted by a daemon restart. */
@@ -1697,10 +1729,12 @@ export class Orchestrator {
     // Still marked active at boot: it was cut off by a shutdown (cancelled) or crash (failed orphan).
     if (run.status === 'SUCCEEDED' || run.status === 'RUNNING') return null;
     if (run.status === 'FAILED' && !/daemon restart/i.test(run.errorMessage ?? '')) return null;
-    const summary = detail.events
-      .map((e) => (e.event.kind === 'text' ? e.event.text : ''))
-      .join('')
-      .slice(-6000);
+    const summary = this.redact(
+      detail.events
+        .map((e) => (e.event.kind === 'text' ? e.event.text : ''))
+        .join('')
+        .slice(-6000),
+    );
     const t = this.row(taskId);
     this.d.db
       .insert(checkpoints)
@@ -1852,26 +1886,31 @@ export class Orchestrator {
   private failTask(taskId: string, step: TaskStatus, message: string) {
     const t = this.row(taskId);
     if (!ACTIVE_STATUSES.includes(t.status) && t.status !== 'QUEUED') return;
+    const safeMessage = this.redact(message);
     this.d.db
       .update(tasks)
       .set({ resumeToStatus: ACTIVE_STATUSES.includes(step) ? step : null })
       .where(eq(tasks.id, taskId))
       .run();
-    this.patchState(taskId, { lastError: { kind: 'UNKNOWN', message } }, false);
-    this.d.tasks.transition(taskId, 'FAILED', message.slice(0, 500), 'orchestrator');
-    this.notify(t, 'error', `${t.key} failed`, message.slice(0, 300));
+    this.patchState(taskId, { lastError: { kind: 'UNKNOWN', message: safeMessage } }, false);
+    this.d.tasks.transition(taskId, 'FAILED', safeMessage.slice(0, 500), 'orchestrator');
+    this.notify(t, 'error', `${t.key} failed`, safeMessage.slice(0, 300));
   }
 
   private needsHuman(task: TaskRow, reason: string, state: Partial<PipelineState>) {
-    this.patchState(task.id, state, false);
+    const safeReason = this.redact(reason);
+    const safeState: Partial<PipelineState> = state.lastError
+      ? { ...state, lastError: { ...state.lastError, message: this.redact(state.lastError.message) } }
+      : state;
+    this.patchState(task.id, safeState, false);
     const current = this.row(task.id);
     if (current.status === 'NEEDS_HUMAN') {
-      this.d.db.update(tasks).set({ statusReason: reason }).where(eq(tasks.id, task.id)).run();
+      this.d.db.update(tasks).set({ statusReason: safeReason }).where(eq(tasks.id, task.id)).run();
       this.d.tasks.touch(task.id);
     } else {
-      this.d.tasks.transition(task.id, 'NEEDS_HUMAN', reason, 'orchestrator');
+      this.d.tasks.transition(task.id, 'NEEDS_HUMAN', safeReason, 'orchestrator');
     }
-    this.notify(task, 'warning', `${task.key} needs you`, reason);
+    this.notify(task, 'warning', `${task.key} needs you`, safeReason);
   }
 
   private patchState(taskId: string, patch: Partial<PipelineState>, emit = true) {
@@ -1926,9 +1965,13 @@ export class Orchestrator {
       project: {
         name: project.name,
         description: project.description,
+        origin: project.origin,
         stack: project.stack,
+        stackPreferences: project.stackPreferences,
         commands: project.commands as Record<string, string | null>,
         conventions: project.onboardingReport?.conventions ?? [],
+        mobileProjects: project.onboardingReport?.mobileProjects,
+        unsupportedMobileProjects: project.onboardingReport?.unsupportedMobileProjects,
         legacy: project.legacy ?? null,
         pipelines: pipelineNotes(detectPipelines(task.worktreePath ?? project.localPath)),
       },
@@ -2014,7 +2057,15 @@ export class Orchestrator {
     const id = newId('rev');
     this.d.db.transaction((tx) => {
       tx.insert(reviews)
-        .values({ id, taskId, runId, reviewer, scope, verdict: r.verdict, summary: r.summary })
+        .values({
+          id,
+          taskId,
+          runId,
+          reviewer,
+          scope,
+          verdict: r.verdict,
+          summary: this.redact(r.summary),
+        })
         .run();
       for (const c of r.comments)
         tx.insert(reviewComments)
@@ -2024,7 +2075,7 @@ export class Orchestrator {
             filePath: c.file ?? null,
             line: c.line ?? null,
             severity: c.severity,
-            body: c.body,
+            body: this.redact(c.body),
           })
           .run();
     });
@@ -2036,6 +2087,11 @@ export class Orchestrator {
     const runs = this.runsOf(task.id);
     const revs = this.reviewsOf(task.id);
     const tests = this.latestTests(task.id);
+    const redact = (s: string) => this.redact(s);
+    const withheld =
+      task.worktreePath && existsSync(task.worktreePath)
+        ? await gitops.withheldSecrets(task.worktreePath).catch(() => [])
+        : [];
     const byRole = new Map<string, { tokens: number; cost: number; runs: number }>();
     for (const r of runs) {
       const e = byRole.get(r.role) ?? { tokens: 0, cost: 0, runs: 0 };
@@ -2045,7 +2101,51 @@ export class Orchestrator {
         runs: e.runs + 1,
       });
     }
-    const content = [
+    const systemChecksSection = tests?.checkResults?.length
+      ? formatCheckSummary(tests.checkResults)
+      : tests
+        ? '- Independent Harness checks: NOT EXECUTED (legacy or unrecorded check state)'
+        : '- Independent Harness checks: NOT EXECUTED (no test run recorded)';
+    const overallGateLine = tests
+      ? `- Overall verification gate: ${tests.passed ? 'Passed' : 'Failed'}`
+      : '';
+    const testerOutcome =
+      tests?.testerPassed === true
+        ? 'Reported Passed'
+        : tests?.testerPassed === false
+          ? 'Reported Failed'
+          : 'Not recorded (legacy test run)';
+    const testerSelfReportSection = tests
+      ? [
+          `### Tester-Agent Self-Report`,
+          `- Outcome: ${testerOutcome}${tests.total !== null ? ` — ${tests.total} tests, ${tests.failed ?? 0} failed` : ''}`,
+          `- Self-reported build: ${tests.buildPassed === null ? 'Not reported' : tests.buildPassed ? 'Passed' : 'Failed'}`,
+          `- Summary: ${tests.summary}`,
+        ].join('\n')
+      : '';
+
+    const systemPrereqs: string[] = [];
+    if (withheld.length > 0) {
+      systemPrereqs.push(
+        `Withheld sensitive files not committed to git (configure locally if needed): ${withheld.map((f) => `\`${f}\``).join(', ')}`,
+      );
+    }
+    const hasRunOrServices =
+      Boolean(project.commands.run?.trim()) || Boolean(project.commands.services?.length);
+    const missingCmds = (['build', 'test', 'run'] as const).filter((k) =>
+      k === 'run'
+        ? !hasRunOrServices
+        : !(project.commands as Record<string, string | null | undefined>)[k]?.trim(),
+    );
+    if (missingCmds.length > 0) {
+      systemPrereqs.push(`Unconfigured project commands: ${missingCmds.map((k) => `\`${k}\``).join(', ')}`);
+    }
+    for (const m of project.onboardingReport?.mobileProjects ?? []) {
+      const platforms = m.targetPlatforms.length ? ` [${m.targetPlatforms.join(', ')}]` : '';
+      systemPrereqs.push(`Mobile target detected: \`${m.path}\` (${m.framework}, ${m.projectType}${platforms})`);
+    }
+
+    const rawContent = [
       `# ${task.key}: ${task.title}`,
       doc.summary,
       // The Documenter often brings its own headings; only add one when it didn't.
@@ -2055,14 +2155,19 @@ export class Orchestrator {
         ? `## Documentation updated\n${doc.docsUpdated.map((f) => `- \`${f}\``).join('\n')}`
         : '',
       `## Review\n${revs.map((r, i) => `${i + 1}. ${r.reviewer === 'human' ? 'You' : r.scope === 'tests' ? 'Reviewer (tests)' : 'Reviewer'}: **${r.verdict === 'APPROVE' ? 'approved' : 'changes requested'}** — ${r.summary}`).join('\n') || 'No reviews.'}`,
-      `## Tests\n${tests ? `${tests.passed ? '✅ Passed' : '❌ Failed'}${tests.total !== null ? ` — ${tests.total} tests, ${tests.failed ?? 0} failed` : ''}. ${tests.summary}` : 'No test results.'}`,
+      `## Verification Status (System-Verified)\n${[overallGateLine, systemChecksSection].filter(Boolean).join('\n')}${testerSelfReportSection ? `\n\n${testerSelfReportSection}` : ''}`,
+      `## System-Detected Prerequisites (Harness-Observed)\n${systemPrereqs.length ? systemPrereqs.map((p) => `- ${p}`).join('\n') : 'None detected.'}`,
       `## Token usage\n| Role | Runs | Tokens | Cost |\n|---|---|---|---|\n${[...byRole].map(([role, u]) => `| ${role} | ${u.runs} | ${u.tokens.toLocaleString()} | $${u.cost.toFixed(4)} |`).join('\n')}`,
+      doc.manualSteps.length
+        ? `## Suggested Manual Follow-Ups (Documenter-Reported — Unverified Advisory)\n${doc.manualSteps.map((s) => `- ${s}`).join('\n')}`
+        : '',
       doc.limitations.length
-        ? `## Known limitations\n${doc.limitations.map((l) => `- ${l}`).join('\n')}`
+        ? `## Known Limitations (Documenter-Reported)\n${doc.limitations.map((l) => `- ${l}`).join('\n')}`
         : '',
     ]
       .filter(Boolean)
       .join('\n\n');
+    const content = redact(rawContent);
     const existing = this.d.db
       .select({ id: documents.id })
       .from(documents)
@@ -2071,7 +2176,7 @@ export class Orchestrator {
     if (existing)
       this.d.db
         .update(documents)
-        .set({ content, title: `${task.key}: ${task.title}` })
+        .set({ content, title: redact(`${task.key}: ${task.title}`) })
         .where(eq(documents.id, existing.id))
         .run();
     else
@@ -2082,27 +2187,29 @@ export class Orchestrator {
           projectId: task.projectId,
           taskId: task.id,
           kind: 'task_report',
-          title: `${task.key}: ${task.title}`,
+          title: redact(`${task.key}: ${task.title}`),
           content,
         })
         .run();
     // Task memory: what it delivered, the decisions it made and the files it touched.
     const decisions = doc.memory.filter((m) => m.kind === 'decision' || m.kind === 'architecture');
-    const taskMemory = [
-      doc.summary,
-      decisions.length
-        ? `Decisions:\n${decisions.map((m) => `- ${m.title}: ${m.content}`).join('\n')}`
-        : '',
-      d.files.length
-        ? `Files touched: ${d.files
-            .slice(0, 40)
-            .map((f) => f.path)
-            .join(', ')}${d.files.length > 40 ? ` (+${d.files.length - 40} more)` : ''}`
-        : '',
-      doc.limitations.length ? `Known limitations: ${doc.limitations.join('; ')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const taskMemory = redact(
+      [
+        doc.summary,
+        decisions.length
+          ? `Decisions:\n${decisions.map((m) => `- ${m.title}: ${m.content}`).join('\n')}`
+          : '',
+        d.files.length
+          ? `Files touched: ${d.files
+              .slice(0, 40)
+              .map((f) => f.path)
+              .join(', ')}${d.files.length > 40 ? ` (+${d.files.length - 40} more)` : ''}`
+          : '',
+        doc.limitations.length ? `Known limitations: ${doc.limitations.join('; ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    );
     this.d.db.transaction((tx) => {
       tx.delete(memoryEntries)
         .where(and(eq(memoryEntries.taskId, task.id), eq(memoryEntries.source, 'documenter')))
@@ -2114,7 +2221,7 @@ export class Orchestrator {
           projectId: task.projectId,
           taskId: task.id,
           kind: 'feature',
-          title: `${task.key}: ${task.title}`,
+          title: redact(`${task.key}: ${task.title}`),
           content: taskMemory,
           source: 'documenter',
           tags: [task.key],
@@ -2127,8 +2234,8 @@ export class Orchestrator {
             scope: 'project',
             projectId: task.projectId,
             kind: m.kind,
-            title: m.title,
-            content: m.content,
+            title: redact(m.title),
+            content: redact(m.content),
             source: 'documenter',
             tags: [task.key],
           })
@@ -2336,12 +2443,13 @@ export class Orchestrator {
       await this.d.publish(task.projectId, working);
       this.d.log.info({ taskId: task.id, branch: working }, 'auto-pushed working branch');
     } catch (err) {
-      this.d.log.warn({ err, taskId: task.id, branch: working }, 'auto-push failed');
+      const message = this.redact((err as Error).message);
+      this.d.log.warn({ message, taskId: task.id, branch: working }, 'auto-push failed');
       this.notify(
         task,
         'warning',
         `Couldn’t push ${working}`,
-        `${task.key} is merged locally. ${(err as Error).message}`,
+        `${task.key} is merged locally. ${message}`,
       );
     }
   }
@@ -2354,7 +2462,13 @@ export class Orchestrator {
   ) {
     this.d.bus.emit(
       'notification',
-      { level, title, message, projectId: task.projectId, taskId: task.id },
+      {
+        level,
+        title: this.redact(title),
+        message: message !== undefined ? this.redact(message) : undefined,
+        projectId: task.projectId,
+        taskId: task.id,
+      },
       [Topics.global, Topics.project(task.projectId)],
     );
   }

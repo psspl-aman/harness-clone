@@ -136,6 +136,7 @@ export const DocOutputSchema = z.object({
   report: z.string().trim().min(1).max(20_000),
   docsUpdated: z.array(z.string().max(500)).max(30).default([]),
   limitations: z.array(z.string().max(1000)).max(20).default([]),
+  manualSteps: z.array(z.string().max(500)).max(15).default([]),
   memory: z
     .array(
       z.object({
@@ -191,17 +192,88 @@ export interface ReviewDto {
   createdAt: number;
 }
 
+export type CheckStatus = 'passed' | 'failed' | 'not_executed';
+
+export interface CheckResultDto {
+  name: 'install' | 'build' | 'test';
+  status: CheckStatus;
+  command: string | null;
+  exitCode: number | null;
+  reason: string | null;
+}
+
 export interface TestResultDto {
   id: string;
   passed: boolean;
   total: number | null;
   failed: number | null;
   skipped: number | null;
+  /** Tester agent's own self-reported outcome (`null` on legacy rows recorded before migration 0017). */
+  testerPassed?: boolean | null;
   buildPassed: boolean | null;
   commands: string[];
   summary: string;
   log: string;
+  checkResults?: CheckResultDto[] | null;
   createdAt: number;
+}
+
+export type TestVerificationState = 'failed' | 'verified' | 'partial' | 'self_reported' | 'legacy';
+
+export interface TestVerificationSummary {
+  state: TestVerificationState;
+  label: string;
+  unverifiedRequired: ('build' | 'test')[];
+}
+
+const REQUIRED_CHECKS: readonly ('build' | 'test')[] = ['build', 'test'];
+
+/**
+ * Classify a test run's verification status from its overall pass flag and authoritative Harness
+ * `checkResults`. Ensures legacy `null` rows never claim independent verification, and missing or
+ * `not_executed` required checks (`build` / `test`) never report full verification.
+ */
+export function classifyTestVerification(
+  result: Pick<TestResultDto, 'passed' | 'checkResults'>,
+): TestVerificationSummary {
+  if (!result.passed) {
+    return { state: 'failed', label: 'Failed', unverifiedRequired: [] };
+  }
+  const checks = result.checkResults ?? null;
+  if (!checks || checks.length === 0) {
+    return {
+      state: 'legacy',
+      label: 'Passed (independent check status not recorded)',
+      unverifiedRequired: [],
+    };
+  }
+  if (checks.some((c) => c.status === 'failed')) {
+    return { state: 'failed', label: 'Failed', unverifiedRequired: [] };
+  }
+  const byName = new Map(checks.map((c) => [c.name, c]));
+  const unverifiedRequired = REQUIRED_CHECKS.filter(
+    (name) => byName.get(name)?.status !== 'passed',
+  );
+  if (unverifiedRequired.length === 0) {
+    return {
+      state: 'verified',
+      label: 'Passed (independent checks verified)',
+      unverifiedRequired: [],
+    };
+  }
+  const anyPassed = checks.some((c) => c.status === 'passed');
+  if (anyPassed) {
+    return {
+      state: 'partial',
+      label: `Partially verified (${unverifiedRequired.join(', ')} not executed)`,
+      unverifiedRequired,
+    };
+  }
+  return {
+    state: 'self_reported',
+    label: 'Tester self-reported pass (independent checks not executed)',
+    unverifiedRequired,
+  };
 }
 
 export interface DiffFileDto {

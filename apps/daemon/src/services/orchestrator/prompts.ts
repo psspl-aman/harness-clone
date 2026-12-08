@@ -1,15 +1,28 @@
-import type { FixSource, LegacyCodebase, TaskDiffDto, TaskDto } from '@ai-harness/shared';
+import type {
+  FixSource,
+  LegacyCodebase,
+  MobileProjectInfo,
+  ProjectOrigin,
+  TaskDiffDto,
+  TaskDto,
+  UnsupportedMobileProjectInfo,
+} from '@ai-harness/shared';
 import { legacyInstructions } from '../legacy';
+import { mobileGuidanceBlock } from '../mobile/prompt-context';
 
 export interface RoleContext {
   project: {
     name: string;
     description: string | null;
+    origin?: ProjectOrigin;
     stack: string[];
+    stackPreferences?: string | null;
     commands: Record<string, string | null | undefined>;
     conventions: string[];
+    mobileProjects?: MobileProjectInfo[];
+    unsupportedMobileProjects?: UnsupportedMobileProjectInfo[];
     /** Rebuild projects only: the old code being replaced. */
-    legacy: LegacyCodebase | null;
+    legacy?: LegacyCodebase | null;
     /** CI/CD and deploy YAML files (one line each) agents must keep working. */
     pipelines?: string[];
   };
@@ -56,6 +69,13 @@ function contextBlock(ctx: RoleContext): string {
     ctx.project.conventions.length
       ? `Conventions:\n${ctx.project.conventions.map((c) => `- ${c}`).join('\n')}`
       : '',
+    mobileGuidanceBlock(
+      ctx.project.mobileProjects,
+      ctx.project.origin
+        ? { origin: ctx.project.origin, stackPreferences: ctx.project.stackPreferences ?? null }
+        : undefined,
+      ctx.project.unsupportedMobileProjects,
+    ),
     ctx.project.pipelines?.length ? pipelineBlock(ctx.project.pipelines) : '',
     ctx.project.legacy ? `## Old codebase\n${legacyInstructions(ctx.project.legacy)}` : '',
     `## Project memory\n${memoryBlock(ctx)}`,
@@ -298,6 +318,7 @@ ${tests ?? '(none)'}
 
 ${WORKTREE_RULES(ctx)}
 - Only touch documentation files. If a CHANGELOG exists, add an entry; don't create one just for this.
+- Never claim unexecuted checks passed and never include secret values in the report or follow-ups.
 
 ${JSON_ONLY}
 {
@@ -305,6 +326,7 @@ ${JSON_ONLY}
   "report": "Markdown: what changed and why, how it works, how to use it",
   "docsUpdated": ["README.md"],
   "limitations": ["Known limitations or follow-ups"],
+  "manualSteps": ["Optional user follow-ups, e.g. configure API keys locally or run pod install"],
   "memory": [{ "kind": "decision" | "convention" | "pitfall" | "feature" | "architecture" | "command", "title": "...", "content": "Facts future agents should know" }]
 }`;
 }

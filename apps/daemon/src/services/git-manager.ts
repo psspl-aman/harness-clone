@@ -31,12 +31,15 @@ import { ensureSafeGitignore, identityConfig, initRepo, isSecretFile } from './g
 import type { GithubService } from './github';
 import * as gitops from './orchestrator/git-ops';
 import type { ProjectService } from './projects';
+import type { Redactor } from '../safety/redact';
 
 export interface GitManagerDeps {
   db: Db;
   bus: EventBus;
   projects: ProjectService;
   github: GithubService;
+  /** Masks secrets before submitting text externally (e.g., manual pull requests). */
+  redact?: Redactor;
   /** Serialises with the orchestrator's merges for the same project. */
   lock: <T>(projectId: string, fn: () => Promise<T>) => Promise<T>;
 }
@@ -594,11 +597,15 @@ export class GitManager {
     if (baseBranch === input.branch) throw badRequest('Pick a different branch to merge into');
     const task = this.taskRows(projectId).find((t) => t.branchName === input.branch);
     await this.pushBranch(dir, p.githubRepo, input.branch);
+    const redact = (s: string) => (this.d.redact ? this.d.redact(s) : s);
+    const rawTitle =
+      input.title ?? (task ? `${task.key}: ${task.title}` : titleFromBranch(input.branch));
+    const rawBody = input.body ?? (task ? task.description : `Opened from AI Harness.`);
     const pr = await this.d.github.createPullRequest(p.githubRepo, {
       head: input.branch,
       base: baseBranch,
-      title: input.title ?? (task ? `${task.key}: ${task.title}` : titleFromBranch(input.branch)),
-      body: input.body ?? (task ? task.description : `Opened from AI Harness.`),
+      title: redact(rawTitle),
+      body: redact(rawBody),
     });
     if (task && !task.pullRequestUrl)
       this.d.db.update(tasks).set({ pullRequestUrl: pr.url }).where(eq(tasks.id, task.id)).run();
@@ -864,8 +871,13 @@ export class GitManager {
   }
 
   private gitError(op: string, r: Git): AppError {
+    // The comprehensive redactor (known secrets + credential-shape patterns) runs first, so any
+    // secret beyond the connected GitHub token — an embedded-credential remote URL, an SSH key
+    // reference, a leaked env var — is caught too; `github.redact` then still runs as a second,
+    // defense-in-depth pass scoped to the one token it alone knows about.
+    const raw = `${r.err}\n${r.out}`;
     const text = this.d.github
-      .redact(`${r.err}\n${r.out}`)
+      .redact(this.d.redact ? this.d.redact(raw) : raw)
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith('hint:'))

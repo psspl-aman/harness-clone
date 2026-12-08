@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   comSpec,
@@ -10,10 +14,10 @@ import {
 import { classifyCommand } from '../src/safety/classify';
 
 describe('platform: shellCommand', () => {
-  it('uses bash -lc on POSIX', () => {
+  it('uses bash -c (not a login shell) on POSIX', () => {
     expect(shellCommand('npm run build', 'linux')).toEqual({
       file: 'bash',
-      args: ['-lc', 'npm run build'],
+      args: ['-c', 'npm run build'],
     });
   });
   it('uses cmd.exe on Windows', () => {
@@ -25,6 +29,32 @@ describe('platform: shellCommand', () => {
   it('falls back to cmd.exe when %ComSpec% is unset', () => {
     expect(shellCommand('x', 'win32', {}).file).toBe('cmd.exe');
   });
+
+  // A login shell (`-l`) sources /etc/profile on macOS, which runs `path_helper` and
+  // reorders PATH to put system directories (/usr/bin, …) ahead of whatever PATH this
+  // process was given — silently resolving the real `/usr/bin/true` instead of a
+  // caller-supplied stub earlier on PATH. `-c` (no `-l`) must not do this.
+  it.skipIf(process.platform === 'win32')(
+    'honours the given PATH order end-to-end, unlike a login shell',
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), 'af-shellcommand-'));
+      try {
+        // `hostname` (unlike `true`) is a real external binary, not a shell builtin, so bash
+        // must actually search PATH for it — a precondition for this test to prove anything.
+        const stub = join(dir, 'hostname');
+        writeFileSync(stub, '#!/bin/sh\necho stub-ran\n');
+        chmodSync(stub, 0o755);
+        const spec = shellCommand('hostname');
+        const r = spawnSync(spec.file, spec.args, {
+          env: { PATH: `${dir}:/usr/bin:/bin` },
+          encoding: 'utf8',
+        });
+        expect(r.stdout.trim()).toBe('stub-ran');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('platform: interactiveShell', () => {

@@ -5,9 +5,13 @@ import { errors, plans, tasks } from '../../db/schema';
 import type { EventBus } from '../../events/bus';
 import { conflict, notFound } from '../../http/errors';
 import { newId } from '../../lib/id';
+import type { Redactor } from '../../safety/redact';
 import type { TaskService } from '../tasks';
 import type { TerminalService } from '../terminals';
 import { fingerprint, OutputScanner, type DetectedError } from './matchers';
+
+export const SERVICE_READY_MATCHER = 'service-ready';
+export const MOBILE_INSTALL_MATCHER = 'mobile-install';
 
 type ErrorRow = typeof errors.$inferSelect;
 
@@ -41,6 +45,7 @@ export class ErrorService {
   private readonly quietExit = new Set<string>();
   /** Terminals whose output already produced a specific error (no extra "exited with code" entry then). */
   private readonly detected = new Set<string>();
+  private redact: Redactor = (s) => s;
 
   constructor(
     private readonly db: Db,
@@ -48,6 +53,11 @@ export class ErrorService {
     private readonly tasks: TaskService,
     private readonly terminals: TerminalService,
   ) {}
+
+  /** Redact known secrets and token shapes before fingerprinting, storage or emission. */
+  setRedactor(redact: Redactor): void {
+    this.redact = redact;
+  }
 
   attach(): void {
     this.bus.subscribe((e) => {
@@ -84,7 +94,12 @@ export class ErrorService {
     d: DetectedError,
     refs: { terminalSessionId?: string | null; taskId?: string | null; runId?: string | null } = {},
   ): ErrorDto {
-    const fp = refs.taskId && source === 'task' ? `task:${refs.taskId}` : fingerprint(d);
+    const safe: DetectedError = {
+      ...d,
+      message: this.redact(d.message ?? ''),
+      excerpt: d.excerpt ? this.redact(d.excerpt) : '',
+    };
+    const fp = refs.taskId && source === 'task' ? `task:${refs.taskId}` : fingerprint(safe);
     const existing = this.db
       .select()
       .from(errors)
@@ -99,8 +114,8 @@ export class ErrorService {
         .set({
           occurrences: existing.occurrences + 1,
           lastSeenAt: now,
-          excerpt: d.excerpt,
-          message: d.message,
+          excerpt: safe.excerpt,
+          message: safe.message,
           // An error that comes back after being fixed is open again.
           status: existing.status === 'resolved' ? 'open' : existing.status,
           fixTaskId: existing.status === 'resolved' ? null : existing.fixTaskId,
@@ -116,12 +131,12 @@ export class ErrorService {
           id,
           projectId,
           source,
-          matcher: d.matcher,
-          message: d.message,
-          filePath: d.filePath,
-          line: d.line,
-          column: d.column,
-          excerpt: d.excerpt,
+          matcher: safe.matcher,
+          message: safe.message,
+          filePath: safe.filePath,
+          line: safe.line,
+          column: safe.column,
+          excerpt: safe.excerpt,
           fingerprint: fp,
           taskId: refs.taskId ?? null,
           runId: refs.runId ?? null,

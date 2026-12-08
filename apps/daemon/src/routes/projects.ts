@@ -104,7 +104,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.post('/api/projects/:id/analyze', async (req, reply) => {
     const { id } = IdParams.parse(req.params);
     ctx.projects.get(id); // 404 if missing
-    void ctx.projects.runOnboarding(id);
+    void ctx.projects.runOnboarding(id, { queueIfRunning: true });
     return reply.status(202).send({ ok: true });
   });
 

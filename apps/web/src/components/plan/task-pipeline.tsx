@@ -2,7 +2,13 @@
 
 import { useLiveEvent, useLiveTopic } from '@/components/live-provider';
 import { VirtualLog, type LogLine } from '@/components/virtual-log';
-import type { AgentEvent, RunSummaryDto, TaskDto, TaskStatus } from '@ai-harness/shared';
+import {
+  classifyTestVerification,
+  type AgentEvent,
+  type RunSummaryDto,
+  type TaskDto,
+  type TaskStatus,
+} from '@ai-harness/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -462,40 +468,92 @@ function ReviewsAndTests({ taskId }: { taskId: string }) {
           Test runs
         </h3>
         {!tests.data?.length && <p className="text-muted-foreground text-sm">No test runs yet.</p>}
-        {tests.data?.map((r) => (
-          <div key={r.id} className="space-y-1.5 rounded-lg border p-3">
-            <p className="flex items-center gap-2 text-sm font-medium">
-              {r.passed ? (
-                <CheckCircle2 className="text-success size-4" />
-              ) : (
-                <XCircle className="text-destructive size-4" />
-              )}
-              {r.passed ? 'Passed' : 'Failed'}
-              {r.total !== null && (
-                <span className="text-muted-foreground font-normal">
-                  · {r.total} tests{r.failed ? `, ${r.failed} failed` : ''}
+        {tests.data?.map((r) => {
+          const checkResults = r.checkResults ?? null;
+          const verification = classifyTestVerification(r);
+          return (
+            <div key={r.id} className="space-y-2 rounded-lg border p-3">
+              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                {verification.state === 'failed' ? (
+                  <XCircle className="text-destructive size-4" />
+                ) : verification.state === 'verified' ? (
+                  <CheckCircle2 className="text-success size-4" />
+                ) : (
+                  <AlertTriangle className="text-warning size-4" />
+                )}
+                {verification.label}
+                {r.total !== null && (
+                  <span className="text-muted-foreground font-normal">
+                    · {r.total} tests{r.failed ? `, ${r.failed} failed` : ''}
+                  </span>
+                )}
+                <span className="text-muted-foreground ml-auto text-xs font-normal">
+                  {timeAgo(r.createdAt)}
                 </span>
+              </p>
+
+              <div className="bg-muted/30 space-y-1 rounded-md p-2 text-xs">
+                <p className="text-muted-foreground font-medium">Independent Harness Checks</p>
+                {checkResults?.length ? (
+                  <ul className="space-y-0.5">
+                    {checkResults.map((c) => (
+                      <li key={c.name} className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-medium">{c.name}:</span>
+                        <span
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                            c.status === 'passed' && 'bg-success/15 text-success',
+                            c.status === 'failed' && 'bg-destructive/15 text-destructive',
+                            c.status === 'not_executed' && 'bg-warning/15 text-warning',
+                          )}
+                        >
+                          {c.status === 'not_executed' ? 'Not executed' : c.status}
+                        </span>
+                        {c.command && <code className="text-muted-foreground">{c.command}</code>}
+                        {c.reason && (
+                          <span className="text-muted-foreground">— {c.reason}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-muted-foreground">Not recorded (legacy test run).</p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <p className="text-muted-foreground text-xs font-medium">
+                  Tester-Agent Self-Report
+                  {r.testerPassed !== null && r.testerPassed !== undefined && (
+                    <span className="ml-2 font-normal">
+                      (reported {r.testerPassed ? 'passed' : 'failed'})
+                    </span>
+                  )}
+                  {r.buildPassed !== null && (
+                    <span className="ml-2 font-normal">
+                      (self-reported build: {r.buildPassed ? 'passed' : 'failed'})
+                    </span>
+                  )}
+                </p>
+                <p className="text-sm whitespace-pre-wrap">{r.summary}</p>
+              </div>
+
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={() => setLog(log === r.id ? null : r.id)}
+              >
+                {log === r.id ? 'Hide log' : 'Show log'}
+              </Button>
+              {log === r.id && (
+                <pre className="bg-muted/40 max-h-72 overflow-auto rounded-md p-2 font-mono text-[11px] whitespace-pre-wrap">
+                  {r.log}
+                </pre>
               )}
-              <span className="text-muted-foreground ml-auto text-xs font-normal">
-                {timeAgo(r.createdAt)}
-              </span>
-            </p>
-            <p className="text-sm whitespace-pre-wrap">{r.summary}</p>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={() => setLog(log === r.id ? null : r.id)}
-            >
-              {log === r.id ? 'Hide log' : 'Show log'}
-            </Button>
-            {log === r.id && (
-              <pre className="bg-muted/40 max-h-72 overflow-auto rounded-md p-2 font-mono text-[11px] whitespace-pre-wrap">
-                {r.log}
-              </pre>
-            )}
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </section>
     </div>
   );

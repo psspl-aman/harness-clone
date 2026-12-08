@@ -6,6 +6,7 @@ import {
 } from '@ai-harness/shared';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { RunnerStrategy } from './runner-strategy';
 
 /** pubspec.yaml depends on the Flutter SDK (`flutter:` under dependencies, or a `flutter:` section). */
 export function isFlutterProject(root: string): boolean {
@@ -80,3 +81,17 @@ export function parseEmulators(stdout: string): FlutterEmulatorDto[] {
   }
   return out;
 }
+
+/** `flutter run` on a phone/emulator/desktop is up once it prints its key commands. */
+const FLUTTER_READY_RE = /Flutter run key commands|To hot reload changes|Syncing files to device/;
+
+export const FLUTTER_STRATEGY: RunnerStrategy = {
+  name: 'Flutter',
+  exampleCommand: 'flutter run …',
+  bareCommand: 'flutter run',
+  readyPattern: FLUTTER_READY_RE,
+  reloadKeys: { quick: 'r', full: 'R' },
+  isProject: (ctx) => isFlutterProject(ctx.localPath),
+  matches: isFlutterRun,
+  withDevice,
+};

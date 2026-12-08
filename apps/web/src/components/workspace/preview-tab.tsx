@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, ApiClientError, DAEMON_URL, qk } from '@/lib/api';
 import { AndroidScreen } from './android-screen';
+import { IosScreen } from './ios-screen';
 import { DEVICE_ICON } from './device-picker';
 import { useProjectRun } from './run-controls';
 
@@ -103,15 +104,25 @@ function DeviceFrame({ w, h, children }: { w: number; h: number; children: React
   );
 }
 
-/** A Flutter app running on a native device: mirrored (Android with adb) or in its own window. */
+/**
+ * An app running on a native device: mirrored (Android with adb, iOS Simulator with simctl —
+ * view-only, no input forwarding) or in its own window (physical iOS device, desktop). A
+ * physical iPhone/iPad genuinely runs the app (see ios-runner.ts's devicectl install/launch
+ * path) but has no mirroring/input-forwarding implementation yet — that's a separate,
+ * unresolved investigation; this view says so plainly rather than silently showing nothing.
+ * Hot reload only applies to Flutter's own device-run, not native Android/iOS/React Native
+ * execution, which has no such concept.
+ */
 function NativeDevicePreview({
   projectId,
   run,
   device,
+  isFlutter,
 }: {
   projectId: string;
   run: ProjectRunDto;
   device: RunDeviceDto;
+  isFlutter: boolean;
 }) {
   const Icon = DEVICE_ICON[device.kind];
   const ready = run.status === 'running';
@@ -124,11 +135,13 @@ function NativeDevicePreview({
           {ready ? 'running' : run.installTerminalId ? 'installing packages…' : 'building…'}
         </span>
         <span className="ml-auto flex items-center gap-1">
-          {ready && <HotReload projectId={projectId} />}
+          {ready && isFlutter && <HotReload projectId={projectId} />}
         </span>
       </div>
       {device.kind === 'android' ? (
         <AndroidScreen serial={device.id} name={device.name} />
+      ) : device.kind === 'ios' && ready ? (
+        <IosScreen udid={device.id} name={device.name} />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
           <div className="bg-muted rounded-full p-3">
@@ -139,8 +152,12 @@ function NativeDevicePreview({
           </h2>
           <p className="text-muted-foreground max-w-sm text-sm">
             {device.kind === 'ios'
-              ? 'The app opens in the iOS Simulator window on this Mac. Use Hot reload here after changes.'
-              : 'The app opens in its own window on this machine. Use Hot reload here after changes.'}
+              ? 'Building for the Simulator — its mirrored screen appears here once the app launches.'
+              : device.kind === 'ios-physical'
+                ? ready
+                  ? 'Running on the physical device itself — screen mirroring and input forwarding from here aren’t implemented yet.'
+                  : 'Building and signing for the physical device.'
+                : `The app opens in its own window on this machine.${isFlutter ? ' Use Hot reload here after changes.' : ''}`}
             {!ready &&
               ' The first build can take a few minutes — follow it in the Dev server terminal.'}
           </p>
@@ -190,7 +207,14 @@ export function PreviewTab({ projectId, onStart }: { projectId: string; onStart:
   const frameId: FrameId = frameChoice ?? (isFlutter ? 'phone' : 'responsive');
   const frameDef = FRAMES[frameId];
   if (live && run?.device && run.device.kind !== 'web') {
-    return <NativeDevicePreview projectId={projectId} run={run} device={run.device} />;
+    return (
+      <NativeDevicePreview
+        projectId={projectId}
+        run={run}
+        device={run.device}
+        isFlutter={isFlutter}
+      />
+    );
   }
   const servers = (run?.services ?? []).filter(
     (s) => s.url && (s.status === 'running' || s.status === 'starting'),

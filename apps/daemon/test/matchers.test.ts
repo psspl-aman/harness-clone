@@ -126,6 +126,183 @@ describe('error matchers', () => {
     expect(scan('Server listening on http://localhost:3000\nGET / 200 4ms\n')).toEqual([]);
   });
 
+  it('iOS/Xcode/Swift', () => {
+    expect(
+      scan("/Users/me/App/ViewController.swift:42:9: error: cannot find 'foo' in scope\n"),
+    ).toMatchObject([
+      {
+        matcher: 'xcode',
+        filePath: '/Users/me/App/ViewController.swift',
+        line: 42,
+        column: 9,
+        message: "cannot find 'foo' in scope",
+      },
+    ]);
+    expect(
+      scan("/Users/me/App/AppDelegate.m:10:5: error: use of undeclared identifier 'bar'\n"),
+    ).toMatchObject([{ matcher: 'xcode', line: 10, column: 5 }]);
+    expect(
+      scan(
+        'error: Signing for "App" requires a development team. Select a development team in the Signing & Capabilities editor.\n',
+      ),
+    ).toMatchObject([
+      { matcher: 'xcode', message: expect.stringContaining('requires a development team') },
+    ]);
+    expect(
+      scan(
+        'error: No signing certificate "iOS Development" found: No "iOS Development" signing certificate matching team ID "ABCDE12345" with a private key was found.\n',
+      ),
+    ).toMatchObject([
+      { matcher: 'xcode', message: expect.stringContaining('No signing certificate') },
+    ]);
+    expect(
+      scan(
+        "error: No profiles for 'com.example.app' were found: Xcode couldn't find any iOS App Development profiles matching 'com.example.app'.\n",
+      ),
+    ).toMatchObject([{ matcher: 'xcode', message: expect.stringContaining('No profiles for') }]);
+    expect(
+      scan('xcodebuild: error: The project named "App" does not contain a scheme named "Foo".\n'),
+    ).toMatchObject([
+      { matcher: 'xcode', message: expect.stringContaining('does not contain a scheme') },
+    ]);
+    expect(
+      scan('xcrun: error: unable to find utility "simctl", not a developer tool or in PATH\n'),
+    ).toMatchObject([{ matcher: 'xcode', message: expect.stringContaining('xcrun:') }]);
+    expect(scan('** BUILD FAILED **\n')).toMatchObject([
+      { matcher: 'xcode', message: 'Xcode build failed' },
+    ]);
+  });
+
+  it('Android/Gradle (Kotlin itself is already covered by the Java matcher)', () => {
+    expect(
+      scan(
+        "FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':app:compileDebugKotlin'.\n",
+      ),
+    ).toMatchObject([
+      { matcher: 'gradle', message: "Execution failed for task ':app:compileDebugKotlin'." },
+    ]);
+    expect(
+      scan("Could not resolve all files for configuration ':app:debugRuntimeClasspath'.\n"),
+    ).toMatchObject([
+      { matcher: 'gradle', message: expect.stringContaining('debugRuntimeClasspath') },
+    ]);
+    expect(scan('> Could not find com.example:library:1.0.\n')).toMatchObject([
+      { matcher: 'gradle', message: 'Could not resolve dependency: com.example:library:1.0' },
+    ]);
+    expect(
+      scan(
+        'SDK location not found. Define a valid SDK location with an ANDROID_HOME environment variable.\n',
+      ),
+    ).toMatchObject([
+      { matcher: 'gradle', message: expect.stringContaining('SDK location not found') },
+    ]);
+    expect(
+      scan("ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.\n"),
+    ).toMatchObject([{ matcher: 'gradle' }]);
+    expect(scan('error: device offline\n')).toMatchObject([
+      { matcher: 'gradle', message: 'device offline' },
+    ]);
+    expect(
+      scan('error: device unauthorized. Please check the confirmation dialog on your device.\n'),
+    ).toMatchObject([{ matcher: 'gradle', message: expect.stringContaining('unauthorized') }]);
+    // Kotlin's own compiler errors are the EXISTING 'java' matcher, not duplicated here.
+    expect(scan('e: file:///work/app/src/Main.kt:12:5: Unresolved reference: foo\n')).toMatchObject(
+      [{ matcher: 'java', filePath: '/work/app/src/Main.kt', line: 12 }],
+    );
+  });
+
+  it('Flutter/Dart', () => {
+    expect(
+      scan("lib/main.dart:12:5: Error: The getter 'foo' isn't defined for the class 'Bar'.\n"),
+    ).toMatchObject([
+      {
+        matcher: 'flutter',
+        filePath: 'lib/main.dart',
+        line: 12,
+        column: 5,
+        message: "The getter 'foo' isn't defined for the class 'Bar'.",
+      },
+    ]);
+    expect(
+      scan("  error • Undefined name 'foo'. • lib/main.dart:12:5 • undefined_identifier\n"),
+    ).toMatchObject([
+      {
+        matcher: 'flutter',
+        filePath: 'lib/main.dart',
+        line: 12,
+        column: 5,
+        message: "Undefined name 'foo'.",
+      },
+    ]);
+    expect(
+      scan(
+        "Because myapp depends on package_foo any which doesn't exist (could not find package package_foo at https://pub.dev), version solving failed.\n",
+      ),
+    ).toMatchObject([
+      { matcher: 'flutter', message: expect.stringContaining('version solving failed') },
+    ]);
+  });
+
+  it('React Native/Metro', () => {
+    expect(scan('error: App.js: Unexpected token, expected "," (10:5)\n')).toMatchObject([
+      {
+        matcher: 'metro',
+        filePath: 'App.js',
+        line: 10,
+        column: 5,
+        message: 'Unexpected token, expected ","',
+      },
+    ]);
+    expect(
+      scan('error: Unable to resolve module `./Foo` from `App.js`: Foo could not be found\n'),
+    ).toMatchObject([
+      {
+        matcher: 'metro',
+        filePath: 'App.js',
+        message: 'Unable to resolve module `./Foo` from App.js',
+      },
+    ]);
+  });
+
+  it('Expo', () => {
+    expect(
+      scan(
+        'CommandError: Xcode 14 or newer is required to run `npx expo run:ios`. Download it from the App Store.\n',
+      ),
+    ).toMatchObject([
+      { matcher: 'expo', message: expect.stringContaining('Xcode 14 or newer is required') },
+    ]);
+  });
+
+  it('avoids false positives on ordinary application logs, even mentioning "error"/"failed"', () => {
+    expect(scan("print('error: user not found')\n")).toEqual([]);
+    expect(scan('[INFO] Build failed because the user cancelled\n')).toEqual([]);
+    expect(scan('D/MyApp: error loading preferences, using defaults\n')).toEqual([]);
+    expect(scan('console.log("CommandError handled gracefully")\n')).toEqual([]);
+    expect(scan('I/flutter: Error state reached, retrying in 3s\n')).toEqual([]);
+    // A bare "* What went wrong:" with no Gradle banner before it still only reports the
+    // very next line once, and only because of that specific adjacency — a coincidental
+    // app log reading exactly that text immediately followed by another line would be rare
+    // enough to accept, consistent with every other look-back matcher already in this file
+    // (python-traceback, rust, java).
+  });
+
+  it('overlapping patterns across frameworks in the same build output are each reported once', () => {
+    const out = [
+      '> Task :app:compileDebugKotlin',
+      'e: file:///work/app/src/Main.kt:12:5: Unresolved reference: foo',
+      '> Task :app:compileDebugKotlin FAILED',
+      '',
+      'FAILURE: Build failed with an exception.',
+      '',
+      '* What went wrong:',
+      "Execution failed for task ':app:compileDebugKotlin'.",
+      '',
+    ].join('\n');
+    const found = scan(out);
+    expect(found.map((e) => e.matcher)).toEqual(['java', 'gradle']);
+  });
+
   it('fingerprints group repeats but keep different files apart', () => {
     const a = fingerprint({
       matcher: 'typescript',

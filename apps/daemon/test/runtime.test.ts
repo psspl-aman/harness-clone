@@ -510,11 +510,105 @@ describe('command suggestions', () => {
     expect(await get()).toBeNull();
   });
 
-  it('turns a lone service into the run command and reports unusable answers', () => {
-    const one = parseSuggestion(
-      '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":"web","port":5173}]}\n```',
+  it('sends Flutter-specific guidance to the agent when the project was onboarded as mobile', async () => {
+    mkdirSync(join(repo, 'lib'), { recursive: true });
+    writeFileSync(
+      join(repo, 'pubspec.yaml'),
+      'name: mobile_app\nflutter:\n  uses-material-design: true\n',
     );
-    expect(one).toMatchObject({ ok: true, data: { run: 'cd "web" && npm run dev', services: [] } });
+    writeFileSync(join(repo, 'lib', 'main.dart'), 'void main() {}\n');
+    await t.ctx.projects.runOnboarding(projectId);
+    const onboarded = (await t.app.inject({ url: `/api/projects/${projectId}` })).json();
+    expect(onboarded.onboardingReport.mobileProjects).toMatchObject([
+      { path: '.', framework: 'Flutter', projectType: 'app' },
+    ]);
+
+    agent.setResponses([
+      ...BASE,
+      answer({
+        install: 'flutter pub get',
+        run: 'flutter run',
+        build: null,
+        test: 'flutter test',
+        lint: null,
+        services: [],
+        notes: ['No local ios/ or android/ platform folder was found.'],
+      }),
+    ]);
+    const r = await t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/commands/suggest`,
+    });
+    expect(r.statusCode).toBe(202);
+    const get = async () =>
+      (await t.app.inject({ url: `/api/projects/${projectId}/commands/suggestion` })).json()
+        .suggestion;
+    await until(async () => (await get()).status !== 'running');
+    expect(await get()).toMatchObject({ status: 'done', commands: { run: 'flutter run' } });
+
+    // The prompt actually sent to the agent (via stdin) carries the mobile-aware guidance.
+    const sentPrompt = agent.calls().at(-1)!.stdin;
+    expect(sentPrompt).toContain('Mobile-specific guidance');
+    expect(sentPrompt).toContain('Flutter');
+    expect(sentPrompt).toContain('flutter pub get');
+  });
+
+  it('never suggests ./gradlew commands to the agent for an Android project with no checked-in wrapper', async () => {
+    mkdirSync(join(repo, 'app', 'src', 'main'), { recursive: true });
+    writeFileSync(
+      join(repo, 'build.gradle.kts'),
+      'plugins {\n    id("com.android.application") version "8.2.0" apply false\n}\n',
+    );
+    writeFileSync(
+      join(repo, 'app', 'build.gradle.kts'),
+      'plugins {\n    id("com.android.application")\n}\n',
+    );
+    writeFileSync(
+      join(repo, 'app', 'src', 'main', 'AndroidManifest.xml'),
+      '<manifest package="com.example.app" />',
+    );
+    // Deliberately no `gradlew` wrapper file.
+    await t.ctx.projects.runOnboarding(projectId);
+    const onboarded = (await t.app.inject({ url: `/api/projects/${projectId}` })).json();
+    expect(onboarded.onboardingReport.mobileProjects).toMatchObject([
+      { path: '.', framework: 'Android', projectType: 'app' },
+    ]);
+
+    agent.setResponses([
+      ...BASE,
+      answer({
+        install: null,
+        run: null,
+        build: null,
+        test: null,
+        lint: null,
+        services: [],
+        notes: ['No Gradle wrapper was found — add one to get build/test commands.'],
+      }),
+    ]);
+    const r = await t.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/commands/suggest`,
+    });
+    expect(r.statusCode).toBe(202);
+    const get = async () =>
+      (await t.app.inject({ url: `/api/projects/${projectId}/commands/suggestion` })).json()
+        .suggestion;
+    await until(async () => (await get()).status !== 'running');
+    expect(await get()).toMatchObject({ status: 'done' });
+
+    const sentPrompt = agent.calls().at(-1)!.stdin;
+    expect(sentPrompt).toContain('Mobile-specific guidance');
+    expect(sentPrompt).toContain('No usable Gradle wrapper was found for this host');
+    expect(sentPrompt).not.toContain('assembleDebug');
+    expect(sentPrompt).not.toContain('testDebugUnitTest');
+  });
+
+  it('turns a lone root-level service into the run command and reports unusable answers', () => {
+    const one = parseSuggestion(
+      '```json\n{"run":null,"services":[{"name":"app","command":"npm run dev","cwd":null,"port":5173}]}\n```',
+    );
+    expect(one).toMatchObject({ ok: true, data: { run: 'npm run dev', services: [] } });
     const fixed = parseSuggestion(
       '{"services":[{"name":"web","command":"vite","cwd":"./"},{"name":"api","command":"node .","cwd":"shop/api"}]}',
       (c) => (c === 'shop/api' ? 'api' : null),
@@ -535,6 +629,28 @@ describe('command suggestions', () => {
     expect(parseSuggestion('{"services":[{"name":"a/b","command":"x"}]}')).toMatchObject({
       ok: false,
     });
+  });
+
+  it('keeps a lone service with its own working directory structured, never flattened into shell text', () => {
+    // Previously this was collapsed into `run: 'cd "web" && npm run dev'` — a shell string later
+    // run via `bash -lc`. A `cwd` isn't shell-escaped anywhere in this pipeline (only checked for
+    // path traversal), so a value containing shell metacharacters could break out of the `cd`
+    // and run arbitrary commands. It now stays a real service instead: run-service.ts spawns it
+    // with `cwd` as a structured process option, the same path a multi-service project already
+    // uses, so there is nothing for a shell to ever interpret.
+    const evil = '$(touch pwned)`id`; rm -rf /tmp/x';
+    const one = parseSuggestion(
+      JSON.stringify({
+        run: null,
+        services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }],
+      }),
+    );
+    expect(one).toMatchObject({
+      ok: true,
+      data: { run: null, services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }] },
+    });
+    // The evil value survives intact — never interpolated into `run` at all.
+    expect(JSON.stringify(one)).not.toContain('cd ');
   });
 });
 
@@ -675,6 +791,71 @@ describe('error detection', () => {
       status: 'open',
     });
     expect(e!.message).toContain('engine crashed');
+  });
+
+  it('redacts secrets before fingerprinting and handles nullable excerpts safely', async () => {
+    const secretA = 'super-secret-alpha-123456'; // gforge:allow — fake secret
+    const secretB = 'super-secret-bravo-789012'; // gforge:allow — fake secret
+    // 44/42-char alnum suffixes — long enough to match this repo's own ghp_ detection regex
+    // (redact.ts's `{30,}`, no upper bound) but deliberately not GitHub's real classic-PAT
+    // length (`ghp_` + exactly 36 alphanumeric chars), so these can't be mistaken for one.
+    const fakeGhTokenA = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE'; // gforge:allow — fake token shape, wrong length for a real PAT
+    const fakeGhTokenB = 'ghp_NOTREALNOTREALNOTREALNOTREALNOTREALNOTREAL'; // gforge:allow — fake token shape, wrong length for a real PAT
+    t.ctx.secrets.set('test:a', secretA);
+    t.ctx.secrets.set('test:b', secretB);
+    events.length = 0;
+
+    // Nullable / missing excerpt handled safely
+    const emptyErr = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'mobile-install',
+      message: 'Install failed cleanly',
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: null as unknown as string,
+    });
+    expect(emptyErr.excerpt).toBe('');
+
+    // Equivalent errors containing two different secrets redact before fingerprinting,
+    // deduplicating into a single DB row with occurrences === 2 and zero secret leakage.
+    const first = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'service-ready',
+      message: `Auth failed using ${secretA} and ${fakeGhTokenA}`,
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: `token=${secretA}`, // gforge:allow — fake assignment
+    });
+    const second = t.ctx.errors.record(projectId, 'run', {
+      matcher: 'service-ready',
+      message: `Auth failed using ${secretB} and ${fakeGhTokenB}`,
+      filePath: null,
+      line: null,
+      column: null,
+      excerpt: `token=${secretB}`, // gforge:allow — fake assignment
+    });
+
+    expect(second.id).toBe(first.id);
+    expect(second.occurrences).toBe(2);
+    expect(second.message).toBe('Auth failed using [REDACTED] and [REDACTED]');
+    expect(second.excerpt).toBe('token=[REDACTED]');
+
+    const stored = await errorsOf();
+    const deduped = stored.filter((x) => x.matcher === 'service-ready');
+    expect(deduped).toHaveLength(1);
+    const serializedStored = JSON.stringify(deduped);
+    expect(serializedStored).not.toContain(secretA);
+    expect(serializedStored).not.toContain(secretB);
+    expect(serializedStored).not.toContain(fakeGhTokenA);
+    expect(serializedStored).not.toContain(fakeGhTokenB);
+
+    const errorEvents = events.filter((ev) => ev.type === 'error.updated');
+    expect(errorEvents.length).toBeGreaterThanOrEqual(2);
+    const serializedEvents = JSON.stringify(errorEvents);
+    expect(serializedEvents).not.toContain(secretA);
+    expect(serializedEvents).not.toContain(secretB);
+    expect(serializedEvents).not.toContain(fakeGhTokenA);
+    expect(serializedEvents).not.toContain(fakeGhTokenB);
   });
 });
 

@@ -69,6 +69,10 @@ import type {
   ProjectRunDto,
   StartRunInput,
   MobileDevicesDto,
+  AndroidDevicesDto,
+  HostCapabilitiesDto,
+  SimulatorDto,
+  IosPhysicalDeviceDto,
   AndroidInput,
   McpServerDto,
   McpServerInput,
@@ -346,6 +350,12 @@ export const api = {
   },
   mobile: {
     devices: () => request<MobileDevicesDto>('GET', '/api/mobile/devices'),
+    androidDevices: () => request<AndroidDevicesDto>('GET', '/api/mobile/android/devices'),
+    launchAndroidEmulator: (name: string) =>
+      request<{ launched: true }>(
+        'POST',
+        `/api/mobile/android/emulators/${encodeURIComponent(name)}/launch`,
+      ),
     launchEmulator: (id: string) =>
       request<{ launched: true }>('POST', `/api/mobile/emulators/${encodeURIComponent(id)}/launch`),
     screenUrl: (serial: string) =>
@@ -356,6 +366,17 @@ export const api = {
         `/api/mobile/android/${encodeURIComponent(serial)}/input`,
         input,
       ),
+    hostCapabilities: () => request<HostCapabilitiesDto>('GET', '/api/mobile/host-capabilities'),
+    iosSimulators: () => request<SimulatorDto[]>('GET', '/api/mobile/ios/simulators'),
+    bootIosSimulator: (udid: string) =>
+      request<{ booted: true; alreadyBooted: boolean }>(
+        'POST',
+        `/api/mobile/ios/simulators/${encodeURIComponent(udid)}/boot`,
+      ),
+    iosScreenUrl: (udid: string) =>
+      `${DAEMON_URL}/api/mobile/ios/${encodeURIComponent(udid)}/screen`,
+    iosPhysicalDevices: () =>
+      request<IosPhysicalDeviceDto[]>('GET', '/api/mobile/ios/physical-devices'),
   },
   telegram: {
     status: () => request<TelegramStatusDto>('GET', '/api/telegram'),
@@ -594,6 +615,10 @@ export const qk = {
   deploy: (projectId: string) => ['deploy', projectId] as const,
   telegram: ['telegram'] as const,
   mobileDevices: ['mobile-devices'] as const,
+  androidDevices: ['android-devices'] as const,
+  iosSimulators: ['ios-simulators'] as const,
+  iosPhysicalDevices: ['ios-physical-devices'] as const,
+  hostCapabilities: ['mobile-host-capabilities'] as const,
   errors: (projectId: string) => ['errors', projectId] as const,
   activity: (projectId: string) => ['activity', projectId] as const,
   terminals: (projectId: string) => ['terminals', projectId] as const,
