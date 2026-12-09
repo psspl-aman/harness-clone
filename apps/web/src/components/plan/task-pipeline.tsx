@@ -510,9 +510,7 @@ function ReviewsAndTests({ taskId }: { taskId: string }) {
                           {c.status === 'not_executed' ? 'Not executed' : c.status}
                         </span>
                         {c.command && <code className="text-muted-foreground">{c.command}</code>}
-                        {c.reason && (
-                          <span className="text-muted-foreground">— {c.reason}</span>
-                        )}
+                        {c.reason && <span className="text-muted-foreground">— {c.reason}</span>}
                       </li>
                     ))}
                   </ul>

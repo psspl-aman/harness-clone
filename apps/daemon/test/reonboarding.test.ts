@@ -54,16 +54,18 @@ describe('Item 1 — onboarding concurrency & re-onboarding gating', () => {
     const oldClearedBeforeLaunch: boolean[] = [];
 
     // Spy on private doOnboarding to deterministically observe in-flight & queued transitions.
-    vi.spyOn(svc as unknown as { doOnboarding: (id: string) => Promise<void> }, 'doOnboarding')
-      .mockImplementation(async () => {
-        const idx = call++;
-        const map = (svc as unknown as { onboardingInFlight: Map<string, Promise<void>> })
-          .onboardingInFlight;
-        // At synchronous entry of runOnboarding -> doOnboarding, onboardingInFlight has not yet had
-        // the new promise set, so the previous promise MUST already have been deleted!
-        oldClearedBeforeLaunch.push(!map.has('p1'));
-        await gates[idx]!.promise;
-      });
+    vi.spyOn(
+      svc as unknown as { doOnboarding: (id: string) => Promise<void> },
+      'doOnboarding',
+    ).mockImplementation(async () => {
+      const idx = call++;
+      const map = (svc as unknown as { onboardingInFlight: Map<string, Promise<void>> })
+        .onboardingInFlight;
+      // At synchronous entry of runOnboarding -> doOnboarding, onboardingInFlight has not yet had
+      // the new promise set, so the previous promise MUST already have been deleted!
+      oldClearedBeforeLaunch.push(!map.has('p1'));
+      await gates[idx]!.promise;
+    });
 
     const p1 = svc.runOnboarding('p1');
     // Request arriving during run #1 with queueIfRunning queues run #2 without dropping.
@@ -115,12 +117,14 @@ describe('Item 1 — onboarding concurrency & re-onboarding gating', () => {
     const g1 = deferred();
     const g2 = deferred();
     let calls = 0;
-    vi.spyOn(svc as unknown as { doOnboarding: (id: string) => Promise<void> }, 'doOnboarding')
-      .mockImplementation(async () => {
-        const idx = calls++;
-        if (idx === 0) return g1.promise;
-        if (idx === 1) return g2.promise;
-      });
+    vi.spyOn(
+      svc as unknown as { doOnboarding: (id: string) => Promise<void> },
+      'doOnboarding',
+    ).mockImplementation(async () => {
+      const idx = calls++;
+      if (idx === 0) return g1.promise;
+      if (idx === 1) return g2.promise;
+    });
 
     const first = svc.runOnboarding('p1');
     void svc.runOnboarding('p1', { queueIfRunning: true });
@@ -229,7 +233,9 @@ describe('Item 1 — onboarding concurrency & re-onboarding gating', () => {
     const merge1 = sh(repoDir, 'rev-parse', 'HEAD');
     const task1 = recordTaskWithMerge('T-1', merge1);
 
-    expect(await maybeReonboardAfterTaskDone(t.ctx.db, t.ctx.projects, projectId, task1)).toBe(true);
+    expect(await maybeReonboardAfterTaskDone(t.ctx.db, t.ctx.projects, projectId, task1)).toBe(
+      true,
+    );
     expect(spy).toHaveBeenCalledTimes(1);
 
     // After onboarding index.html, build/test/run remain legitimately unset.
@@ -277,7 +283,9 @@ describe('Item 1 — onboarding concurrency & re-onboarding gating', () => {
     sh(repoDir, 'update-ref', 'refs/heads/main', merge3, oldMain);
     const task3 = recordTaskWithMerge('T-3', merge3);
 
-    expect(await maybeReonboardAfterTaskDone(t.ctx.db, t.ctx.projects, projectId, task3)).toBe(true);
+    expect(await maybeReonboardAfterTaskDone(t.ctx.db, t.ctx.projects, projectId, task3)).toBe(
+      true,
+    );
     expect(spy).toHaveBeenCalledTimes(2);
     // Double check DB pipelineState still intact
     expect(

@@ -254,25 +254,28 @@ describe('GitHub projects', () => {
 
   // Windows: asserts POSIX clone-path layout the test builds with forward slashes (a known
   // cross-platform path gap, tracked as follow-up). Runs on Linux/macOS.
-  it.skipIf(process.platform === 'win32')('attaches an existing repo, cloning beside an occupied folder', async () => {
-    gh.addRepo('octo/api', { 'go.mod': 'module api\n', 'main.go': 'package main' });
-    await connect();
-    mkdirSync(join(t.home, 'workspaces/octo/api'), { recursive: true });
-    writeFileSync(join(t.home, 'workspaces/octo/api/keep.txt'), 'occupied');
-    const res = await t.app.inject({
-      method: 'POST',
-      url: '/api/projects',
-      payload: { mode: 'existing', location: { kind: 'github', fullName: 'octo/api' } },
-    });
-    expect(res.statusCode).toBe(201);
-    const p = res.json();
-    expect(p.localPath).toBe(join(t.home, 'workspaces/octo/api-2'));
-    expect(p.name).toBe('api');
-    await t.ctx.projects.runOnboarding(p.id);
-    const d = (await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}` })).json();
-    expect(d.commands.test).toBe('go test ./...');
-    expect(d.onboardingReport.git.remote).toContain('octo/api.git');
-  });
+  it.skipIf(process.platform === 'win32')(
+    'attaches an existing repo, cloning beside an occupied folder',
+    async () => {
+      gh.addRepo('octo/api', { 'go.mod': 'module api\n', 'main.go': 'package main' });
+      await connect();
+      mkdirSync(join(t.home, 'workspaces/octo/api'), { recursive: true });
+      writeFileSync(join(t.home, 'workspaces/octo/api/keep.txt'), 'occupied');
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { mode: 'existing', location: { kind: 'github', fullName: 'octo/api' } },
+      });
+      expect(res.statusCode).toBe(201);
+      const p = res.json();
+      expect(p.localPath).toBe(join(t.home, 'workspaces/octo/api-2'));
+      expect(p.name).toBe('api');
+      await t.ctx.projects.runOnboarding(p.id);
+      const d = (await t.app.inject({ method: 'GET', url: `/api/projects/${p.id}` })).json();
+      expect(d.commands.test).toBe('go test ./...');
+      expect(d.onboardingReport.git.remote).toContain('octo/api.git');
+    },
+  );
 
   it('reports a missing repo cleanly', async () => {
     await connect();

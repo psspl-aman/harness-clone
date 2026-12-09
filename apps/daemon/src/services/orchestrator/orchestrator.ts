@@ -149,6 +149,13 @@ export interface OrchestratorDeps {
 export class Orchestrator {
   private readonly drivers = new Map<string, Driver>();
   private readonly mergeLocks = new Map<string, Promise<unknown>>();
+  /**
+   * `finalize()` calls kicked off outside a task's own driver (currently only `retry()`'s
+   * merge-review retry, below) — not in `drivers`, so `idle()` and `stop()` would otherwise
+   * return while one is still mid-merge, racing shutdown/cleanup against a live `git` child
+   * process in the project's own working copy.
+   */
+  private readonly pendingFinalizes = new Set<Promise<unknown>>();
   private ticking: Promise<void> | null = null;
   private tickAgain = false;
   private timer: NodeJS.Timeout | null = null;
@@ -205,12 +212,32 @@ export class Orchestrator {
     loop();
   }
 
+  /**
+   * Logs a worktree-removal failure instead of letting it vanish silently (`removeWorktree`
+   * itself only retries transient Windows lock failures, bounded — see its doc comment). Never
+   * throws: a stale worktree directory left on disk after a task otherwise finished, merged or
+   * was cancelled successfully shouldn't mask that outcome, just be visible for someone to clean
+   * up or investigate if it keeps happening.
+   */
+  private logWorktreeCleanupFailure(
+    taskId: string,
+    worktreePath: string,
+    result: { ok: boolean; error?: string },
+  ): void {
+    if (!result.ok)
+      this.d.log.warn(
+        { taskId, worktreePath, error: result.error },
+        'worktree removal failed after retries — it may still be on disk',
+      );
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
     for (const d of this.drivers.values()) d.controller.abort();
     await Promise.allSettled([...this.drivers.values()].map((d) => d.promise));
+    await Promise.allSettled([...this.pendingFinalizes]);
     await this.ticking;
   }
 
@@ -325,10 +352,13 @@ export class Orchestrator {
     const end = Date.now() + timeoutMs;
     for (;;) {
       await this.tick();
-      if (!this.drivers.size) return;
+      if (!this.drivers.size && !this.pendingFinalizes.size) return;
       if (Date.now() > end) throw new Error('orchestrator did not become idle');
       await Promise.race([
-        Promise.allSettled([...this.drivers.values()].map((d) => d.promise)),
+        Promise.allSettled([
+          ...[...this.drivers.values()].map((d) => d.promise),
+          ...this.pendingFinalizes,
+        ]),
         new Promise((r) => setTimeout(r, 200)),
       ]);
     }
@@ -918,7 +948,11 @@ export class Orchestrator {
           title,
           body,
         });
-        await gitops.removeWorktree(project.localPath, task.worktreePath!);
+        this.logWorktreeCleanupFailure(
+          taskId,
+          task.worktreePath!,
+          await gitops.removeWorktree(project.localPath, task.worktreePath!),
+        );
         done(`Pull request #${pr.number} opened`, { pullRequestUrl: pr.url });
         this.notify(task, 'success', `${task.key} done — PR #${pr.number} opened`, task.title);
       } catch (err) {
@@ -937,7 +971,11 @@ export class Orchestrator {
       this.redact(`Merge ${task.key}: ${task.title}\n\nBuilt by AI Harness.`),
     );
     if (outcome.status === 'merged') {
-      await gitops.removeWorktree(project.localPath, task.worktreePath!);
+      this.logWorktreeCleanupFailure(
+        taskId,
+        task.worktreePath!,
+        await gitops.removeWorktree(project.localPath, task.worktreePath!),
+      );
       await gitops.deleteBranch(project.localPath, task.branchName!);
       this.patchState(taskId, { mergeCommit: outcome.commit, mergedInto: working });
       done(`Merged into ${working}`);
@@ -949,7 +987,11 @@ export class Orchestrator {
         const original = this.row(originalId);
         if (original.status === 'BLOCKED') {
           if (original.worktreePath)
-            await gitops.removeWorktree(project.localPath, original.worktreePath);
+            this.logWorktreeCleanupFailure(
+              originalId,
+              original.worktreePath,
+              await gitops.removeWorktree(project.localPath, original.worktreePath),
+            );
           if (original.branchName)
             await gitops.deleteBranch(project.localPath, original.branchName);
           this.patchState(originalId, {
@@ -1068,7 +1110,11 @@ export class Orchestrator {
       await gitops
         .commitAll(t.worktreePath, `WIP ${t.key}: ${t.title} (cancelled)`)
         .catch((err: Error) => this.d.log.warn({ err, taskId }, 'could not save cancelled work'));
-      await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath);
+      this.logWorktreeCleanupFailure(
+        t.id,
+        t.worktreePath,
+        await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath),
+      );
     }
   }
 
@@ -1113,7 +1159,12 @@ export class Orchestrator {
     const t = this.row(taskId);
     if (t.status !== 'CANCELLED') throw conflict(`${t.key} can only be restarted once cancelled`);
     const project = this.project(t.projectId);
-    if (t.worktreePath) await gitops.removeWorktree(project.localPath, t.worktreePath);
+    if (t.worktreePath)
+      this.logWorktreeCleanupFailure(
+        taskId,
+        t.worktreePath,
+        await gitops.removeWorktree(project.localPath, t.worktreePath),
+      );
     if (t.branchName) await gitops.deleteBranch(project.localPath, t.branchName);
     // Fresh pipeline state; a conflict-resolution task keeps what it is resolving.
     const s = t.pipelineState;
@@ -1142,9 +1193,14 @@ export class Orchestrator {
     if (t.status !== 'FAILED' && t.status !== 'NEEDS_HUMAN')
       throw conflict(`${t.key} can only be retried when failed or waiting for you`);
     if (t.pipelineState.awaitingMergeReview) {
-      void this.finalize(taskId).catch((err: Error) =>
+      // Not tracked in `drivers` (no driver is running for this task), so track it here
+      // instead — otherwise `idle()`/`stop()` would return while this merge is still in
+      // flight, racing shutdown/cleanup against a live `git` child process.
+      const p = this.finalize(taskId).catch((err: Error) =>
         this.d.log.error({ err, taskId }, 'merge retry failed'),
       );
+      this.pendingFinalizes.add(p);
+      void p.finally(() => this.pendingFinalizes.delete(p));
       return;
     }
     const to: TaskStatus =
@@ -1900,7 +1956,10 @@ export class Orchestrator {
   private needsHuman(task: TaskRow, reason: string, state: Partial<PipelineState>) {
     const safeReason = this.redact(reason);
     const safeState: Partial<PipelineState> = state.lastError
-      ? { ...state, lastError: { ...state.lastError, message: this.redact(state.lastError.message) } }
+      ? {
+          ...state,
+          lastError: { ...state.lastError, message: this.redact(state.lastError.message) },
+        }
       : state;
     this.patchState(task.id, safeState, false);
     const current = this.row(task.id);
@@ -2138,11 +2197,15 @@ export class Orchestrator {
         : !(project.commands as Record<string, string | null | undefined>)[k]?.trim(),
     );
     if (missingCmds.length > 0) {
-      systemPrereqs.push(`Unconfigured project commands: ${missingCmds.map((k) => `\`${k}\``).join(', ')}`);
+      systemPrereqs.push(
+        `Unconfigured project commands: ${missingCmds.map((k) => `\`${k}\``).join(', ')}`,
+      );
     }
     for (const m of project.onboardingReport?.mobileProjects ?? []) {
       const platforms = m.targetPlatforms.length ? ` [${m.targetPlatforms.join(', ')}]` : '';
-      systemPrereqs.push(`Mobile target detected: \`${m.path}\` (${m.framework}, ${m.projectType}${platforms})`);
+      systemPrereqs.push(
+        `Mobile target detected: \`${m.path}\` (${m.framework}, ${m.projectType}${platforms})`,
+      );
     }
 
     const rawContent = [

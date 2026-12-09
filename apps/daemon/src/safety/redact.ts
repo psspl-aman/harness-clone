@@ -27,8 +27,48 @@ const PATTERNS: RegExp[] = [
  * the catastrophic-backtracking risk a repeated "consume the prefix" group would add on
  * attacker-influenced terminal output.
  */
-const ASSIGNMENT =
-  /(?<![A-Za-z0-9])((?:authorization|bearer|secret[_-]?access[_-]?key|secret[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|password|passwd|pwd|token)\b["']?\s*[:=]\s*(?:bearer\s+)?["']?)([^\s"'`,;]{8,})/gi; // gforge:allow — detection pattern
+const ASSIGNMENT_KEYS =
+  'authorization|bearer|secret[_-]?access[_-]?key|secret[_-]?key|api[_-]?key|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|password|passwd|pwd|token';
+/**
+ * Matches exactly one ANSI/CSI/OSC terminal control sequence: a CSI sequence (`\x1b[?25h`, the
+ * "show cursor" sequence a shell prompt emits — note its final byte, `h`, is an ordinary letter),
+ * an OSC sequence (`\x1b]0;title\x07`, used to set the terminal title), or a short two-byte
+ * escape (`\x1b=`). Used only inside a lookbehind below, so every quantifier is bounded: real
+ * sequences are short, and this runs at every candidate match position in terminal output whose
+ * *content* an attacker can influence, so an unbounded backward scan isn't safe.
+ */
+const ANSI_SEQUENCE = String.raw`\x1b(?:\[[0-?]{0,16}[ -/]{0,8}[@-~]|\][^\x07\x1b]{0,2048}(?:\x07|\x1b\\)|[@-_])`;
+/**
+ * A recognized credential key may be preceded either by a non-identifier character (the normal
+ * case) or by a complete ANSI control sequence whose final byte happens to be a letter — e.g. the
+ * `h` that ends `\x1b[?25h` (cursor show). Without the second alternative, that `h` reads as an
+ * ordinary identifier character glued to the key (the same shape a real embedded substring like
+ * `mypassword=` is deliberately rejected for), hiding the key from both patterns below even though
+ * a terminal control sequence, not an identifier, sits in front of it. This exact adjacency —
+ * `...[?25htoken=...` — is what let a secret through in CI: see the `terminals.ts` carry buffer
+ * this backs, and its test file for the full repro.
+ */
+const KEY_BOUNDARY = `(?:(?<![A-Za-z0-9])|(?<=${ANSI_SEQUENCE}))`;
+const ASSIGNMENT = new RegExp(
+  `${KEY_BOUNDARY}((?:${ASSIGNMENT_KEYS})\\b["']?\\s*[:=]\\s*(?:bearer\\s+)?["']?)([^\\s"'\`,;]{8,})`,
+  'gi',
+); // gforge:allow — detection pattern
+/**
+ * True when `text` *ends* with a recognized credential key and separator (`token=`,
+ * `password: "`, …) followed by too few value characters to satisfy `ASSIGNMENT` yet (0-7,
+ * versus the `{8,}` it requires). A caller holding back trailing output before committing it
+ * — e.g. a terminal's redaction carry buffer — can use this to tell "this might still be a
+ * secret whose value hasn't fully arrived" from ordinary text, without keeping its own copy
+ * of the key list. Doesn't account for control/escape bytes between the key and its value;
+ * that's an acceptable gap since `ASSIGNMENT` itself treats such bytes as value characters.
+ */
+const OPEN_ASSIGNMENT_RE = new RegExp(
+  `${KEY_BOUNDARY}(?:${ASSIGNMENT_KEYS})\\b["']?\\s*[:=]\\s*(?:bearer\\s+)?["']?[^\\s"'\`,;]{0,7}$`,
+  'i',
+);
+export function hasOpenAssignmentTail(text: string): boolean {
+  return OPEN_ASSIGNMENT_RE.test(text);
+}
 
 export type Redactor = (text: string) => string;
 

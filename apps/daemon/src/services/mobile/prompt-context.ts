@@ -83,7 +83,9 @@ const SCRATCH_FRAMEWORK_PATTERNS: [re: RegExp, framework: MobileFramework, extra
   [
     /\b(?:ios|swiftui|xcode)\b/i,
     'iOS (Xcode)',
-    ['Include a shared Xcode scheme in `.xcodeproj/xcshareddata/xcschemes/` so `xcodebuild` can discover it cleanly.'],
+    [
+      'Include a shared Xcode scheme in `.xcodeproj/xcshareddata/xcschemes/` so `xcodebuild` can discover it cleanly.',
+    ],
   ],
 ];
 

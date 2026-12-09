@@ -211,7 +211,12 @@ function splitCommandSegments(command: string): string[] {
   }
   segments.push(command.slice(start));
   return segments
-    .map((s) => s.trim().replace(/^\(+|\)+$/g, '').trim())
+    .map((s) =>
+      s
+        .trim()
+        .replace(/^\(+|\)+$/g, '')
+        .trim(),
+    )
     .filter(Boolean);
 }
 

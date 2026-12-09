@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { shellCommand } from '../src/lib/platform';
 import { classifyCommand, classifyTool } from '../src/safety/classify';
 import { createRedactor, redactDeep } from '../src/safety/redact';
 import { createTestApp, type TestApp } from './helpers';
@@ -128,9 +129,9 @@ describe('classifier', () => {
     expect(classifyTool('Read', { file_path: '/work/proj/debug.keystore' }, ROOT).level).toBe(
       'confirm',
     );
-    expect(classifyTool('Read', { file_path: '/outside/android/app/debug.keystore' }, ROOT).level).toBe(
-      'confirm',
-    );
+    expect(
+      classifyTool('Read', { file_path: '/outside/android/app/debug.keystore' }, ROOT).level,
+    ).toBe('confirm');
     expect(classifyTool('Read', { file_path: 'sub/app/debug.keystore' }, ROOT).level).toBe(
       'confirm',
     );
@@ -141,12 +142,12 @@ describe('classifier', () => {
     expect(
       classifyTool('Read', { file_path: '/work/proj/my+app-firebase-adminsdk-1.json' }, ROOT).level,
     ).toBe('confirm');
-    expect(classifyTool('Edit', { file_path: '/work/proj/android/key.properties' }, ROOT).level).toBe(
-      'confirm',
-    );
-    expect(classifyTool('Read', { file_path: '/work/proj/android/app/debug.keystore' }, ROOT).level).toBe(
-      'allow',
-    );
+    expect(
+      classifyTool('Edit', { file_path: '/work/proj/android/key.properties' }, ROOT).level,
+    ).toBe('confirm');
+    expect(
+      classifyTool('Read', { file_path: '/work/proj/android/app/debug.keystore' }, ROOT).level,
+    ).toBe('allow');
     expect(
       classifyTool('Read', { file_path: '/work/proj/apps/mobile/android/app/debug.keystore' }, ROOT)
         .level,
@@ -154,11 +155,12 @@ describe('classifier', () => {
     expect(classifyTool('Read', { file_path: '/work/proj/app/debug.keystore' }, ROOT).level).toBe(
       'allow',
     );
+    expect(classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level).toBe(
+      'allow',
+    );
     expect(
-      classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level,
-    ).toBe('allow');
-    expect(
-      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT).level,
+      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT)
+        .level,
     ).toBe('allow');
   });
 });
@@ -506,12 +508,18 @@ describe('guard hook (end to end through the daemon)', () => {
     t.ctx.runs.sink(runId)({ kind: 'text', text: `found ${secret} in config` });
     expect(seen[0]).toMatchObject({ kind: 'text', text: 'found [REDACTED] in config' });
 
+    // `&&` (not POSIX `;`) so the same script sequences correctly as a shell command on every
+    // platform `shellCommand()` targets: bash understands `;` but cmd.exe (Windows) does not.
+    const sh = shellCommand(
+      `echo leaked=${secret} && echo token=abcdefghijkl123`, // gforge:allow — test fixture, not a secret
+    );
     const term = t.ctx.terminals.create({
       kind: 'shell',
       title: 'x',
       cwd,
-      command: 'sh',
-      args: ['-c', `echo leaked=${secret}; echo token=abcdefghijkl123`], // gforge:allow — test fixture, not a secret
+      command: sh.file,
+      args: sh.args,
+      verbatim: sh.verbatim,
     });
     const end = Date.now() + 5000;
     while (!t.ctx.terminals.get(term.id).scrollback.includes(TOKEN_MARK)) {

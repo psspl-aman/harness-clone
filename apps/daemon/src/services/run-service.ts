@@ -281,7 +281,13 @@ export class RunService {
         const extraServices = result.extraServices ?? [];
         return {
           defs: [
-            { name: 'app', command: result.command, cwd: result.cwd, port: null, exec: result.exec },
+            {
+              name: 'app',
+              command: result.command,
+              cwd: result.cwd,
+              port: null,
+              exec: result.exec,
+            },
             ...extraServices.map((e) => ({
               name: e.name,
               command: e.command,
@@ -698,6 +704,7 @@ export class RunService {
       cwd: opts.cwd ?? p.localPath,
       command: sh.file,
       args: sh.args,
+      verbatim: 'verbatim' in sh ? sh.verbatim : undefined,
       projectId: p.id,
       env: {
         ...this.projectEnv(p.id, kind === 'run' ? 'run' : 'checks'),

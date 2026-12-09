@@ -7,10 +7,25 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { documents, memoryEntries, tasks, testResults } from '../src/db/schema';
 import { newId } from '../src/lib/id';
 import { runProjectChecks } from '../src/services/orchestrator/verify';
-import { createTestApp, GIT_ID, installFakeEngine, tempDir, writeTree, type TestApp } from './helpers';
+import {
+  createTestApp,
+  GIT_ID,
+  installFakeEngine,
+  tempDir,
+  writeTree,
+  type TestApp,
+} from './helpers';
 
+// Matches the `-c core.autocrlf=false -c core.eol=lf` every production git call forces (see
+// git-ops.ts's own `git()` helper) — without it, a worktree this fixture creates and commits into
+// picks up the *host's* autocrlf setting instead, so on a host where that defaults to true, line
+// endings on disk diverge from what production's own git calls (forced to LF) expect, and its
+// isClean()-style checks see a line-ending-only "change" that isn't really there.
 const sh = (cwd: string, ...args: string[]) =>
-  execFileSync('git', [...GIT_ID, ...args], { cwd, encoding: 'utf8' }).trim();
+  execFileSync('git', [...GIT_ID, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
 
 describe('Items 4 & 10 — authoritative checkResults, report separation, and pre-persistence/PR redaction', () => {
   let t: TestApp;
@@ -35,9 +50,27 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
     expect(none.ok).toBe(true);
     expect(none.steps).toEqual([]);
     expect(none.results).toEqual([
-      { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-      { name: 'build', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-      { name: 'test', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
+      {
+        name: 'install',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
+      {
+        name: 'build',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
+      {
+        name: 'test',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
     ]);
 
     const buildFails = await runProjectChecks(dir, {
@@ -46,8 +79,20 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
     });
     expect(buildFails.ok).toBe(false);
     expect(buildFails.results).toEqual([
-      { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-      { name: 'build', status: 'failed', command: 'node -e "process.exit(2)"', exitCode: 2, reason: null },
+      {
+        name: 'install',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
+      {
+        name: 'build',
+        status: 'failed',
+        command: 'node -e "process.exit(2)"',
+        exitCode: 2,
+        reason: null,
+      },
       {
         name: 'test',
         status: 'not_executed',
@@ -137,7 +182,10 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
     // 2) Run orchestrator.test() directly with fake role runner response
     const orch = t.ctx.orchestrator as unknown as {
       runRole: (...args: unknown[]) => Promise<{ runId: string; value: unknown }>;
-      test: (task: typeof tasks.$inferSelect, driver: { controller: AbortController }) => Promise<void>;
+      test: (
+        task: typeof tasks.$inferSelect,
+        driver: { controller: AbortController },
+      ) => Promise<void>;
       writeReport: (
         task: typeof tasks.$inferSelect,
         project: unknown,
@@ -183,9 +231,27 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
     expect(latest.buildPassed).toBe(true);
     // Authoritative Harness checkResults explicitly records not_executed for build/test!
     expect(latest.checkResults).toEqual([
-      { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-      { name: 'build', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-      { name: 'test', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
+      {
+        name: 'install',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
+      {
+        name: 'build',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
+      {
+        name: 'test',
+        status: 'not_executed',
+        command: null,
+        exitCode: null,
+        reason: 'No command configured',
+      },
     ]);
     expect(latest.log).toContain('NOT EXECUTED');
     expect(latest.summary).toContain('Independent checks NOT EXECUTED: build, test');
@@ -201,7 +267,11 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       limitations: ['Needs device testing'],
       manualSteps: [`Run with ${SECRET_VALUE} locally`],
       memory: [
-        { kind: 'decision', title: `Key ${SECRET_VALUE}`, content: `Avoid hardcoding ${SECRET_VALUE}` },
+        {
+          kind: 'decision',
+          title: `Key ${SECRET_VALUE}`,
+          content: `Avoid hardcoding ${SECRET_VALUE}`,
+        },
       ],
     });
 
@@ -219,14 +289,18 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
     expect(persistedDoc.content).toContain('## System-Detected Prerequisites (Harness-Observed)');
     expect(persistedDoc.content).toContain('`android/upload.jks`');
     expect(persistedDoc.content).toContain('`build`, `test`, `run`');
-    expect(persistedDoc.content).toContain('## Suggested Manual Follow-Ups (Documenter-Reported — Unverified Advisory)');
+    expect(persistedDoc.content).toContain(
+      '## Suggested Manual Follow-Ups (Documenter-Reported — Unverified Advisory)',
+    );
 
     const mems = t.ctx.db
       .select()
       .from(memoryEntries)
       .where(eq(memoryEntries.projectId, projectId))
       .all();
-    expect(mems.some((m) => m.content.includes(SECRET_VALUE) || m.title.includes(SECRET_VALUE))).toBe(false);
+    expect(
+      mems.some((m) => m.content.includes(SECRET_VALUE) || m.title.includes(SECRET_VALUE)),
+    ).toBe(false);
   });
 
   it('redacts PR body before github.createPullRequest for both report content and task.description fallback', async () => {
@@ -354,10 +428,7 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
   });
 
   it('keeps buildPassed strictly self-reported, classifies checkResults accurately, redacts test_results + PR title, and fixes multi-service report', async () => {
-    const customApp = await createTestApp(
-      {},
-      { github: { ghCommand: '/nonexistent/gh' } },
-    );
+    const customApp = await createTestApp({}, { github: { ghCommand: '/nonexistent/gh' } });
     try {
       const SECRET_VALUE = 'sk_live_very_secret_test_99887766'; // gforge:allow — fake secret value (redacted by exact-value match, not shape regex)
       customApp.ctx.secrets.set('service.secret', SECRET_VALUE);
@@ -439,7 +510,10 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
 
       const orch = customApp.ctx.orchestrator as unknown as {
         runRole: (...args: unknown[]) => Promise<{ runId: string; value: unknown }>;
-        test: (task: typeof tasks.$inferSelect, driver: { controller: AbortController }) => Promise<void>;
+        test: (
+          task: typeof tasks.$inferSelect,
+          driver: { controller: AbortController },
+        ) => Promise<void>;
         writeReport: (
           task: typeof tasks.$inferSelect,
           project: unknown,
@@ -484,9 +558,27 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       expect(stored.testerPassed).toBe(true);
       expect(stored.passed).toBe(false);
       expect(stored.checkResults).toEqual([
-        { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
-        { name: 'build', status: 'passed', command: 'node -e "process.exit(0)"', exitCode: 0, reason: null },
-        { name: 'test', status: 'failed', command: 'node -e "process.exit(1)"', exitCode: 1, reason: null },
+        {
+          name: 'install',
+          status: 'not_executed',
+          command: null,
+          exitCode: null,
+          reason: 'No command configured',
+        },
+        {
+          name: 'build',
+          status: 'passed',
+          command: 'node -e "process.exit(0)"',
+          exitCode: 0,
+          reason: null,
+        },
+        {
+          name: 'test',
+          status: 'failed',
+          command: 'node -e "process.exit(1)"',
+          exitCode: 1,
+          reason: null,
+        },
       ]);
       expect(classifyTestVerification(stored)).toEqual({
         state: 'failed',
@@ -504,7 +596,11 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
 
       // Fix 4: writeReport() must not flag `run` missing for multi-service project and separates gate/Harness/Tester.
       const taskRow2 = customApp.ctx.db.select().from(tasks).where(eq(tasks.id, taskId)).get()!;
-      const projectRow = customApp.ctx.db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+      const projectRow = customApp.ctx.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .get()!;
       await orch.writeReport(taskRow2, projectRow, {
         summary: 'Summary',
         report: 'Report',
@@ -542,9 +638,21 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       classifyTestVerification({
         passed: false,
         checkResults: [
-          { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
+          {
+            name: 'install',
+            status: 'not_executed',
+            command: null,
+            exitCode: null,
+            reason: 'No command configured',
+          },
           { name: 'build', status: 'failed', command: 'npm run build', exitCode: 2, reason: null },
-          { name: 'test', status: 'not_executed', command: 'npm test', exitCode: null, reason: 'Skipped because build failed' },
+          {
+            name: 'test',
+            status: 'not_executed',
+            command: 'npm test',
+            exitCode: null,
+            reason: 'Skipped because build failed',
+          },
         ],
       }),
     ).toEqual({ state: 'failed', label: 'Failed', unverifiedRequired: [] });
@@ -592,7 +700,13 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       classifyTestVerification({
         passed: true,
         checkResults: [
-          { name: 'install', status: 'not_executed', command: null, exitCode: null, reason: 'No command configured' },
+          {
+            name: 'install',
+            status: 'not_executed',
+            command: null,
+            exitCode: null,
+            reason: 'No command configured',
+          },
           { name: 'build', status: 'passed', command: 'npm run build', exitCode: 0, reason: null },
           { name: 'test', status: 'passed', command: 'npm test', exitCode: 0, reason: null },
         ],
@@ -634,7 +748,10 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       const { projects } = await import('../src/db/schema');
       const orch = customApp.ctx.orchestrator as unknown as {
         runRole: (...args: unknown[]) => Promise<{ runId: string; value: unknown }>;
-        test: (task: typeof tasks.$inferSelect, driver: { controller: AbortController }) => Promise<void>;
+        test: (
+          task: typeof tasks.$inferSelect,
+          driver: { controller: AbortController },
+        ) => Promise<void>;
         writeReport: (
           task: typeof tasks.$inferSelect,
           project: unknown,
@@ -679,19 +796,22 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
           baseBranch: 'main',
         })
         .run();
-      orch.runRole = async () => ({
+      orch.runRole = async (_task, _driver, role) => ({
         runId: null as unknown as string,
-        value: {
-          passed: false,
-          summary: 'Tester observed failing assertions.',
-          total: null,
-          failed: null,
-          skipped: null,
-          buildPassed: null,
-          commands: [],
-          failures: [],
-          testsAdded: [],
-        },
+        value:
+          role === 'reviewer'
+            ? { verdict: 'APPROVE', summary: 'Tests look solid.', comments: [] }
+            : {
+                passed: false,
+                summary: 'Tester observed failing assertions.',
+                total: null,
+                failed: null,
+                skipped: null,
+                buildPassed: null,
+                commands: [],
+                failures: [],
+                testsAdded: [],
+              },
       });
       await orch.test(customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task1)).get()!, {
         controller: new AbortController(),
@@ -699,13 +819,28 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       const stored1 = customApp.ctx.orchestrator.testsOf(task1).at(-1)!;
       expect(stored1.testerPassed).toBe(false);
       expect(stored1.passed).toBe(false);
-      const proj1 = customApp.ctx.db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+      const proj1 = customApp.ctx.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .get()!;
       await orch.writeReport(
         customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task1)).get()!,
         proj1,
-        { summary: 'S', report: 'R', docsUpdated: [], limitations: [], manualSteps: [], memory: [] },
+        {
+          summary: 'S',
+          report: 'R',
+          docsUpdated: [],
+          limitations: [],
+          manualSteps: [],
+          memory: [],
+        },
       );
-      const doc1 = customApp.ctx.db.select().from(documents).where(eq(documents.taskId, task1)).get()!;
+      const doc1 = customApp.ctx.db
+        .select()
+        .from(documents)
+        .where(eq(documents.taskId, task1))
+        .get()!;
       expect(doc1.content).toContain('- Overall verification gate: Failed');
       expect(doc1.content).toContain('- build: FAILED');
       expect(doc1.content).toContain('- Outcome: Reported Failed');
@@ -743,19 +878,22 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
           baseBranch: 'main',
         })
         .run();
-      orch.runRole = async () => ({
+      orch.runRole = async (_task, _driver, role) => ({
         runId: null as unknown as string,
-        value: {
-          passed: true,
-          summary: 'Tester suite green.',
-          total: 2,
-          failed: 0,
-          skipped: 0,
-          buildPassed: true,
-          commands: ['node test'],
-          failures: [],
-          testsAdded: [],
-        },
+        value:
+          role === 'reviewer'
+            ? { verdict: 'APPROVE', summary: 'Tests look solid.', comments: [] }
+            : {
+                passed: true,
+                summary: 'Tester suite green.',
+                total: 2,
+                failed: 0,
+                skipped: 0,
+                buildPassed: true,
+                commands: ['node test'],
+                failures: [],
+                testsAdded: [],
+              },
       });
       await orch.test(customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task2)).get()!, {
         controller: new AbortController(),
@@ -766,9 +904,20 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       await orch.writeReport(
         customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task2)).get()!,
         proj1,
-        { summary: 'S', report: 'R', docsUpdated: [], limitations: [], manualSteps: [], memory: [] },
+        {
+          summary: 'S',
+          report: 'R',
+          docsUpdated: [],
+          limitations: [],
+          manualSteps: [],
+          memory: [],
+        },
       );
-      const doc2 = customApp.ctx.db.select().from(documents).where(eq(documents.taskId, task2)).get()!;
+      const doc2 = customApp.ctx.db
+        .select()
+        .from(documents)
+        .where(eq(documents.taskId, task2))
+        .get()!;
       expect(doc2.content).toContain('- Overall verification gate: Failed');
       expect(doc2.content).toContain('- build: PASSED');
       expect(doc2.content).toContain('- test: PASSED');
@@ -808,9 +957,20 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       await orch.writeReport(
         customApp.ctx.db.select().from(tasks).where(eq(tasks.id, task3)).get()!,
         proj1,
-        { summary: 'S', report: 'R', docsUpdated: [], limitations: [], manualSteps: [], memory: [] },
+        {
+          summary: 'S',
+          report: 'R',
+          docsUpdated: [],
+          limitations: [],
+          manualSteps: [],
+          memory: [],
+        },
       );
-      const doc3 = customApp.ctx.db.select().from(documents).where(eq(documents.taskId, task3)).get()!;
+      const doc3 = customApp.ctx.db
+        .select()
+        .from(documents)
+        .where(eq(documents.taskId, task3))
+        .get()!;
       expect(doc3.content).toContain('- Outcome: Not recorded (legacy test run)');
     } finally {
       await customApp.cleanup();
@@ -839,7 +999,10 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       gh.push = async () => {};
       gh.createPullRequest = async (_repo, opts) => {
         createdPrs.push(opts);
-        return { number: createdPrs.length, url: `https://github.com/acme/app/pull/${createdPrs.length}` };
+        return {
+          number: createdPrs.length,
+          url: `https://github.com/acme/app/pull/${createdPrs.length}`,
+        };
       };
 
       const bareRemote = tempDir('af-manual-pr-remote-');
@@ -941,7 +1104,12 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
           r: {
             verdict: 'APPROVE' | 'CHANGES_REQUESTED';
             summary: string;
-            comments: { file?: string | null; line?: number | null; severity: 'major'; body: string }[];
+            comments: {
+              file?: string | null;
+              line?: number | null;
+              severity: 'major';
+              body: string;
+            }[];
           },
         ) => string;
         pauseFor: (
@@ -958,7 +1126,9 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
       const revId = orch.saveReview(taskId, null, 'agent', {
         verdict: 'CHANGES_REQUESTED',
         summary: `Review summary leaked ${SECRET_VALUE}`,
-        comments: [{ file: 'feature.txt', line: 1, severity: 'major', body: `Fix ${SECRET_VALUE}` }],
+        comments: [
+          { file: 'feature.txt', line: 1, severity: 'major', body: `Fix ${SECRET_VALUE}` },
+        ],
       });
       const revRow = customApp.ctx.db.select().from(reviews).where(eq(reviews.id, revId)).get()!;
       const revComment = customApp.ctx.db
@@ -976,7 +1146,12 @@ describe('Items 4 & 10 — authoritative checkResults, report separation, and pr
         `Auth issue ${SECRET_VALUE}`,
         null,
         `Detail containing ${SECRET_VALUE}`,
-        { role: 'developer', engineId: 'codex', sessionId: null, partial: `Partial with ${SECRET_VALUE}` },
+        {
+          role: 'developer',
+          engineId: 'codex',
+          sessionId: null,
+          partial: `Partial with ${SECRET_VALUE}`,
+        },
       );
       const chk = customApp.ctx.db
         .select()

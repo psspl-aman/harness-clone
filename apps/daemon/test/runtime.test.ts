@@ -647,7 +647,10 @@ describe('command suggestions', () => {
     );
     expect(one).toMatchObject({
       ok: true,
-      data: { run: null, services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }] },
+      data: {
+        run: null,
+        services: [{ name: 'app', command: 'npm run dev', cwd: evil, port: 5173 }],
+      },
     });
     // The evil value survives intact — never interpolated into `run` at all.
     expect(JSON.stringify(one)).not.toContain('cd ');

@@ -6,8 +6,12 @@ import { readGuardToken } from '../lib/guard-header';
 /** Phase 10: the agent guard hook endpoints and your approvals. */
 export function registerSafetyRoutes(app: FastifyInstance, ctx: AppContext): void {
   // Called by the guard hook (authenticated by its per-run token).
-  app.post('/api/safety/check', async (req) => ctx.safety.check(readGuardToken(req.headers), req.body));
-  app.post('/api/safety/wait', async (req) => ctx.safety.wait(readGuardToken(req.headers), req.body));
+  app.post('/api/safety/check', async (req) =>
+    ctx.safety.check(readGuardToken(req.headers), req.body),
+  );
+  app.post('/api/safety/wait', async (req) =>
+    ctx.safety.wait(readGuardToken(req.headers), req.body),
+  );
   // The UI.
   app.get('/api/safety/approvals', async () => ctx.safety.approvals());
   app.post('/api/safety/approvals/:id', async (req, reply) => {

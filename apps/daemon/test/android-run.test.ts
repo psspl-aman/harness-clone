@@ -17,6 +17,8 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   let repo: string;
   let sdk: string;
   const path = process.env.PATH;
+  const androidHomeEnv = process.env.ANDROID_HOME;
+  const androidSdkRootEnv = process.env.ANDROID_SDK_ROOT;
 
   const until = async (fn: () => boolean | Promise<boolean>, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -58,6 +60,12 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     sdk = join(root, 'sdk');
     const bin = join(root, 'bin');
     process.env.PATH = `${bin}${delimiter}${path}`;
+    // `MobileService`/`android.ts` resolve adb/aapt2 from the daemon's own live `process.env`
+    // (never from `createTestApp`'s config), so the fake SDK must be set here directly. A real
+    // ANDROID_SDK_ROOT (set on Android CI runners) is cleared so it can't resolve a real adb
+    // ahead of — or instead of — the fake one this test installs.
+    process.env.ANDROID_HOME = sdk;
+    delete process.env.ANDROID_SDK_ROOT;
     t = await createTestApp({ ANDROID_HOME: sdk }, { orchestrator: { autoStart: false } });
     const res = await t.app.inject({
       method: 'POST',
@@ -79,6 +87,10 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   });
   afterEach(async () => {
     process.env.PATH = path;
+    if (androidHomeEnv === undefined) delete process.env.ANDROID_HOME;
+    else process.env.ANDROID_HOME = androidHomeEnv;
+    if (androidSdkRootEnv === undefined) delete process.env.ANDROID_SDK_ROOT;
+    else process.env.ANDROID_SDK_ROOT = androidSdkRootEnv;
     await t.cleanup();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
@@ -181,9 +193,7 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
       return errs.length === 1;
     });
     const errs = (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json();
-    expect(errs).toMatchObject([
-      { source: 'run', matcher: 'mobile-install', status: 'open' },
-    ]);
+    expect(errs).toMatchObject([{ source: 'run', matcher: 'mobile-install', status: 'open' }]);
   });
 
   it('refuses to start without a checked-in Gradle wrapper, never inventing a bare gradle command', async () => {
@@ -222,7 +232,11 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     fakeGradlewBuildsApk(0);
     const adbLog = join(root, 'adb.log');
     fakeBin(join(sdk, 'platform-tools'), 'adb', `echo "$*" >> "${adbLog}"`);
-    const r = await start({ id: 'x; touch /tmp/pwned-android-device-id; echo', name: 'Evil', kind: 'android' });
+    const r = await start({
+      id: 'x; touch /tmp/pwned-android-device-id; echo',
+      name: 'Evil',
+      kind: 'android',
+    });
     expect(r.statusCode).toBe(400);
     const fs = await import('node:fs/promises');
     expect(

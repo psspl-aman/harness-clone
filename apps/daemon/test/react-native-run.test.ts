@@ -20,13 +20,6 @@ describe.skipIf(process.platform === 'win32')('running React Native / Expo on a 
   const androidSdkRoot = process.env.ANDROID_SDK_ROOT;
   const home = process.env.HOME;
 
-  const until = async (fn: () => boolean | Promise<boolean>, ms = 10_000) => {
-    const end = Date.now() + ms;
-    while (!(await fn())) {
-      if (Date.now() > end) throw new Error('timed out');
-      await new Promise((r) => setTimeout(r, 30));
-    }
-  };
   const start = (device: Record<string, unknown>) =>
     t.app.inject({
       method: 'POST',
@@ -188,11 +181,9 @@ describe.skipIf(process.platform === 'win32')('running React Native / Expo on a 
     // HTTP 400 alone doesn't prove the id never reached a command line — give gradlew a side
     // effect and confirm it never ran.
     const marker = join(repo, 'gradlew-ran');
-    writeFileSync(
-      join(repo, 'android', 'gradlew'),
-      `#!/bin/sh\ntouch "${marker}"\nexit 0\n`,
-      { mode: 0o755 },
-    );
+    writeFileSync(join(repo, 'android', 'gradlew'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, {
+      mode: 0o755,
+    });
     await t.ctx.projects.runOnboarding(projectId);
     const r = await start({
       id: 'x; touch /tmp/pwned-rn-device-id; echo',
@@ -444,7 +435,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
         .services.find((s: { name: string }) => s.name === 'app').terminalId;
 
       await until(
-        () => t.ctx.terminals.list({ projectId }).find((term) => term.id === appTermId)?.status === 'exited',
+        () =>
+          t.ctx.terminals.list({ projectId }).find((term) => term.id === appTermId)?.status ===
+          'exited',
       );
       expect(t.ctx.runner.status(projectId).services.find((s) => s.name === 'app')?.status).toBe(
         'starting',
@@ -547,7 +540,10 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     const r = await start(device);
     expect(r.statusCode).toBe(200);
     await until(() => t.ctx.runner.status(projectId).status === 'crashed');
-    await until(async () => (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json().length >= 1);
+    await until(
+      async () =>
+        (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json().length >= 1,
+    );
     await new Promise((res) => setTimeout(res, 150));
 
     const final = t.ctx.runner.status(projectId);
@@ -631,9 +627,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     expect(stop.json().services.every((s: { status: string }) => s.status === 'stopped')).toBe(
       true,
     );
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
+    expect((await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json()).toHaveLength(
+      0,
+    );
 
     // Metro's real process is confirmed gone (not just its status field) before trying again.
     await until(async () => !(await portInUse(METRO_PORT)));
@@ -650,9 +646,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     );
 
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
+    expect((await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json()).toHaveLength(
+      0,
+    );
   });
 
   it('does not revert to running or crashed when stopped while afterBuild is still in flight', async () => {
@@ -819,12 +815,7 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     fakeBin(
       join(root, 'bin'),
       'adb',
-      [
-        `echo "$*" >> "${adbLog}"`,
-        'case "$*" in',
-        '  *"--remove"*) exit 1 ;;',
-        'esac',
-      ].join('\n'),
+      [`echo "$*" >> "${adbLog}"`, 'case "$*" in', '  *"--remove"*) exit 1 ;;', 'esac'].join('\n'),
     );
     fakeMetro('ok');
 
@@ -872,36 +863,32 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     });
   });
 
-  it(
-    'only removes the ADB reverse mapping once across repeated /run/stop calls',
-    async () => {
-      writeBareReactNative();
-      await t.ctx.projects.runOnboarding(projectId);
-      await clearInstall();
-      fakeGradlewBuildsApk(0, 300);
-      fakeBin(join(root, 'bin'), 'aapt2', BADGING_SCRIPT);
-      const adbLog = join(root, 'adb.log');
-      fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
-      fakeMetro('ok');
+  it('only removes the ADB reverse mapping once across repeated /run/stop calls', async () => {
+    writeBareReactNative();
+    await t.ctx.projects.runOnboarding(projectId);
+    await clearInstall();
+    fakeGradlewBuildsApk(0, 300);
+    fakeBin(join(root, 'bin'), 'aapt2', BADGING_SCRIPT);
+    const adbLog = join(root, 'adb.log');
+    fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
+    fakeMetro('ok');
 
-      await start(device);
-      await until(() => t.ctx.runner.status(projectId).status === 'running');
+    await start(device);
+    await until(() => t.ctx.runner.status(projectId).status === 'running');
 
-      // The first `/run/stop` clears the already-exited `app` service and removes the ADB
-      // reverse mapping once; repeat `/run/stop` calls hit the "nothing live" no-op path, and
-      // cleanup idempotency ensures the mapping is never removed more than once.
-      await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-      await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-      await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    // The first `/run/stop` clears the already-exited `app` service and removes the ADB
+    // reverse mapping once; repeat `/run/stop` calls hit the "nothing live" no-op path, and
+    // cleanup idempotency ensures the mapping is never removed more than once.
+    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
 
-      const calls = (await readFile(adbLog, 'utf8')).trim().split('\n');
-      const removals = calls.filter(
-        (c) => c === `-s emulator-5554 reverse --remove tcp:${METRO_PORT}`,
-      );
-      expect(removals).toHaveLength(1);
-    },
-    30_000,
-  );
+    const calls = (await readFile(adbLog, 'utf8')).trim().split('\n');
+    const removals = calls.filter(
+      (c) => c === `-s emulator-5554 reverse --remove tcp:${METRO_PORT}`,
+    );
+    expect(removals).toHaveLength(1);
+  }, 30_000);
 
   it('archiving an already-stopped project does not remove the mapping again', async () => {
     writeBareReactNative();
@@ -965,9 +952,7 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     fakeBin(join(root, 'bin'), 'npx', `exec node "${script}" "$@"`);
   };
 
-  it(
-    'stopping/archiving an old project never removes a newer project’s mapping on the same reused device',
-    async () => {
+  it('stopping/archiving an old project never removes a newer project’s mapping on the same reused device', async () => {
     writeBareReactNative();
     await t.ctx.projects.runOnboarding(projectId);
     await clearInstall();
@@ -1043,24 +1028,31 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     });
     await until(() => t.ctx.runner.status(projectIdB).status === 'running');
     expect(
-      (await readFile(adbLog, 'utf8')).trim().split('\n').filter((c) => c === removalLine),
+      (await readFile(adbLog, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter((c) => c === removalLine),
     ).toHaveLength(0);
 
     // Stopping, then archiving, the OLD project (A) must not touch B's live mapping.
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/archive` });
     expect(
-      (await readFile(adbLog, 'utf8')).trim().split('\n').filter((c) => c === removalLine),
+      (await readFile(adbLog, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter((c) => c === removalLine),
     ).toHaveLength(0);
 
     // Project B's own mapping is still correctly removed when IT stops.
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectIdB}/run/stop` });
     expect(
-      (await readFile(adbLog, 'utf8')).trim().split('\n').filter((c) => c === removalLine),
+      (await readFile(adbLog, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter((c) => c === removalLine),
     ).toHaveLength(1);
-    },
-    30_000,
-  );
+  }, 30_000);
 
   const writePrebuiltExpo = (extraDeps: Record<string, string> = {}) => {
     writeFileSync(
@@ -1124,18 +1116,18 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     expect(stop.json().services.every((s: { status: string }) => s.status === 'stopped')).toBe(
       true,
     );
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
+    expect((await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json()).toHaveLength(
+      0,
+    );
 
     await until(async () => !(await portInUse(METRO_PORT)));
     const second = await start(device);
     expect(second.statusCode).toBe(200);
     await until(() => t.ctx.runner.status(projectId).status === 'running');
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
+    expect((await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json()).toHaveLength(
+      0,
+    );
   });
 
   it('passes --dev-client when the prebuilt Expo project depends on expo-dev-client', async () => {
@@ -1152,9 +1144,9 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
     // Stop before the test ends — otherwise Metro's still-pending readiness check can resolve
     // after afterEach() has already torn down the app/DB, throwing an unhandled rejection.
     await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
+    expect((await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json()).toHaveLength(
+      0,
+    );
   });
 
   it('never gives a managed Expo project a device Metro service (refused before Metro is ever considered)', async () => {
@@ -1183,155 +1175,155 @@ describe.skipIf(process.platform === 'win32')('React Native Android — Metro in
   it.skipIf(process.platform !== 'darwin')(
     'runs a bare React Native iOS Simulator build with Metro and without ADB reverse',
     async () => {
-    writeBareReactNative();
-    mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
-    mkdirSync(join(repo, 'ios', 'App.xcworkspace'), { recursive: true });
-    mkdirSync(join(repo, 'ios', 'Pods'), { recursive: true });
-    writeFileSync(join(repo, 'ios', 'Podfile'), 'platform :ios, "15.0"\n');
-    writeFileSync(join(repo, 'ios', 'Pods', 'Manifest.lock'), 'PODS:\n');
-    writeFileSync(
-      join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
-      'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
-    );
-    await t.ctx.projects.runOnboarding(projectId);
-    await clearInstall();
+      writeBareReactNative();
+      mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
+      mkdirSync(join(repo, 'ios', 'App.xcworkspace'), { recursive: true });
+      mkdirSync(join(repo, 'ios', 'Pods'), { recursive: true });
+      writeFileSync(join(repo, 'ios', 'Podfile'), 'platform :ios, "15.0"\n');
+      writeFileSync(join(repo, 'ios', 'Pods', 'Manifest.lock'), 'PODS:\n');
+      writeFileSync(
+        join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
+        'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
+      );
+      await t.ctx.projects.runOnboarding(projectId);
+      await clearInstall();
 
-    const adbLog = join(root, 'adb.log');
-    fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
-    const simctlLog = join(root, 'simctl.log');
-    const simJson = JSON.stringify({
-      devices: {
-        'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
-          { udid: simDevice.id, name: simDevice.name, state: 'Shutdown', isAvailable: true },
-        ],
-      },
-    });
-    fakeBin(
-      join(root, 'bin'),
-      'xcrun',
-      [
-        `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
-        `echo "$*" >> "${simctlLog}"`,
-      ].join('\n'),
-    );
-    const derivedApp = join(
-      repo,
-      'ios',
-      'build',
-      'DerivedData',
-      'Build',
-      'Products',
-      'Debug-iphonesimulator',
-      'App.app',
-    );
-    fakeBin(
-      join(root, 'bin'),
-      'xcodebuild',
-      [
-        'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
-        `mkdir -p "${derivedApp}"`,
-        `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.rnapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
-        'exit 0',
-      ].join('\n'),
-    );
-    fakeMetro('ok');
+      const adbLog = join(root, 'adb.log');
+      fakeBin(join(root, 'bin'), 'adb', `echo "$*" >> "${adbLog}"`);
+      const simctlLog = join(root, 'simctl.log');
+      const simJson = JSON.stringify({
+        devices: {
+          'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+            { udid: simDevice.id, name: simDevice.name, state: 'Shutdown', isAvailable: true },
+          ],
+        },
+      });
+      fakeBin(
+        join(root, 'bin'),
+        'xcrun',
+        [
+          `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
+          `echo "$*" >> "${simctlLog}"`,
+        ].join('\n'),
+      );
+      const derivedApp = join(
+        repo,
+        'ios',
+        'build',
+        'DerivedData',
+        'Build',
+        'Products',
+        'Debug-iphonesimulator',
+        'App.app',
+      );
+      fakeBin(
+        join(root, 'bin'),
+        'xcodebuild',
+        [
+          'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
+          `mkdir -p "${derivedApp}"`,
+          `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.rnapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
+          'exit 0',
+        ].join('\n'),
+      );
+      fakeMetro('ok');
 
-    const r = await start(simDevice);
-    expect(r.statusCode).toBe(200);
-    expect(r.json().services.map((s: { name: string }) => s.name)).toEqual(['app', 'metro']);
-    expect(r.json().services[0].command).toContain('-workspace');
-    expect(r.json().services[1].command).toContain('react-native start');
-    expect(r.json().services[1].cwd).toBe(repo);
+      const r = await start(simDevice);
+      expect(r.statusCode).toBe(200);
+      expect(r.json().services.map((s: { name: string }) => s.name)).toEqual(['app', 'metro']);
+      expect(r.json().services[0].command).toContain('-workspace');
+      expect(r.json().services[1].command).toContain('react-native start');
+      expect(r.json().services[1].cwd).toBe(repo);
 
-    await until(() => t.ctx.runner.status(projectId).status === 'running');
-    const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
-    expect(calls.some((c) => c.includes(`simctl boot ${simDevice.id}`))).toBe(true);
-    expect(calls.some((c) => c.includes(`simctl install ${simDevice.id}`))).toBe(true);
-    expect(calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.rnapp`))).toBe(
-      true,
-    );
-    expect(existsSync(adbLog)).toBe(false);
+      await until(() => t.ctx.runner.status(projectId).status === 'running');
+      const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
+      expect(calls.some((c) => c.includes(`simctl boot ${simDevice.id}`))).toBe(true);
+      expect(calls.some((c) => c.includes(`simctl install ${simDevice.id}`))).toBe(true);
+      expect(calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.rnapp`))).toBe(
+        true,
+      );
+      expect(existsSync(adbLog)).toBe(false);
 
-    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-    expect(existsSync(adbLog)).toBe(false);
-    expect(
-      (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
-    ).toHaveLength(0);
-  },
+      await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+      expect(existsSync(adbLog)).toBe(false);
+      expect(
+        (await t.app.inject({ url: `/api/projects/${projectId}/errors` })).json(),
+      ).toHaveLength(0);
+    },
   );
 
   it.skipIf(process.platform !== 'darwin')(
     'runs a prebuilt Expo iOS Simulator build with Expo CLI Metro and blocks physical iOS and managed Expo',
     async () => {
-    // 1) Physical iOS stays explicitly blocked
-    writePrebuiltExpo();
-    await t.ctx.projects.runOnboarding(projectId);
-    await clearInstall();
-    const physicalRes = await start({
-      id: '00008110-001122334455',
-      name: 'My iPhone',
-      kind: 'ios-physical',
-    });
-    expect(physicalRes.statusCode).toBe(400);
-    expect(physicalRes.json().error.message).toContain('Physical iOS devices aren’t supported');
+      // 1) Physical iOS stays explicitly blocked
+      writePrebuiltExpo();
+      await t.ctx.projects.runOnboarding(projectId);
+      await clearInstall();
+      const physicalRes = await start({
+        id: '00008110-001122334455',
+        name: 'My iPhone',
+        kind: 'ios-physical',
+      });
+      expect(physicalRes.statusCode).toBe(400);
+      expect(physicalRes.json().error.message).toContain('Physical iOS devices aren’t supported');
 
-    // 2) Prebuilt Expo with ios/ compiles & launches on iOS Simulator
-    mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
-    writeFileSync(
-      join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
-      'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
-    );
-    await t.ctx.projects.runOnboarding(projectId);
-    await clearInstall();
+      // 2) Prebuilt Expo with ios/ compiles & launches on iOS Simulator
+      mkdirSync(join(repo, 'ios', 'App.xcodeproj'), { recursive: true });
+      writeFileSync(
+        join(repo, 'ios', 'App.xcodeproj', 'project.pbxproj'),
+        'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n',
+      );
+      await t.ctx.projects.runOnboarding(projectId);
+      await clearInstall();
 
-    const simJson = JSON.stringify({
-      devices: {
-        'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
-          { udid: simDevice.id, name: simDevice.name, state: 'Booted', isAvailable: true },
-        ],
-      },
-    });
-    const simctlLog = join(root, 'simctl-expo.log');
-    fakeBin(
-      join(root, 'bin'),
-      'xcrun',
-      [
-        `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
-        `echo "$*" >> "${simctlLog}"`,
-      ].join('\n'),
-    );
-    const derivedApp = join(
-      repo,
-      'ios',
-      'build',
-      'DerivedData',
-      'Build',
-      'Products',
-      'Debug-iphonesimulator',
-      'App.app',
-    );
-    fakeBin(
-      join(root, 'bin'),
-      'xcodebuild',
-      [
-        'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
-        `mkdir -p "${derivedApp}"`,
-        `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.expoapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
-        'exit 0',
-      ].join('\n'),
-    );
-    fakeMetro('ok');
+      const simJson = JSON.stringify({
+        devices: {
+          'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
+            { udid: simDevice.id, name: simDevice.name, state: 'Booted', isAvailable: true },
+          ],
+        },
+      });
+      const simctlLog = join(root, 'simctl-expo.log');
+      fakeBin(
+        join(root, 'bin'),
+        'xcrun',
+        [
+          `if [ "$2" = "list" ]; then echo '${simJson.replace(/'/g, "'\\''")}'; exit 0; fi`,
+          `echo "$*" >> "${simctlLog}"`,
+        ].join('\n'),
+      );
+      const derivedApp = join(
+        repo,
+        'ios',
+        'build',
+        'DerivedData',
+        'Build',
+        'Products',
+        'Debug-iphonesimulator',
+        'App.app',
+      );
+      fakeBin(
+        join(root, 'bin'),
+        'xcodebuild',
+        [
+          'if [ "$1" = "-list" ]; then echo \'{"project":{"schemes":["App"],"configurations":["Debug"]}}\'; exit 0; fi',
+          `mkdir -p "${derivedApp}"`,
+          `echo '<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>CFBundleIdentifier</key><string>com.example.expoapp</string></dict></plist>' > "${join(derivedApp, 'Info.plist')}"`,
+          'exit 0',
+        ].join('\n'),
+      );
+      fakeMetro('ok');
 
-    const expoRes = await start(simDevice);
-    expect(expoRes.statusCode).toBe(200);
-    expect(expoRes.json().services[1].command).toContain('expo start');
-    await until(() => t.ctx.runner.status(projectId).status === 'running');
-    const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
-    expect(calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.expoapp`))).toBe(
-      true,
-    );
-    await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
-  },
+      const expoRes = await start(simDevice);
+      expect(expoRes.statusCode).toBe(200);
+      expect(expoRes.json().services[1].command).toContain('expo start');
+      await until(() => t.ctx.runner.status(projectId).status === 'running');
+      const calls = (await readFile(simctlLog, 'utf8')).trim().split('\n');
+      expect(
+        calls.some((c) => c.includes(`simctl launch ${simDevice.id} com.example.expoapp`)),
+      ).toBe(true);
+      await t.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/stop` });
+    },
   );
 
   it('resolveNativeIosModule refuses non-macOS hosts and managed Expo without ios/', async () => {

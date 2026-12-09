@@ -15,7 +15,12 @@ import { which } from '../../engines/binary';
 import { badRequest, AppError } from '../../http/errors';
 import { shellCommand } from '../../lib/platform';
 import { parseDevices, parseEmulators } from './flutter';
-import { bootSimulator, listPhysicalDevices, listSimulators, screenshot as iosScreenshot } from './ios';
+import {
+  bootSimulator,
+  listPhysicalDevices,
+  listSimulators,
+  screenshot as iosScreenshot,
+} from './ios';
 
 /** Android key codes for the mirrored screen's hardware buttons. */
 const KEYCODES: Record<AndroidKey, number> = {
@@ -135,7 +140,12 @@ export class MobileService {
       execFile(
         sh.file,
         sh.args,
-        { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+        {
+          timeout: timeoutMs,
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: sh.verbatim,
+        },
         (err, stdout, stderr) => {
           const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
           done({ code, stdout: String(stdout), stderr: String(stderr) });
@@ -149,15 +159,10 @@ export class MobileService {
     const bin = await this.emulator();
     if (!bin) return [];
     return new Promise((done) => {
-      execFile(
-        bin,
-        ['-list-avds'],
-        { timeout: 15_000, windowsHide: true },
-        (err, stdout) => {
-          if (err) return done([]);
-          done(parseEmulatorAvds(String(stdout)));
-        },
-      );
+      execFile(bin, ['-list-avds'], { timeout: 15_000, windowsHide: true }, (err, stdout) => {
+        if (err) return done([]);
+        done(parseEmulatorAvds(String(stdout)));
+      });
     });
   }
 
@@ -295,6 +300,7 @@ export class MobileService {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: sh.verbatim,
     });
     let output = '';
     child.stdout?.on('data', (d: Buffer) => (output += d.toString()));

@@ -59,10 +59,9 @@ describe('Item 5 — command-aware Flutter & CocoaPods dependency staleness dete
     expect([...installEcosystems('cd ios && pod install')]).toEqual(['cocoapods']);
     expect([...installEcosystems('cd ios && bundle exec pod install')]).toEqual(['cocoapods']);
 
-    expect([...installEcosystems('corepack pnpm install && (cd ios && bundle exec pod install)')].sort()).toEqual([
-      'cocoapods',
-      'node',
-    ]);
+    expect(
+      [...installEcosystems('corepack pnpm install && (cd ios && bundle exec pod install)')].sort(),
+    ).toEqual(['cocoapods', 'node']);
 
     // Non-install commands never trigger installs.
     expect(installEcosystems('yarn test').size).toBe(0);
@@ -80,9 +79,13 @@ describe('Item 5 — command-aware Flutter & CocoaPods dependency staleness dete
     expect(installEcosystems('yarn --cwd "my app" build').size).toBe(0);
     expect(installEcosystems("yarn --cwd 'my app' test").size).toBe(0);
     expect([...installEcosystems("yarn --cwd 'my app'")]).toEqual(['node']);
-    expect([
-      ...installEcosystems('pnpm --dir "apps/my web" install && (cd "ios app" && bundle exec pod install)'),
-    ].sort()).toEqual(['cocoapods', 'node']);
+    expect(
+      [
+        ...installEcosystems(
+          'pnpm --dir "apps/my web" install && (cd "ios app" && bundle exec pod install)',
+        ),
+      ].sort(),
+    ).toEqual(['cocoapods', 'node']);
   });
 
   it('handles quoted paths and escaped spaces accurately across ecosystems without triggering false installs', () => {
@@ -205,14 +208,24 @@ describe('Item 5 — command-aware Flutter & CocoaPods dependency staleness dete
     // Compound command triggers if either Node or CocoaPods is stale, and skips when both are fresh.
     writeFileSync(join(dir, 'package.json'), '{}');
     expect(
-      needsInstall(dir, [], 'corepack pnpm install && (cd ios && bundle exec pod install)', 'darwin'),
+      needsInstall(
+        dir,
+        [],
+        'corepack pnpm install && (cd ios && bundle exec pod install)',
+        'darwin',
+      ),
     ).toBe(true);
     mkdirSync(join(dir, 'node_modules'));
     writeFileSync(join(dir, 'node_modules', '.modules.yaml'), '{}');
     age(join(dir, 'package.json'), 60);
     age(join(dir, 'node_modules', '.modules.yaml'), 30);
     expect(
-      needsInstall(dir, [], 'corepack pnpm install && (cd ios && bundle exec pod install)', 'darwin'),
+      needsInstall(
+        dir,
+        [],
+        'corepack pnpm install && (cd ios && bundle exec pod install)',
+        'darwin',
+      ),
     ).toBe(false);
   });
 });

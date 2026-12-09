@@ -3,6 +3,7 @@ import { execa } from 'execa';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { identityConfig, isSecretFile } from '../git';
+import { isWindows } from '../../lib/platform';
 
 const MAX_PATCH = 400_000;
 
@@ -164,10 +165,41 @@ export async function diff(dir: string, from: string, to = 'HEAD'): Promise<Task
   };
 }
 
-export async function removeWorktree(repo: string, path: string): Promise<void> {
-  if (existsSync(path))
-    await git(repo, ['worktree', 'remove', '--force', path], { allowFail: true });
+export interface RemoveWorktreeResult {
+  ok: boolean;
+  /** Set only when removal failed (even after retries) and the path still exists. */
+  error?: string;
+}
+
+/** Bounded retry budget for `removeWorktree`'s Windows-only transient-lock retry. */
+const REMOVE_WORKTREE_RETRIES = 4;
+const REMOVE_WORKTREE_RETRY_DELAY_MS = 150;
+
+/**
+ * Removes a task worktree. On Windows, a just-killed child process (see `cli-adapter.ts`'s
+ * `killWindowsProcessTree`) can hold a file handle inside it open for a brief moment after the
+ * OS reports it as exited, which makes `git worktree remove` fail with a transient "in use"
+ * error; this retries a few times with a short backoff before giving up — bounded, not
+ * indefinite, and only on Windows (a POSIX failure here is essentially never transient).
+ * Unlike before, a failure that survives the retries (or any POSIX failure) is now returned
+ * instead of silently swallowed, so a caller can log it rather than falsely believe cleanup
+ * succeeded while the worktree is still on disk.
+ */
+export async function removeWorktree(repo: string, path: string): Promise<RemoveWorktreeResult> {
+  let last: { code: number; err: string; out: string } | null = null;
+  if (existsSync(path)) {
+    const attempts = isWindows ? REMOVE_WORKTREE_RETRIES : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      last = await git(repo, ['worktree', 'remove', '--force', path], { allowFail: true });
+      if (last.code === 0 || !existsSync(path)) break;
+      if (attempt < attempts - 1)
+        await new Promise((r) => setTimeout(r, REMOVE_WORKTREE_RETRY_DELAY_MS * (attempt + 1)));
+    }
+  }
   await git(repo, ['worktree', 'prune'], { allowFail: true });
+  if (existsSync(path))
+    return { ok: false, error: last ? last.err || last.out || `exit ${last.code}` : 'unknown' };
+  return { ok: true };
 }
 
 export async function deleteBranch(repo: string, branch: string): Promise<void> {

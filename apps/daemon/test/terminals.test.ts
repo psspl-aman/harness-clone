@@ -1,5 +1,5 @@
 import type { AnyAppEvent } from '@ai-harness/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestApp, type TestApp } from './helpers';
 
 let t: TestApp;
@@ -176,5 +176,157 @@ describe('TerminalService', () => {
         args: [],
       }),
     ).toThrow();
+  });
+});
+
+/**
+ * Drives `TerminalService`'s private redaction carry-buffer pipeline (`ingest`/`maybeFlushCarry`/
+ * `forceFlushCarry`) directly, through a synthetic session rather than a real spawned process —
+ * sidesteps node-pty's own Windows flakiness under vitest (see the `skipIf` above) and the
+ * platform-dependent timing of a real shell, while exercising the exact mechanism the Windows CI
+ * run showed leaking `token=abcdefghijkl123` raw: a `key=` prefix released by the 200ms idle
+ * flush before its value chunk arrived, each half innocuous redacted on its own.
+ */
+describe('redaction carry buffer (dangling credential assignment)', () => {
+  // Mirrors terminals.ts's own REDACT_CARRY_IDLE_MS / REDACT_DANGLING_MAX_MS: not exported,
+  // since only this test needs to know them, to advance fake timers past them precisely.
+  const IDLE_MS = 200;
+  const MAX_DANGLE_MS = 2000;
+
+  interface SyntheticSession {
+    info: { id: string };
+    proc: null;
+    scrollback: string;
+    pending: string;
+    flushTimer: unknown;
+    redactCarry: string;
+    carryTimer: unknown;
+    carryDanglingSince: number | null;
+  }
+  const session = (): SyntheticSession => ({
+    info: { id: 'synthetic' },
+    proc: null,
+    scrollback: '',
+    pending: '',
+    flushTimer: null,
+    redactCarry: '',
+    carryTimer: null,
+    carryDanglingSince: null,
+  });
+  const svc = () =>
+    t.ctx.terminals as unknown as {
+      ingest(s: SyntheticSession, chunk: string): void;
+      forceFlushCarry(s: SyntheticSession): void;
+    };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  // A short carry (under the 512-byte window) is never committed by `ingest` alone — only once
+  // it's flushed (idle timeout or process exit) does it reach `scrollback`. Each test below drives
+  // that explicitly, matching how `proc.onExit` always ends a real session.
+
+  it('redacts a key split from its value by more than the idle flush (the CI failure)', () => {
+    const s = session();
+    svc().ingest(s, 'token=');
+    vi.advanceTimersByTime(IDLE_MS + 50); // past the idle flush — still dangling, so held, not released
+    svc().ingest(s, 'abcdefghijkl123\n');
+    svc().forceFlushCarry(s); // simulate the session ending, same as proc.onExit
+    expect(s.scrollback).toContain('token=[REDACTED]');
+    expect(s.scrollback).not.toContain('abcdefghijkl123');
+  });
+
+  it('redacts api_key= split across chunks with no delay (no regression vs. before this fix)', () => {
+    const s = session();
+    svc().ingest(s, 'api_key=');
+    svc().ingest(s, 'zzzzzzzzzzzzzzzz\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('api_key=[REDACTED]');
+    expect(s.scrollback).not.toContain('zzzzzzzzzzzzzzzz');
+  });
+
+  it('redacts key and value arriving together in one chunk', () => {
+    const s = session();
+    svc().ingest(s, 'password=hunter2hunter2\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('password=[REDACTED]');
+  });
+
+  it('redacts a known secret split across chunks', () => {
+    t.ctx.secrets.set('test:dangle-split', 'sup3r-s3cret-split-value');
+    const s = session();
+    svc().ingest(s, 'leaked=sup3r-s3cret-sp');
+    svc().ingest(s, 'lit-value\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('leaked=[REDACTED]');
+    expect(s.scrollback).not.toContain('sup3r-s3cret-split-value');
+  });
+
+  // Previously a known, documented gap (`it.fails`): `ASSIGNMENT` / `OPEN_ASSIGNMENT_RE` reject a
+  // key directly adjacent to a preceding alphanumeric character, to avoid treating `mypassword=`
+  // as a `password=` match — but a CSI sequence whose final byte happens to be a letter
+  // (`\x1b[?25h`, "show cursor") sits directly against a following key with zero separator in
+  // real shell output, defeating that same lookbehind for a real key. `redact.ts`'s `KEY_BOUNDARY`
+  // now also recognizes "immediately preceded by a complete ANSI/CSI/OSC control sequence" as a
+  // valid boundary, so this is a normal passing test.
+  it('redacts a key directly glued to a preceding CSI sequence (the exact Windows CI bytes)', () => {
+    const s = session();
+    svc().ingest(s, '\x1b[?25htoken=');
+    vi.advanceTimersByTime(IDLE_MS + 50); // past the idle flush — still dangling, so held
+    svc().ingest(s, 'abcdefghijkl123\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('\x1b[?25htoken=[REDACTED]');
+    expect(s.scrollback).not.toContain('abcdefghijkl123');
+  });
+
+  it('redacts a key directly glued to a preceding OSC title-set sequence', () => {
+    const s = session();
+    svc().ingest(s, '\x1b]0;cmd.exe\x07token=');
+    vi.advanceTimersByTime(IDLE_MS + 50);
+    svc().ingest(s, 'abcdefghijkl123\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('\x1b]0;cmd.exe\x07token=[REDACTED]');
+    expect(s.scrollback).not.toContain('abcdefghijkl123');
+  });
+
+  it('redacts a dangling key preceded by control-sequence noise split across chunks', () => {
+    const s = session();
+    // Mirrors the Windows CI log shape byte-for-byte: a prior redacted line, cmd.exe's OSC
+    // window-title sequence, the CSI "show cursor" sequence glued directly to the key with zero
+    // separator, split across two `ingest()` calls right in the middle of the CSI sequence itself
+    // (`\x1b[?25` ends chunk 1, `h` begins chunk 2) — the carry buffer reassembles it before the
+    // idle-flush decision is made, so the split doesn't matter.
+    svc().ingest(s, 'leaked=[REDACTED]\r\n\x1b]0;cmd.exe\x07\x1b[?25');
+    svc().ingest(s, 'htoken=');
+    vi.advanceTimersByTime(IDLE_MS + 50);
+    svc().ingest(s, 'abcdefghijkl123\n');
+    svc().forceFlushCarry(s);
+    expect(s.scrollback).toContain('\x1b[?25htoken=[REDACTED]');
+    expect(s.scrollback).not.toContain('abcdefghijkl123');
+  });
+
+  it('still flushes a dangling key eventually if no value ever arrives (bounded, not held forever)', () => {
+    const s = session();
+    svc().ingest(s, 'token=');
+    vi.advanceTimersByTime(MAX_DANGLE_MS + IDLE_MS + 50); // cascades through repeated re-arms
+    expect(s.scrollback).toBe('token='); // nothing to redact — no value ever arrived
+    expect(s.redactCarry).toBe('');
+  });
+
+  it('commits held-back output through a final redaction pass on simulated process exit', () => {
+    const s = session();
+    svc().ingest(s, 'token=abcdefghijkl123\n'); // key and value arrive together
+    expect(s.scrollback).toBe(''); // still only in carry — nothing committed yet
+    svc().forceFlushCarry(s); // the same call proc.onExit makes when nothing more is ever coming
+    expect(s.scrollback).toContain('token=[REDACTED]');
+    expect(s.scrollback).not.toContain('abcdefghijkl123');
+    expect(s.redactCarry).toBe('');
+  });
+
+  it('leaves ordinary non-sensitive output unredacted, flushed at the normal idle timing', () => {
+    const s = session();
+    svc().ingest(s, 'hello world\n');
+    vi.advanceTimersByTime(IDLE_MS + 50); // not dangling, so the normal 200ms idle flush applies
+    expect(s.scrollback).toBe('hello world\n');
   });
 });

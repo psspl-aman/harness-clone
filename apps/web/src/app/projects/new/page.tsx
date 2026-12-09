@@ -861,9 +861,9 @@ function Wizard({ mode }: { mode: Mode }) {
               >
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                 <span>
-                  {unsupported} mobile orchestration is not currently supported. Harness can
-                  inspect the project, but native mobile build, install and run workflows are
-                  unavailable. You can still create the project with this stack.
+                  {unsupported} mobile orchestration is not currently supported. Harness can inspect
+                  the project, but native mobile build, install and run workflows are unavailable.
+                  You can still create the project with this stack.
                 </span>
               </div>
             )

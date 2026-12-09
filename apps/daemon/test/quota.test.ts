@@ -1,5 +1,4 @@
 import type { PlannerTask } from '@ai-harness/shared';
-import { rmSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkpoints, projectSettings, tasks as tasksTable, usageRecords } from '../src/db/schema';
@@ -12,7 +11,7 @@ import {
   type FakeCli,
   type FakeResponse,
 } from './fake-cli';
-import { createTestApp, tempDir, type TestApp } from './helpers';
+import { createTestApp, rmProjectRoot, tempDir, type TestApp } from './helpers';
 import { join } from 'node:path';
 
 let t: TestApp;
@@ -75,7 +74,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await t.cleanup();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmProjectRoot(root);
 });
 
 async function start() {
@@ -121,58 +120,61 @@ async function passingTest() {
 describe('auto-pause and auto-resume', () => {
   // Windows: the quota-pause/resume pipeline spawns engine CLIs through cmd.exe shims and exceeds
   // the test budget under parallel forks (cold-start cost). The daemon runs it fine. Runs on POSIX.
-  it.skipIf(process.platform === 'win32')('saves a checkpoint and resumes the same CLI session when the window resets', async () => {
-    const resetSec = Math.ceil(Date.now() / 1000) + 2;
-    agent.setResponses([
-      ...base(),
-      {
-        match: '-p',
-        stdinIncludes: '# Role: Developer',
-        stdout: claudeLimitStream(resetSec),
-        exitCode: 1,
-        once: true,
-      },
-      {
-        match: '-p --output-format stream-json --verbose --resume',
-        stdinIncludes: 'You were interrupted',
-        stdout: claudeStream('Finished after the reset.'),
-        writeFiles: { 'a.txt': 'a' },
-      },
-      ...rest(),
-    ]);
-    const id = await start();
-    expect(get(id)).toMatchObject({
-      status: 'PAUSED_QUOTA',
-      pipeline: { resumeAt: resetSec * 1000 },
-    });
-    const [cp] = t.ctx.db.select().from(checkpoints).where(eq(checkpoints.taskId, id)).all();
-    expect(cp).toMatchObject({
-      taskStatus: 'IN_DEVELOPMENT',
-      role: 'developer',
-      engineId: 'claude-code',
-      sessionId: '11111111-2222-3333-4444-555555555555',
-      lastCompletedStep: 'QUEUED',
-    });
-    expect(cp!.notes).toContain('Started on the task');
-    expect(
-      (await t.app.inject({ method: 'GET', url: `/api/tasks/${id}/checkpoints` })).json(),
-    ).toHaveLength(1);
-    // The global "paused" banner lists it with its resume time.
-    expect((await t.app.inject({ method: 'GET', url: '/api/tasks/paused' })).json()).toEqual([
-      expect.objectContaining({ id, status: 'PAUSED_QUOTA', resumeAt: resetSec * 1000 }),
-    ]);
+  it.skipIf(process.platform === 'win32')(
+    'saves a checkpoint and resumes the same CLI session when the window resets',
+    async () => {
+      const resetSec = Math.ceil(Date.now() / 1000) + 2;
+      agent.setResponses([
+        ...base(),
+        {
+          match: '-p',
+          stdinIncludes: '# Role: Developer',
+          stdout: claudeLimitStream(resetSec),
+          exitCode: 1,
+          once: true,
+        },
+        {
+          match: '-p --output-format stream-json --verbose --resume',
+          stdinIncludes: 'You were interrupted',
+          stdout: claudeStream('Finished after the reset.'),
+          writeFiles: { 'a.txt': 'a' },
+        },
+        ...rest(),
+      ]);
+      const id = await start();
+      expect(get(id)).toMatchObject({
+        status: 'PAUSED_QUOTA',
+        pipeline: { resumeAt: resetSec * 1000 },
+      });
+      const [cp] = t.ctx.db.select().from(checkpoints).where(eq(checkpoints.taskId, id)).all();
+      expect(cp).toMatchObject({
+        taskStatus: 'IN_DEVELOPMENT',
+        role: 'developer',
+        engineId: 'claude-code',
+        sessionId: '11111111-2222-3333-4444-555555555555',
+        lastCompletedStep: 'QUEUED',
+      });
+      expect(cp!.notes).toContain('Started on the task');
+      expect(
+        (await t.app.inject({ method: 'GET', url: `/api/tasks/${id}/checkpoints` })).json(),
+      ).toHaveLength(1);
+      // The global "paused" banner lists it with its resume time.
+      expect((await t.app.inject({ method: 'GET', url: '/api/tasks/paused' })).json()).toEqual([
+        expect.objectContaining({ id, status: 'PAUSED_QUOTA', resumeAt: resetSec * 1000 }),
+      ]);
 
-    await until(() => get(id).status !== 'PAUSED_QUOTA'); // the scheduler resumes on its own
-    await t.ctx.orchestrator.idle();
-    expect(get(id).status).toBe('DONE');
-    expect(t.ctx.tasks.history(id).map((h) => h.reason)).toContain(
-      'Usage window renewed — resuming',
-    );
-    const resumed = agent.calls().find((c) => c.stdin.includes('You were interrupted'))!;
-    expect(resumed.args).toEqual(
-      expect.arrayContaining(['--resume', '11111111-2222-3333-4444-555555555555']),
-    );
-  });
+      await until(() => get(id).status !== 'PAUSED_QUOTA'); // the scheduler resumes on its own
+      await t.ctx.orchestrator.idle();
+      expect(get(id).status).toBe('DONE');
+      expect(t.ctx.tasks.history(id).map((h) => h.reason)).toContain(
+        'Usage window renewed — resuming',
+      );
+      const resumed = agent.calls().find((c) => c.stdin.includes('You were interrupted'))!;
+      expect(resumed.args).toEqual(
+        expect.arrayContaining(['--resume', '11111111-2222-3333-4444-555555555555']),
+      );
+    },
+  );
 
   it('probes with exponential backoff when the error has no reset time', async () => {
     agent.setResponses([

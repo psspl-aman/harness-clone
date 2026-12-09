@@ -422,10 +422,9 @@ describe.skipIf(process.platform !== 'darwin')('iOS runner primitives', () => {
       fakeBin(
         bin,
         'xcrun',
-        [
-          `if [ "$2" = "list" ]; then echo '${sims}'; exit 0; fi`,
-          `echo "$*" >> "${log}"`,
-        ].join('\n'),
+        [`if [ "$2" = "list" ]; then echo '${sims}'; exit 0; fi`, `echo "$*" >> "${log}"`].join(
+          '\n',
+        ),
       );
       process.env.PATH = `${bin}${delimiter}${path}`;
 

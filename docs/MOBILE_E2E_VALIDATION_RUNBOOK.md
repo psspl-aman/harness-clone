@@ -24,6 +24,7 @@ This runbook defines the live real-LLM and device/simulator acceptance validatio
 **Goal:** Validate end-to-end orchestration, independent verification reporting, redaction, and device preview/run on an existing mobile codebase.
 
 ### Procedure
+
 1. Attach an existing mobile repository (Flutter, Android Gradle, React Native Bare, Expo Prebuilt, or iOS Xcode).
 2. Inspect **Overview** after onboarding finishes and verify:
    - `onboardingReport.mobileProjects` identifies the correct framework, `projectType`, and target platforms.
@@ -47,6 +48,7 @@ This runbook defines the live real-LLM and device/simulator acceptance validatio
 **Goal:** Validate scratch/rebuild planning, post-task re-onboarding, secret protection, and honest reporting from an empty repository.
 
 ### Procedure
+
 1. Create a new **Scratch** (or **Rebuild**) mobile project with explicit `stackPreferences` (e.g., `Flutter`, `React Native Bare`, `Expo`, `Android + Jetpack Compose`, or `SwiftUI iOS`), keeping a second **Web** control scratch project (`Next.js`) alongside it.
 2. Generate the initial plan and verify **Item 6**:
    - The mobile project's Planner/Developer prompts include framework-appropriate guidance before Task 1 scaffolds files on disk.
@@ -83,6 +85,7 @@ Execute manually on macOS with Xcode + CocoaPods + iOS Simulator installed for *
 ## 5. Converting Validation Failures Into Regressions
 
 Whenever Track A, Track B, or the Item 7 live gate exposes a defect:
+
 1. Reproduce the failure minimally (capturing git state, command line, redacted output, or filesystem layout).
 2. Add a deterministic Vitest unit/integration regression test under `apps/daemon/test/` mocking only external binaries/LLM CLIs (never hitting live LLMs or CI hardware).
 3. Fix the root cause cleanly without breaking shared orchestration contracts, run `pnpm -r typecheck` and affected Vitest suites, then re-run the affected live step to confirm closure.

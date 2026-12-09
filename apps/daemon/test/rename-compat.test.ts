@@ -22,7 +22,11 @@ describe('rename compatibility', () => {
 
   describe('config', () => {
     it('prefers AI_HARNESS_* and reports nothing deprecated', () => {
-      const c = loadConfig({ AI_HARNESS_HOME: dir, AI_HARNESS_PORT: '5000', AGENTFORGE_PORT: '6000' });
+      const c = loadConfig({
+        AI_HARNESS_HOME: dir,
+        AI_HARNESS_PORT: '5000',
+        AGENTFORGE_PORT: '6000',
+      });
       expect(c.port).toBe(5000);
       expect(c.home).toBe(dir);
       expect(c.dbPath).toBe(join(dir, 'ai-harness.db'));

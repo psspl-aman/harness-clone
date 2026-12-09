@@ -111,65 +111,68 @@ afterEach(async () => {
 
 // Windows: a multi-task pipeline that spawns many engine CLIs through cmd.exe shims exceeds the
 // test budget (each spawn carries cmd.exe cold-start cost). The daemon runs it fine. Runs on POSIX.
-it.skipIf(process.platform === 'win32')('opens a pull request per task and stacks dependent work on unmerged branches', async () => {
-  const res = await t.app.inject({
-    method: 'POST',
-    url: '/api/projects',
-    payload: {
-      mode: 'scratch',
-      name: 'Shop',
-      location: { kind: 'local', parentDir: root, folderName: 'shop' },
-    },
-  });
-  const { id: projectId, localPath } = res.json();
-  await t.ctx.projects.runOnboarding(projectId);
-  mkdirSync(join(root, 'remotes/octo'), { recursive: true });
-  execFileSync('git', ['clone', '-q', '--bare', localPath, join(root, 'remotes/octo/shop.git')]);
-  t.ctx.db
-    .update(projects)
-    .set({ source: 'github', githubRepo: 'octo/shop' })
-    .where(eq(projects.id, projectId))
-    .run();
+it.skipIf(process.platform === 'win32')(
+  'opens a pull request per task and stacks dependent work on unmerged branches',
+  async () => {
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: {
+        mode: 'scratch',
+        name: 'Shop',
+        location: { kind: 'local', parentDir: root, folderName: 'shop' },
+      },
+    });
+    const { id: projectId, localPath } = res.json();
+    await t.ctx.projects.runOnboarding(projectId);
+    mkdirSync(join(root, 'remotes/octo'), { recursive: true });
+    execFileSync('git', ['clone', '-q', '--bare', localPath, join(root, 'remotes/octo/shop.git')]);
+    t.ctx.db
+      .update(projects)
+      .set({ source: 'github', githubRepo: 'octo/shop' })
+      .where(eq(projects.id, projectId))
+      .run();
 
-  const plan = t.ctx.tasks.createPlan(projectId, null, {
-    goal: 'g',
-    scope: '',
-    outOfScope: '',
-    architectureNotes: '',
-    risks: [],
-    assumptions: [],
-  });
-  const [a, b] = t.ctx.tasks.createFromPlanner(projectId, plan.id, null, [
-    pt('T1', 'Feature A'),
-    pt('T2', 'Feature B', ['T1']),
-  ]);
-  await t.app.inject({ method: 'POST', url: `/api/plans/${plan.id}/approve`, payload: {} });
-  await t.ctx.orchestrator.idle();
+    const plan = t.ctx.tasks.createPlan(projectId, null, {
+      goal: 'g',
+      scope: '',
+      outOfScope: '',
+      architectureNotes: '',
+      risks: [],
+      assumptions: [],
+    });
+    const [a, b] = t.ctx.tasks.createFromPlanner(projectId, plan.id, null, [
+      pt('T1', 'Feature A'),
+      pt('T2', 'Feature B', ['T1']),
+    ]);
+    await t.app.inject({ method: 'POST', url: `/api/plans/${plan.id}/approve`, payload: {} });
+    await t.ctx.orchestrator.idle();
 
-  expect(t.ctx.tasks.get(a!.id)).toMatchObject({
-    status: 'DONE',
-    pipeline: { pullRequestUrl: 'https://github.com/octo/shop/pull/1' },
-  });
-  expect(t.ctx.tasks.get(b!.id)).toMatchObject({
-    status: 'DONE',
-    pipeline: { pullRequestUrl: 'https://github.com/octo/shop/pull/2' },
-  });
-  expect(pulls[0]).toMatchObject({
-    base: 'main',
-    head: 'af/sho-1-feature-a',
-    title: 'SHO-1: Feature A',
-  });
-  expect(pulls[0]!.body).toContain('# SHO-1: Feature A');
-  const remoteBranches = execFileSync('git', ['branch', '--list'], {
-    cwd: join(root, 'remotes/octo/shop.git'),
-    encoding: 'utf8',
-  });
-  expect(remoteBranches).toContain('af/sho-1-feature-a');
-  expect(remoteBranches).toContain('af/sho-2-feature-b');
-  // Nothing was merged locally: main is untouched in PR mode.
-  expect(
-    execFileSync('git', ['log', '--oneline', 'main'], { cwd: localPath, encoding: 'utf8' })
-      .trim()
-      .split('\n'),
-  ).toHaveLength(1);
-});
+    expect(t.ctx.tasks.get(a!.id)).toMatchObject({
+      status: 'DONE',
+      pipeline: { pullRequestUrl: 'https://github.com/octo/shop/pull/1' },
+    });
+    expect(t.ctx.tasks.get(b!.id)).toMatchObject({
+      status: 'DONE',
+      pipeline: { pullRequestUrl: 'https://github.com/octo/shop/pull/2' },
+    });
+    expect(pulls[0]).toMatchObject({
+      base: 'main',
+      head: 'af/sho-1-feature-a',
+      title: 'SHO-1: Feature A',
+    });
+    expect(pulls[0]!.body).toContain('# SHO-1: Feature A');
+    const remoteBranches = execFileSync('git', ['branch', '--list'], {
+      cwd: join(root, 'remotes/octo/shop.git'),
+      encoding: 'utf8',
+    });
+    expect(remoteBranches).toContain('af/sho-1-feature-a');
+    expect(remoteBranches).toContain('af/sho-2-feature-b');
+    // Nothing was merged locally: main is untouched in PR mode.
+    expect(
+      execFileSync('git', ['log', '--oneline', 'main'], { cwd: localPath, encoding: 'utf8' })
+        .trim()
+        .split('\n'),
+    ).toHaveLength(1);
+  },
+);

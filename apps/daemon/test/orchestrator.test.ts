@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentRuns, documents, memoryEntries, reviewComments, testResults } from '../src/db/schema';
+import * as gitops from '../src/services/orchestrator/git-ops';
 import {
   claudeLimitStream,
   claudeStream,
@@ -14,7 +15,14 @@ import {
   type FakeResponse,
 } from './fake-cli';
 import { HandoffService } from '../src/services/handoff';
-import { createTestApp, GIT_ID, installFakeEngine, tempDir, type TestApp } from './helpers';
+import {
+  createTestApp,
+  GIT_ID,
+  installFakeEngine,
+  rmProjectRoot,
+  tempDir,
+  type TestApp,
+} from './helpers';
 
 let t: TestApp;
 let root: string;
@@ -128,7 +136,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await t.cleanup();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmProjectRoot(root);
 });
 
 function plan(...items: PlannerTask[]) {
@@ -959,6 +967,42 @@ describe('pipeline: merging', () => {
     expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('renamed');
   });
 
+  it('retry() on a task awaiting merge review keeps idle()/stop() waiting for the merge to finish', async () => {
+    await t.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      payload: { pipeline: { requireHumanReviewBeforeMerge: true } },
+    });
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+    expect(task(id)).toMatchObject({
+      status: 'NEEDS_HUMAN',
+      pipeline: { awaitingMergeReview: true },
+    });
+
+    // retry() on an awaitingMergeReview task runs the merge outside any driver's tracked
+    // promise (see orchestrator.ts) — delay it to prove idle() now waits for it instead of
+    // returning the moment it's kicked off (which would let a caller tear down the project
+    // directory while the merge's git subprocess is still running in it).
+    const real = gitops.removeWorktree;
+    const spy = vi.spyOn(gitops, 'removeWorktree').mockImplementation(async (...args) => {
+      await new Promise((r) => setTimeout(r, 150));
+      return real(...args);
+    });
+    try {
+      await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/retry` });
+      // Still mid-merge right after the HTTP call returns — retry() doesn't block on it itself.
+      expect(task(id).status).toBe('NEEDS_HUMAN');
+      await t.ctx.orchestrator.idle();
+      expect(task(id).status).toBe('DONE');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('never merges over uncommitted work in your checkout', async () => {
     script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
     // One file the task also writes, one it doesn't.
@@ -1024,6 +1068,31 @@ describe('pipeline: merging', () => {
     expect(git(repo, 'show', 'main:src/a.txt')).toBe('a');
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('my-experiment');
     expect(readFileSync(join(repo, 'scratch.txt'), 'utf8')).toBe('mine');
+  });
+
+  it('logs a worktree cleanup failure after merging, without masking the task’s own success', async () => {
+    const warn = vi.spyOn(t.app.log, 'warn');
+    const removeWorktree = vi
+      .spyOn(gitops, 'removeWorktree')
+      .mockResolvedValueOnce({ ok: false, error: 'simulated: resource busy or locked' });
+    try {
+      script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+      const { planId, tasks } = plan(pt('T1', 'A'));
+      await approveAll(planId);
+      await t.ctx.orchestrator.idle();
+      const id = tasks[0]!.id;
+      // The task still reports success even though cleanup of its worktree failed.
+      expect(task(id).status).toBe('DONE');
+      expect(git(repo, 'show', 'main:src/a.txt')).toBe('a');
+      expect(removeWorktree).toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ error: 'simulated: resource busy or locked' }),
+        expect.stringContaining('worktree removal failed'),
+      );
+    } finally {
+      removeWorktree.mockRestore();
+      warn.mockRestore();
+    }
   });
 });
 
