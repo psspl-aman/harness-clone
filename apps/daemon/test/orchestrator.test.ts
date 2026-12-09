@@ -15,7 +15,14 @@ import {
   type FakeResponse,
 } from './fake-cli';
 import { HandoffService } from '../src/services/handoff';
-import { createTestApp, GIT_ID, installFakeEngine, tempDir, type TestApp } from './helpers';
+import {
+  createTestApp,
+  GIT_ID,
+  installFakeEngine,
+  rmProjectRoot,
+  tempDir,
+  type TestApp,
+} from './helpers';
 
 let t: TestApp;
 let root: string;
@@ -129,7 +136,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await t.cleanup();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmProjectRoot(root);
 });
 
 function plan(...items: PlannerTask[]) {
@@ -958,6 +965,42 @@ describe('pipeline: merging', () => {
     await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/approve-merge` });
     expect(task(id).status).toBe('DONE');
     expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('renamed');
+  });
+
+  it('retry() on a task awaiting merge review keeps idle()/stop() waiting for the merge to finish', async () => {
+    await t.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      payload: { pipeline: { requireHumanReviewBeforeMerge: true } },
+    });
+    script(developer('SA-1', { 'src/a.txt': 'a' }), reviewer(), tester(), documenter());
+    const { planId, tasks } = plan(pt('T1', 'A'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    const id = tasks[0]!.id;
+    expect(task(id)).toMatchObject({
+      status: 'NEEDS_HUMAN',
+      pipeline: { awaitingMergeReview: true },
+    });
+
+    // retry() on an awaitingMergeReview task runs the merge outside any driver's tracked
+    // promise (see orchestrator.ts) — delay it to prove idle() now waits for it instead of
+    // returning the moment it's kicked off (which would let a caller tear down the project
+    // directory while the merge's git subprocess is still running in it).
+    const real = gitops.removeWorktree;
+    const spy = vi.spyOn(gitops, 'removeWorktree').mockImplementation(async (...args) => {
+      await new Promise((r) => setTimeout(r, 150));
+      return real(...args);
+    });
+    try {
+      await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/retry` });
+      // Still mid-merge right after the HTTP call returns — retry() doesn't block on it itself.
+      expect(task(id).status).toBe('NEEDS_HUMAN');
+      await t.ctx.orchestrator.idle();
+      expect(task(id).status).toBe('DONE');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('never merges over uncommitted work in your checkout', async () => {

@@ -1,5 +1,4 @@
 import type { PlannerTask } from '@ai-harness/shared';
-import { rmSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkpoints, projectSettings, tasks as tasksTable, usageRecords } from '../src/db/schema';
@@ -12,7 +11,7 @@ import {
   type FakeCli,
   type FakeResponse,
 } from './fake-cli';
-import { createTestApp, tempDir, type TestApp } from './helpers';
+import { createTestApp, rmProjectRoot, tempDir, type TestApp } from './helpers';
 import { join } from 'node:path';
 
 let t: TestApp;
@@ -75,7 +74,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await t.cleanup();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmProjectRoot(root);
 });
 
 async function start() {

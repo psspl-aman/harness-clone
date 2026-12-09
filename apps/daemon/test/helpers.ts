@@ -3,7 +3,28 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildApp, type BuildOptions, type BuiltApp } from '../src/app';
 import { loadConfig } from '../src/config';
+import { isWindows } from '../src/lib/platform';
 import { makeFakeCli, type FakeCli, type FakeResponse } from './fake-cli';
+
+/**
+ * Removes a directory tree a test is done with. `mergeIntoWorking` (git-ops.ts) runs `git
+ * merge` directly in a project's own checkout whenever its working branch is checked out there
+ * rather than in a worktree — the common case for these fixtures — so a project root a test
+ * just finished with can have had several real `git` child processes exit in it moments
+ * earlier. On Windows, a just-exited process can hold an OS-level handle on files in its cwd
+ * for a short time after Node sees it as exited; `rmSync`'s own retry budget covers a single
+ * brief lock, but a test that ran several merges back-to-back against the same directory can
+ * still outrun it, so Windows gets a longer, bounded budget here. POSIX doesn't have this
+ * lag, so it keeps a single attempt.
+ */
+export function rmProjectRoot(path: string): void {
+  rmSync(path, {
+    recursive: true,
+    force: true,
+    maxRetries: isWindows ? 20 : 10,
+    retryDelay: isWindows ? 150 : 50,
+  });
+}
 
 export interface TestApp extends BuiltApp {
   home: string;

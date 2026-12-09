@@ -149,6 +149,13 @@ export interface OrchestratorDeps {
 export class Orchestrator {
   private readonly drivers = new Map<string, Driver>();
   private readonly mergeLocks = new Map<string, Promise<unknown>>();
+  /**
+   * `finalize()` calls kicked off outside a task's own driver (currently only `retry()`'s
+   * merge-review retry, below) — not in `drivers`, so `idle()` and `stop()` would otherwise
+   * return while one is still mid-merge, racing shutdown/cleanup against a live `git` child
+   * process in the project's own working copy.
+   */
+  private readonly pendingFinalizes = new Set<Promise<unknown>>();
   private ticking: Promise<void> | null = null;
   private tickAgain = false;
   private timer: NodeJS.Timeout | null = null;
@@ -230,6 +237,7 @@ export class Orchestrator {
     if (this.debounce) clearTimeout(this.debounce);
     for (const d of this.drivers.values()) d.controller.abort();
     await Promise.allSettled([...this.drivers.values()].map((d) => d.promise));
+    await Promise.allSettled([...this.pendingFinalizes]);
     await this.ticking;
   }
 
@@ -344,10 +352,13 @@ export class Orchestrator {
     const end = Date.now() + timeoutMs;
     for (;;) {
       await this.tick();
-      if (!this.drivers.size) return;
+      if (!this.drivers.size && !this.pendingFinalizes.size) return;
       if (Date.now() > end) throw new Error('orchestrator did not become idle');
       await Promise.race([
-        Promise.allSettled([...this.drivers.values()].map((d) => d.promise)),
+        Promise.allSettled([
+          ...[...this.drivers.values()].map((d) => d.promise),
+          ...this.pendingFinalizes,
+        ]),
         new Promise((r) => setTimeout(r, 200)),
       ]);
     }
@@ -1182,9 +1193,14 @@ export class Orchestrator {
     if (t.status !== 'FAILED' && t.status !== 'NEEDS_HUMAN')
       throw conflict(`${t.key} can only be retried when failed or waiting for you`);
     if (t.pipelineState.awaitingMergeReview) {
-      void this.finalize(taskId).catch((err: Error) =>
+      // Not tracked in `drivers` (no driver is running for this task), so track it here
+      // instead — otherwise `idle()`/`stop()` would return while this merge is still in
+      // flight, racing shutdown/cleanup against a live `git` child process.
+      const p = this.finalize(taskId).catch((err: Error) =>
         this.d.log.error({ err, taskId }, 'merge retry failed'),
       );
+      this.pendingFinalizes.add(p);
+      void p.finally(() => this.pendingFinalizes.delete(p));
       return;
     }
     const to: TaskStatus =
