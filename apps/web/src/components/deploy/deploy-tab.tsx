@@ -1027,11 +1027,28 @@ const STATUS = {
 function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverviewDto }) {
   const showTerminal = useWorkspaceUi((s) => s.showTerminal);
   const [logOf, setLogOf] = useState<DeploymentDto | null>(null);
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState<DeploymentDto['status'] | 'all'>('all');
+  const [target, setTarget] = useState<DeployTarget | 'all'>('all');
   const cancel = useMutation({
     mutationFn: (id: string) => api.deploy.cancel(projectId, id),
     onError: (e) => toast.error('Could not cancel', { description: errMsg(e) }),
   });
   const live = data.deployments.find((d) => d.status === 'success' && d.url);
+  const term = search.trim().toLowerCase();
+  const filtered = data.deployments.filter(
+    (d) =>
+      (status === 'all' || d.status === status) &&
+      (target === 'all' || d.target === target) &&
+      (!term ||
+        [d.branch, d.commit, d.commitMessage].some((value) => value?.toLowerCase().includes(term))),
+  );
+  const hasFilters = search !== '' || status !== 'all' || target !== 'all';
+  const clearFilters = () => {
+    setSearch('');
+    setStatus('all');
+    setTarget('all');
+  };
 
   return (
     <Card className="gap-3 shadow-xs">
@@ -1048,12 +1065,67 @@ function HistoryCard({ projectId, data }: { projectId: string; data: DeployOverv
           </a>
         )}
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        {data.deployments.length > 0 && (
+          <>
+            <div
+              role="search"
+              aria-label="Deployment history filters"
+              className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_160px]"
+            >
+              <Input
+                type="search"
+                aria-label="Search deployment history"
+                placeholder="Branch, commit or message…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <Select value={status} onValueChange={(value) => setStatus(value as typeof status)}>
+                <SelectTrigger className="w-full" aria-label="Deployment status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  {(Object.keys(STATUS) as DeploymentDto['status'][]).map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {value === 'success' ? 'Successful' : STATUS[value].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={target} onValueChange={(value) => setTarget(value as typeof target)}>
+                <SelectTrigger className="w-full" aria-label="Deployment target">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All targets</SelectItem>
+                  {(Object.keys(TARGETS) as DeployTarget[]).map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {TARGETS[value].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex min-h-8 items-center justify-between gap-2">
+              <p className="text-muted-foreground text-xs" role="status">
+                Showing {filtered.length} of {data.deployments.length} recent deployments
+              </p>
+              {hasFilters && (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              )}
+            </div>
+          </>
+        )}
         {data.deployments.length === 0 ? (
           <p className="text-muted-foreground text-sm">No deploys yet.</p>
+        ) : filtered.length === 0 ? (
+          <p className="text-muted-foreground py-4 text-sm">No deployments match your filters.</p>
         ) : (
           <ul className="divide-y" data-testid="deployments">
-            {data.deployments.map((d) => {
+            {filtered.map((d) => {
               const s = STATUS[d.status];
               const took =
                 d.finishedAt && d.finishedAt > d.startedAt

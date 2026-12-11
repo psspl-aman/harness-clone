@@ -234,6 +234,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Choose whether to run tests and the build first.',
           'Press Deploy for a manual deploy. Turn on Auto deploy to ship whenever the chosen branch gets new commits.',
           'Every deploy keeps its log, and the live URL when it’s found.',
+          'Search recent deployments by branch, commit or message, filter by status and target, and use Clear filters to show them all again.',
         ],
         tips: [
           'The project’s CI/CD files are kept working: agents update them when a change affects building or deploying, and a task that leaves one invalid goes back for a fix.',
