@@ -129,7 +129,8 @@ export async function findDebugApk(
     // Only ever a debug build — `buildCommand` always invokes assembleDebug, never a flavor
     // or release variant it would have to guess, so a release apk sitting here from an
     // earlier build is never picked up.
-    const apks = (await findApks(outDir)).filter((p) => /debug/i.test(p));
+    // A project or module directory named "debug" does not make a release APK a debug build.
+    const apks = (await findApks(outDir)).filter((p) => /debug/i.test(relative(outDir, p)));
     if (apks.length === 1) return { ok: true, value: apks[0]! };
     if (apks.length > 1)
       return {

@@ -92,7 +92,7 @@ describe.skipIf(process.platform === 'win32')('resolveGradleWrapper / buildComma
   });
 });
 
-describe.skipIf(process.platform === 'win32')('findDebugApk', () => {
+describe('findDebugApk', () => {
   let dir: string;
   beforeEach(() => {
     dir = tempDir('af-apk-');
@@ -108,6 +108,36 @@ describe.skipIf(process.platform === 'win32')('findDebugApk', () => {
     writeFileSync(join(releaseDir, 'app-release.apk'), 'ignored');
     const r = await findDebugApk(dir, app({ path: 'app' }));
     expect(r).toEqual({ ok: true, value: join(outDir, 'app-debug.apk') });
+  });
+
+  it.each(['.', join('mobile', 'debug-client')])(
+    'ignores debug in project and module folder names when selecting an APK (module %s)',
+    async (modulePath) => {
+      const project = join(dir, 'Debugger project');
+      const out = join(project, modulePath, 'app', 'build', 'outputs', 'apk');
+      const debug = join(out, 'debug', 'app-debug.apk');
+      const release = join(out, 'release', 'app-release.apk');
+      mkdirSync(join(out, 'debug'), { recursive: true });
+      mkdirSync(join(out, 'release'), { recursive: true });
+      writeFileSync(debug, 'debug');
+      writeFileSync(release, 'release');
+
+      expect(await findDebugApk(project, app({ path: modulePath }))).toEqual({
+        ok: true,
+        value: debug,
+      });
+    },
+  );
+
+  it('does not select a release APK when only the project folder contains debug', async () => {
+    const project = join(dir, 'debug-app');
+    const out = join(project, 'app', 'build', 'outputs', 'apk', 'release');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'app-release.apk'), 'release');
+
+    const result = await findDebugApk(project, app({ path: '.' }));
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error: string }).error).toContain('no debug .apk was found');
   });
 
   it('errors with no apk found after a build', async () => {
