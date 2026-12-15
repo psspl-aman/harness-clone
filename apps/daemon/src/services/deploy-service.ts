@@ -24,7 +24,12 @@ import type { EventBus } from '../events/bus';
 import { badRequest, conflict, notFound } from '../http/errors';
 import { newId } from '../lib/id';
 import { shellCommand } from '../lib/platform';
-import { detectPipelines, pickPipeline, pipelineBranch } from './deploy-pipelines';
+import {
+  detectPipelines,
+  detectPipelinesAtCommit,
+  pickPipeline,
+  pipelineBranch,
+} from './deploy-pipelines';
 import type { ErrorService } from './errors/error-service';
 import { stripAnsi } from './errors/matchers';
 import type { GithubService } from './github';
@@ -49,9 +54,13 @@ export interface DeployBins {
   vercel: string;
   firebase: string;
 }
-/** Per-deploy details the command needs: the SSH key file, and the shell it runs in. */
+/** Per-deploy files, source commit, and shell details used to build the command. */
 export interface DeployCtx {
   keyFile?: string | null;
+  /** SSH uploads are archived here before connecting to the server. */
+  archiveFile?: string | null;
+  /** Pipeline pushes use the commit whose YAML was validated. */
+  commit?: string | null;
   /** A saved SSH password / key passphrase, answered by the askpass helper (see `askpassEnv`). */
   askpass?: boolean;
   windows?: boolean;
@@ -212,8 +221,9 @@ function sshStep(c: DeployConfig, ctx: DeployCtx): string {
     return `git push ${c.gitRemote || 'origin'} HEAD:refs/heads/${branch} && ${ssh} ${remoteArg(remote, win)}`;
   }
   const excludes = UPLOAD_EXCLUDES.map((e) => `--exclude=${e}`).join(' ');
+  const archive = `"${ctx.archiveFile ?? '<upload archive>'}"`;
   const remote = `mkdir -p ${path} && tar -xzf - -C ${path}${after ? ` && cd ${path} && ${after}` : ''}`;
-  return `tar -czf - ${excludes} -C "${c.dir?.trim() || '.'}" . | ${ssh} ${remoteArg(remote, win)}`;
+  return `tar -czf ${archive} ${excludes} -C "${c.dir?.trim() || '.'}" . && ${ssh} ${remoteArg(remote, win)} < ${archive}`;
 }
 
 /** The deploy step itself. */
@@ -229,7 +239,7 @@ export function deployStep(c: DeployConfig, bins: DeployBins, ctx: DeployCtx = {
       return sshStep(c, ctx);
     case 'pipeline':
       if (!c.gitBranch) throw badRequest('Pick the branch the pipeline runs on');
-      return `git push ${c.gitRemote || 'origin'} HEAD:refs/heads/${c.gitBranch}`;
+      return `git push ${c.gitRemote || 'origin'} ${ctx.commit || 'HEAD'}:refs/heads/${c.gitBranch}`;
     case 'custom':
       if (!c.command?.trim()) throw badRequest('Enter the deploy command');
       return c.command.trim();
@@ -271,6 +281,9 @@ interface Active {
   cancelled: boolean;
   /** A private key written for this deploy; removed when it ends. */
   keyFile: string | null;
+  archiveFile: string | null;
+  /** The workflow and push destination selected when this deployment started. */
+  pipeline: { file: PipelineFileDto; branch: string; repo: string | null } | null;
   /** Pipeline deploys: pushed, now following the CI run. */
   following: boolean;
 }
@@ -337,6 +350,16 @@ export class DeployService {
     if (this.timer) clearInterval(this.timer);
     for (const t of this.soon.values()) clearTimeout(t);
     this.soon.clear();
+    for (const a of this.active.values()) {
+      a.cancelled = true;
+      if (!a.following) {
+        this.d.errors.expectExit(a.terminalId);
+        this.d.terminals.kill(a.terminalId);
+      }
+      this.removeFile(a.keyFile);
+      this.removeFile(a.archiveFile);
+    }
+    this.active.clear();
   }
 
   // ── Reads ──
@@ -498,17 +521,22 @@ export class DeployService {
     if (!row) throw badRequest('Set up deploying first (Deploy tab)');
     const config = row.config;
     const { bins } = await this.bins();
-    if (config.target === 'pipeline') {
-      // Never push a pipeline that can't even be read: CI would fail before doing anything.
-      const all = detectPipelines(p.localPath);
-      const bad = all.find((x) => x.error);
-      if (bad) throw badRequest(`Fix ${bad.path} first — ${bad.error}`);
-      if (!pickPipeline(all, config.pipelineFile))
-        throw badRequest(`${config.pipelineFile ?? 'The pipeline file'} is gone — pick another`);
-    }
-
     const head = await git(p.localPath, ['rev-parse', '-q', '--verify', 'HEAD']);
     const current = await git(p.localPath, ['symbolic-ref', '--short', '-q', 'HEAD']);
+    let pipeline: Active['pipeline'] = null;
+    if (config.target === 'pipeline') {
+      const source = at?.commit ?? head;
+      if (!source) throw badRequest('Commit the project before deploying its pipeline');
+      const all = await detectPipelinesAtCommit(p.localPath, source);
+      const bad = all.find((x) => x.error);
+      if (bad) throw badRequest(`Fix ${bad.path} first — ${bad.error}`);
+      const file = pickPipeline(all, config.pipelineFile);
+      if (!file)
+        throw badRequest(`${config.pipelineFile ?? 'The pipeline file'} is gone — pick another`);
+      if (!file.runsOnPush) throw badRequest(`${file.path} doesn’t run on a push`);
+      pipeline = { file, branch: config.gitBranch || '', repo: null };
+    }
+
     let cwd = p.localPath;
     let branch = current || null;
     let commit = head;
@@ -527,6 +555,12 @@ export class DeployService {
 
     const token = this.d.secrets.get(this.secretName(projectId));
     const ssh = config.target === 'ssh';
+    const id = newId('dep');
+    const archiveFile =
+      ssh && config.sshStrategy !== 'pull'
+        ? join(this.d.home, 'deploys', projectId, `${id}.tar.gz`)
+        : null;
+    if (archiveFile) mkdirSync(join(this.d.home, 'deploys', projectId), { recursive: true });
     const password = ssh ? this.d.secrets.get(this.passwordName(projectId)) : null;
     const keyFile =
       ssh && config.sshAuth !== 'password' && token ? this.writeKey(projectId, token) : null;
@@ -535,11 +569,13 @@ export class DeployService {
       command = deployCommand(config, p.commands, bins, {
         install,
         keyFile,
+        archiveFile,
+        commit,
         askpass: !!password,
         windows: process.platform === 'win32',
       });
     } catch (err) {
-      this.removeKey(keyFile);
+      this.removeFile(keyFile);
       throw err;
     }
     // COPYFILE_DISABLE: macOS tar otherwise uploads ._ metadata files.
@@ -554,23 +590,30 @@ export class DeployService {
     if (pushes) {
       const url = await git(p.localPath, ['remote', 'get-url', config.gitRemote || 'origin']);
       if (!url) {
-        this.removeKey(keyFile);
+        this.removeFile(keyFile);
         throw badRequest(`This project has no git remote “${config.gitRemote || 'origin'}”`);
       }
       Object.assign(env, this.d.github.gitEnvFor(url), { GIT_TERMINAL_PROMPT: '0' });
+      if (pipeline) pipeline.repo = githubRepoOf(url);
     }
 
-    const id = newId('dep');
     const sh = shellCommand(command);
-    const term = this.d.terminals.create({
-      kind: 'run',
-      title: `Deploy · ${LABELS[config.target]}`,
-      cwd,
-      command: sh.file,
-      args: sh.args,
-      projectId,
-      env,
-    });
+    let term: ReturnType<TerminalService['create']>;
+    try {
+      term = this.d.terminals.create({
+        kind: 'run',
+        title: `Deploy · ${LABELS[config.target]}`,
+        cwd,
+        command: sh.file,
+        args: sh.args,
+        projectId,
+        env,
+      });
+    } catch (err) {
+      this.removeFile(keyFile);
+      this.removeFile(archiveFile);
+      throw err;
+    }
     this.active.set(projectId, {
       id,
       projectId,
@@ -579,6 +622,8 @@ export class DeployService {
       url: null,
       cancelled: false,
       keyFile,
+      archiveFile,
+      pipeline,
       following: false,
     });
     this.d.db
@@ -691,8 +736,10 @@ export class DeployService {
   private onExit(terminalId: string, code: number | null) {
     const a = this.byTerminal(terminalId);
     if (!a || a.following) return;
-    this.removeKey(a.keyFile);
+    this.removeFile(a.keyFile);
     a.keyFile = null;
+    this.removeFile(a.archiveFile);
+    a.archiveFile = null;
     const ok = !a.cancelled && code === 0;
     const row = this.d.db.select().from(deployments).where(eq(deployments.id, a.id)).get();
     if (ok && row?.target === 'pipeline') {
@@ -731,13 +778,9 @@ export class DeployService {
 
   /** Follow the GitHub Actions run the push started, until it finishes (other CIs: hand over). */
   private async followPipeline(a: Active, row: typeof deployments.$inferSelect) {
-    const p = this.project(a.projectId);
-    const cfg = this.configRow(a.projectId)?.config;
-    const file = pickPipeline(detectPipelines(p.localPath), cfg?.pipelineFile);
-    const remoteUrl = await git(p.localPath, ['remote', 'get-url', cfg?.gitRemote || 'origin']);
-    const repo = remoteUrl ? githubRepoOf(remoteUrl) : null;
+    const { file, repo, branch } = a.pipeline ?? {};
     const where = file?.label ?? 'your CI';
-    if (!file || file.kind !== 'github-actions' || !repo || !row.commit)
+    if (!file || file.kind !== 'github-actions' || !repo || !branch || !row.commit)
       return this.finish(a, 'success', null, `\r\nPushed — the pipeline runs on ${where} now.\r\n`);
     if (!this.d.github.connected)
       return this.finish(
@@ -756,7 +799,7 @@ export class DeployService {
     for (;;) {
       await new Promise((r) => setTimeout(r, every).unref());
       if (a.cancelled || !this.active.has(a.projectId)) return;
-      const runs = (await this.d.github.workflowRuns(repo, row.commit)).filter(
+      const runs = (await this.d.github.workflowRuns(repo, row.commit, branch)).filter(
         (r) => r.path === file.path || r.path.startsWith(`${file.path}@`),
       );
       const run = runs.sort((x, y) => y.number - x.number)[0];
@@ -903,7 +946,7 @@ export class DeployService {
         }),
       };
     } finally {
-      this.removeKey(keyFile);
+      this.removeFile(keyFile);
     }
   }
 
@@ -916,7 +959,7 @@ export class DeployService {
     return file;
   }
 
-  private removeKey(file: string | null | undefined) {
+  private removeFile(file: string | null | undefined) {
     if (file) rmSync(file, { force: true, maxRetries: 5, retryDelay: 50 });
   }
 

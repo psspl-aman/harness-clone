@@ -1,7 +1,9 @@
 import type { PipelineFileDto, PipelineKind } from '@ai-harness/shared';
+import { execa } from 'execa';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
+import { which } from '../engines/binary';
 
 /** Fixed-location pipeline files (GitHub workflows are listed from their folder). */
 const FILES: { path: string; kind: PipelineKind; label: string }[] = [
@@ -94,7 +96,13 @@ function circleTriggers(text: string, doc: Obj) {
 }
 
 /** Read one file: parse it, then work out when it runs and whether it deploys. */
-function inspect(dir: string, path: string, kind: PipelineKind, label: string): PipelineFileDto {
+function inspect(
+  dir: string,
+  path: string,
+  kind: PipelineKind,
+  label: string,
+  committedText?: string,
+): PipelineFileDto {
   const base: PipelineFileDto = {
     path,
     kind,
@@ -106,11 +114,14 @@ function inspect(dir: string, path: string, kind: PipelineKind, label: string): 
     runsOnPush: false,
     error: null,
   };
-  let text: string;
+  let text = committedText;
   try {
-    const abs = join(dir, path);
-    if (statSync(abs).size > MAX_BYTES) return { ...base, error: 'Too large to check' };
-    text = readFileSync(abs, 'utf8');
+    if (text === undefined) {
+      const abs = join(dir, path);
+      if (statSync(abs).size > MAX_BYTES) return { ...base, error: 'Too large to check' };
+      text = readFileSync(abs, 'utf8');
+    }
+    if (Buffer.byteLength(text) > MAX_BYTES) return { ...base, error: 'Too large to check' };
   } catch {
     return { ...base, error: 'Could not read the file' };
   }
@@ -162,6 +173,28 @@ export function detectPipelines(dir: string): PipelineFileDto[] {
   for (const f of FILES)
     if (existsSync(join(dir, f.path))) out.push(inspect(dir, f.path, f.kind, f.label));
   return out;
+}
+
+/** Pipeline YAML from the exact commit being pushed, including workflows on another branch. */
+export async function detectPipelinesAtCommit(
+  dir: string,
+  commit: string,
+): Promise<PipelineFileDto[]> {
+  const binary = await which('git');
+  if (!binary) throw new Error('Git is not installed');
+  const listing = await execa(binary, ['ls-tree', '-rz', '--name-only', commit], { cwd: dir });
+  const paths = listing.stdout.split('\0');
+  const workflows = paths
+    .filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path))
+    .sort()
+    .map((path) => ({ path, kind: 'github-actions' as const, label: 'GitHub Actions' }));
+  const files = [...workflows, ...FILES.filter((file) => paths.includes(file.path))];
+  return Promise.all(
+    files.map(async (file) => {
+      const contents = await execa(binary, ['show', `${commit}:${file.path}`], { cwd: dir });
+      return inspect(dir, file.path, file.kind, file.label, contents.stdout);
+    }),
+  );
 }
 
 /** The pipeline file a deploy follows; the first one that deploys on push when none is picked. */

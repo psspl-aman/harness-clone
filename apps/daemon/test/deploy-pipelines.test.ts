@@ -1,15 +1,17 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   brokenPipelines,
   detectPipelines,
+  detectPipelinesAtCommit,
   pickPipeline,
   pipelineBranch,
   pipelineNotes,
 } from '../src/services/deploy-pipelines';
 import { developerPrompt, type RoleContext } from '../src/services/orchestrator/prompts';
-import { tempDir } from './helpers';
+import { GIT_ID, tempDir } from './helpers';
 
 const DEPLOY_WORKFLOW = `name: Deploy
 on:
@@ -117,6 +119,31 @@ deploy_prod:
     } finally {
       rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
+  });
+
+  it('reads committed GitHub and GitLab YAML independently of working-copy changes', async () => {
+    write('.github/workflows/deploy.yml', DEPLOY_WORKFLOW);
+    write('.gitlab-ci.yml', 'deploy:\n  script: npm run deploy\n');
+    const expected = detectPipelines(dir);
+    const git = (...args: string[]) =>
+      execFileSync('git', [...GIT_ID, ...args], { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'Add pipelines');
+    const commit = git('rev-parse', 'HEAD');
+
+    write('.github/workflows/deploy.yml', 'on: [\n');
+    write('.github/workflows/untracked.yml', 'on: [\n');
+    rmSync(join(dir, '.gitlab-ci.yml'));
+    expect(await detectPipelinesAtCommit(dir, commit)).toEqual(expected);
+
+    git('add', '.github/workflows/deploy.yml');
+    git('commit', '-qm', 'Break committed workflow');
+    write('.github/workflows/deploy.yml', DEPLOY_WORKFLOW);
+    const committed = await detectPipelinesAtCommit(dir, git('rev-parse', 'HEAD'));
+    expect(committed[0]!.error).toMatch(/^Line \d+:/);
+    expect(committed.some((file) => file.path.endsWith('untracked.yml'))).toBe(false);
+    expect(committed.find((file) => file.kind === 'gitlab-ci')?.error).toBeNull();
   });
 
   it('tells agents to keep the pipelines working', () => {

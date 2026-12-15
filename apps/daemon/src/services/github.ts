@@ -304,6 +304,7 @@ export class GithubService {
   async workflowRuns(
     fullName: string,
     sha: string,
+    branch?: string,
   ): Promise<
     {
       name: string;
@@ -320,16 +321,19 @@ export class GithubService {
         owner,
         repo,
         head_sha: sha,
+        ...(branch ? { branch, event: 'push' } : {}),
         per_page: 20,
       });
-      return res.data.workflow_runs.map((r) => ({
-        name: r.name ?? 'Workflow',
-        path: r.path,
-        number: r.run_number,
-        url: r.html_url,
-        status: r.status ?? 'queued',
-        conclusion: r.conclusion ?? null,
-      }));
+      return res.data.workflow_runs
+        .filter((r) => !branch || (r.head_branch === branch && r.event === 'push'))
+        .map((r) => ({
+          name: r.name ?? 'Workflow',
+          path: r.path,
+          number: r.run_number,
+          url: r.html_url,
+          status: r.status ?? 'queued',
+          conclusion: r.conclusion ?? null,
+        }));
     } catch (err) {
       throw ghError(err, `read the workflow runs of ${fullName}`);
     }

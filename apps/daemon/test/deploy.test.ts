@@ -90,13 +90,21 @@ Hosting URL: https://demo.web.app`),
     };
     const base =
       'ssh -p 22 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20';
-    expect(deployCommand(ssh, commands, BINS)).toBe(
-      `tar -czf - --exclude=.git --exclude=node_modules --exclude=.env* --exclude=.dart_tool -C "." . | ${base} deploy@example.com "mkdir -p '/var/www/app' && tar -xzf - -C '/var/www/app' && cd '/var/www/app' && pm2 restart \\"app\\" && echo \\$HOME"`,
+    expect(deployCommand(ssh, commands, BINS, { archiveFile: 'upload.tar.gz' })).toBe(
+      `tar -czf "upload.tar.gz" --exclude=.git --exclude=node_modules --exclude=.env* --exclude=.dart_tool -C "." . && ${base} deploy@example.com "mkdir -p '/var/www/app' && tar -xzf - -C '/var/www/app' && cd '/var/www/app' && pm2 restart \\"app\\" && echo \\$HOME" < "upload.tar.gz"`,
     );
     // Windows (cmd.exe): only the double quotes need escaping.
     expect(deployCommand(ssh, commands, BINS, { windows: true })).toContain(
       `pm2 restart \\"app\\" && echo $HOME"`,
     );
+    const windowsArchive = 'C:\\Deploy files\\upload.tar.gz';
+    const windowsCommand = deployCommand(ssh, commands, BINS, {
+      windows: true,
+      archiveFile: windowsArchive,
+    });
+    expect(windowsCommand).toContain(`tar -czf "${windowsArchive}"`);
+    expect(windowsCommand).toContain(`. && ${base}`);
+    expect(windowsCommand).toContain(`< "${windowsArchive}"`);
     const pull = {
       ...ssh,
       sshStrategy: 'pull' as const,
@@ -159,6 +167,10 @@ Hosting URL: https://demo.web.app`),
     }).pipeline;
     expect(d).toMatchObject({ pipelineFile: '.github/workflows/deploy.yml', gitBranch: 'release' });
     expect(deployCommand(d, {}, BINS)).toBe('git push origin HEAD:refs/heads/release');
+    const commit = 'a'.repeat(40);
+    expect(deployCommand(d, {}, BINS, { commit })).toBe(
+      `git push origin ${commit}:refs/heads/release`,
+    );
   });
 });
 
@@ -352,7 +364,56 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
       expect(t.ctx.deploys.log(d.id).log).toContain('key ok');
       // The key file only exists during the deploy.
       expect(
-        readdirSync(join(t.home, 'deploys', id)).filter((f) => f.startsWith('ssh-key')),
+        readdirSync(join(t.home, 'deploys', id)).filter(
+          (f) => f.startsWith('ssh-key') || f.endsWith('.tar.gz'),
+        ),
+      ).toEqual([]);
+
+      await configure({
+        target: 'ssh',
+        sshHost: 'example.test',
+        sshUser: 'deploy',
+        sshPath: server,
+        sshCommand: node('console.log(123); setTimeout(() => {}, 30000)'),
+      });
+      const cancelled = await deploy();
+      const deadline = Date.now() + 5_000;
+      while (!t.ctx.deploys.log(cancelled.id).log.includes('123')) {
+        if (Date.now() > deadline) throw new Error('SSH command did not start');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(readdirSync(join(t.home, 'deploys', id)).some((f) => f.endsWith('.tar.gz'))).toBe(
+        true,
+      );
+      await t.app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/deploy/${cancelled.id}/cancel`,
+      });
+      expect(await settled(cancelled.id)).toBe('cancelled');
+      expect(
+        readdirSync(join(t.home, 'deploys', id)).filter(
+          (f) => f.startsWith('ssh-key') || f.endsWith('.tar.gz'),
+        ),
+      ).toEqual([]);
+
+      // A failed archive must stop before the remote command can restart the app.
+      rmSync(join(server, 'restarted.txt'));
+      await configure({
+        target: 'ssh',
+        sshHost: 'example.test',
+        sshUser: 'deploy',
+        sshPath: server,
+        sshCommand: 'echo restarted > restarted.txt',
+        dir: 'missing-build-output',
+      });
+      const failed = await deploy();
+      expect(await settled(failed.id)).toBe('failed');
+      expect(t.ctx.deploys.log(failed.id).log).toContain('missing-build-output');
+      expect(existsSync(join(server, 'restarted.txt'))).toBe(false);
+      expect(
+        readdirSync(join(t.home, 'deploys', id)).filter(
+          (f) => f.startsWith('ssh-key') || f.endsWith('.tar.gz'),
+        ),
       ).toEqual([]);
     } finally {
       process.env.PATH = PATH;
@@ -460,90 +521,253 @@ describe.skipIf(process.platform === 'win32')('deploying a project', () => {
     expect(r.json().error.message).toContain('folder');
   });
 
-  it('pipeline target checks the YAML, pushes, and follows the GitHub Actions run', async () => {
+  it.each(['success', 'failure'] as const)(
+    'pipeline target validates the pushed commit and follows its branch (%s)',
+    async (conclusion) => {
+      const calls: string[] = [];
+      const runs = [
+        [],
+        [{ status: 'in_progress', conclusion: null }],
+        [{ status: 'completed', conclusion }],
+      ];
+      const fetch = async (input: string | URL | Request): Promise<Response> => {
+        const url = String(input instanceof Request ? input.url : input);
+        calls.push(url);
+        const step = runs[Math.min(calls.length - 1, runs.length - 1)]!;
+        return new Response(
+          JSON.stringify({
+            total_count: step.length,
+            workflow_runs: [
+              {
+                name: 'Deploy',
+                path: '.github/workflows/deploy.yml',
+                run_number: 99,
+                head_branch: 'another-branch',
+                event: 'push',
+                status: 'completed',
+                conclusion: 'success',
+                html_url: 'https://github.com/acme/shop/actions/runs/99',
+              },
+              {
+                name: 'Deploy',
+                path: '.github/workflows/deploy.yml',
+                run_number: 100,
+                head_branch: 'main',
+                event: 'pull_request',
+                status: 'completed',
+                conclusion: 'success',
+                html_url: 'https://github.com/acme/shop/actions/runs/100',
+              },
+              ...step.map((r) => ({
+                ...r,
+                name: 'Deploy',
+                path: '.github/workflows/deploy.yml',
+                run_number: 7,
+                head_branch: 'main',
+                event: 'push',
+                html_url: 'https://github.com/acme/shop/actions/runs/1',
+              })),
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      };
+      await t.cleanup();
+      await start({
+        github: { fetch: fetch as typeof globalThis.fetch },
+        deploy: { follow: { everyMs: 30, noRunMs: 5_000, timeoutMs: 10_000 } },
+      });
+      t.ctx.secrets.set('github.token', 'test-github-token-value');
+      const bare = tempDir('af-remote-');
+      try {
+        execFileSync('git', ['init', '-q', '--bare', bare]);
+        mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+        const wf = join(repo, '.github', 'workflows', 'deploy.yml');
+        writeFileSync(
+          wf,
+          'name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  d:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./deploy.sh\n',
+        );
+        gitIn('add', '.');
+        gitIn('commit', '-q', '-m', 'Add deploy workflow');
+        // Fetch URL on GitHub (to follow the run); pushes go to a local bare repo.
+        gitIn('remote', 'add', 'origin', 'https://github.com/acme/shop.git');
+        gitIn('config', 'remote.origin.pushurl', bare);
+
+        const o = await overview();
+        expect(o.suggested).toBe('pipeline');
+        expect(o.pipelines[0]).toMatchObject({
+          path: '.github/workflows/deploy.yml',
+          branches: ['main'],
+        });
+        const saved = await configure({ target: 'pipeline', gitBranch: 'main' });
+        expect((saved.json() as DeployOverviewDto).config).toMatchObject({
+          pipelineFile: '.github/workflows/deploy.yml',
+          commandPreview: 'git push origin HEAD:refs/heads/main',
+        });
+
+        // A local repair must not let a malformed committed workflow reach the remote.
+        writeFileSync(wf, 'on:\n  push:\n branches: [main]\n  x: [\n');
+        gitIn('add', '.github/workflows/deploy.yml');
+        gitIn('commit', '-qm', 'Break committed workflow');
+        writeFileSync(wf, gitIn('show', 'HEAD^:.github/workflows/deploy.yml') + '\n');
+        const refused = await t.app.inject({ method: 'POST', url: `/api/projects/${id}/deploy` });
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error.message).toMatch(
+          /Fix \.github\/workflows\/deploy\.yml first — Line \d+/,
+        );
+        gitIn('add', '.github/workflows/deploy.yml');
+        gitIn('commit', '-qm', 'Repair committed workflow');
+        // Validation and following use the committed workflow even with a broken local edit.
+        writeFileSync(wf, 'on: [\n');
+
+        const d = await deploy();
+        expect(await settled(d.id)).toBe(conclusion === 'success' ? 'success' : 'failed');
+        const [latest] = (await overview()).deployments;
+        expect(latest!.pipelineRun).toMatchObject({
+          name: 'Deploy',
+          number: 7,
+          conclusion,
+        });
+        expect(d.command).toBe(`git push origin ${d.commit}:refs/heads/main`);
+        expect(
+          execFileSync('git', ['rev-parse', 'main'], { cwd: bare, encoding: 'utf8' }).trim(),
+        ).toBe(gitIn('rev-parse', 'HEAD'));
+        expect(calls[0]).toContain(
+          `/repos/acme/shop/actions/runs?head_sha=${gitIn('rev-parse', 'HEAD')}`,
+        );
+        expect(new URL(calls[0]!).searchParams.get('branch')).toBe('main');
+        expect(new URL(calls[0]!).searchParams.get('event')).toBe('push');
+        expect(t.ctx.deploys.log(d.id).log).toContain(`Deploy #7: ${conclusion}`);
+      } finally {
+        rmSync(bare, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      }
+    },
+  );
+
+  it('keeps the validated commit and pipeline settings when they change during the build', async () => {
     const calls: string[] = [];
-    const runs = [
-      [],
-      [{ status: 'in_progress', conclusion: null }],
-      [{ status: 'completed', conclusion: 'success' }],
-    ];
-    const fetch = async (input: string | URL | Request): Promise<Response> => {
-      const url = String(input instanceof Request ? input.url : input);
-      calls.push(url);
-      const step = runs[Math.min(calls.length - 1, runs.length - 1)]!;
-      return new Response(
-        JSON.stringify({
-          total_count: step.length,
-          workflow_runs: step.map((r) => ({
-            ...r,
-            name: 'Deploy',
-            path: '.github/workflows/deploy.yml',
-            run_number: 7,
-            html_url: 'https://github.com/acme/shop/actions/runs/1',
-          })),
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
     await t.cleanup();
     await start({
-      github: { fetch: fetch as typeof globalThis.fetch },
+      github: {
+        fetch: async (input) => {
+          calls.push(String(input instanceof Request ? input.url : input));
+          return new Response(
+            JSON.stringify({
+              workflow_runs: [
+                {
+                  name: 'Deploy',
+                  path: '.github/workflows/deploy.yml',
+                  run_number: 8,
+                  head_branch: 'production',
+                  event: 'push',
+                  status: 'completed',
+                  conclusion: 'success',
+                  html_url: 'https://github.com/acme/shop/actions/runs/8',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        },
+      },
       deploy: { follow: { everyMs: 30, noRunMs: 5_000, timeoutMs: 10_000 } },
     });
     t.ctx.secrets.set('github.token', 'test-github-token-value');
-    const bare = tempDir('af-remote-');
+    const remote = tempDir('af-remote-');
     try {
-      execFileSync('git', ['init', '-q', '--bare', bare]);
-      mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
-      const wf = join(repo, '.github', 'workflows', 'deploy.yml');
-      writeFileSync(
-        wf,
-        'name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  d:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./deploy.sh\n',
-      );
-      gitIn('add', '.');
-      gitIn('commit', '-q', '-m', 'Add deploy workflow');
-      // Fetch URL on GitHub (to follow the run); pushes go to a local bare repo.
+      execFileSync('git', ['init', '-q', '--bare', remote]);
       gitIn('remote', 'add', 'origin', 'https://github.com/acme/shop.git');
-      gitIn('config', 'remote.origin.pushurl', bare);
-
-      const o = await overview();
-      expect(o.suggested).toBe('pipeline');
-      expect(o.pipelines[0]).toMatchObject({
-        path: '.github/workflows/deploy.yml',
-        branches: ['main'],
-      });
-      const saved = await configure({ target: 'pipeline', gitBranch: 'main' });
-      expect((saved.json() as DeployOverviewDto).config).toMatchObject({
-        pipelineFile: '.github/workflows/deploy.yml',
-        commandPreview: 'git push origin HEAD:refs/heads/main',
-      });
-
-      // A broken pipeline is never pushed.
-      writeFileSync(wf, 'on:\n  push:\n branches: [main]\n  x: [\n');
-      const refused = await t.app.inject({ method: 'POST', url: `/api/projects/${id}/deploy` });
-      expect(refused.statusCode).toBe(400);
-      expect(refused.json().error.message).toMatch(
-        /Fix \.github\/workflows\/deploy\.yml first — Line \d+/,
+      gitIn('config', 'remote.origin.pushurl', remote);
+      mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+      const workflow = '.github/workflows/deploy.yml';
+      writeFileSync(join(repo, workflow), 'name: Deploy\non: push\njobs: {}\n');
+      gitIn('add', workflow);
+      gitIn('commit', '-qm', 'Add valid pipeline');
+      const commit = gitIn('rev-parse', 'HEAD');
+      writeFileSync(
+        join(repo, 'advance-build.cjs'),
+        [
+          "const fs = require('node:fs');",
+          "const { execFileSync } = require('node:child_process');",
+          `fs.writeFileSync(${JSON.stringify(workflow)}, 'on: [\\n');`,
+          `execFileSync('git', ${JSON.stringify([...GIT_ID, 'add', workflow])});`,
+          `execFileSync('git', ${JSON.stringify([...GIT_ID, 'commit', '-qm', 'Build advances HEAD'])});`,
+          "console.log('BUILD_READY');",
+          "process.stdin.once('data', () => process.exit(0));",
+          'process.stdin.resume();',
+        ].join('\n'),
       );
-      gitIn('checkout', '--', '.github/workflows/deploy.yml');
-
-      const d = await deploy();
-      expect(await settled(d.id)).toBe('success');
-      const [latest] = (await overview()).deployments;
-      expect(latest!.pipelineRun).toMatchObject({
-        name: 'Deploy',
-        number: 7,
-        conclusion: 'success',
+      const updated = await t.app.inject({
+        method: 'PATCH',
+        url: `/api/projects/${id}`,
+        payload: { commands: { build: `${NODE} advance-build.cjs` } },
       });
+      expect(updated.statusCode).toBe(200);
+      const configured = await configure({
+        target: 'pipeline',
+        gitBranch: 'production',
+        runBuild: true,
+      });
+      expect(configured.statusCode).toBe(200);
+      const deployment = await deploy();
+      const deadline = Date.now() + 5_000;
+      while (!t.ctx.deploys.log(deployment.id).log.includes('BUILD_READY')) {
+        if (Date.now() > deadline) throw new Error('Build did not advance HEAD');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(gitIn('rev-parse', 'HEAD')).not.toBe(commit);
+      // The active deployment keeps following its original pipeline after a config edit.
+      const changed = await configure({ target: 'custom', command: node('process.exit(0)') });
+      expect(changed.statusCode).toBe(200);
+      t.ctx.terminals.write(deployment.terminalId!, 'continue\r');
+      expect(await settled(deployment.id)).toBe('success');
+      expect((await overview()).deployments[0]!.pipelineRun?.number).toBe(8);
       expect(
-        execFileSync('git', ['rev-parse', 'main'], { cwd: bare, encoding: 'utf8' }).trim(),
-      ).toBe(gitIn('rev-parse', 'HEAD'));
-      expect(calls[0]).toContain(
-        `/repos/acme/shop/actions/runs?head_sha=${gitIn('rev-parse', 'HEAD')}`,
-      );
-      expect(t.ctx.deploys.log(d.id).log).toContain('Deploy #7: success');
+        execFileSync('git', ['rev-parse', 'production'], { cwd: remote, encoding: 'utf8' }).trim(),
+      ).toBe(commit);
+      expect(new URL(calls[0]!).searchParams.get('head_sha')).toBe(commit);
+      expect(new URL(calls[0]!).searchParams.get('branch')).toBe('production');
     } finally {
-      rmSync(bare, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      rmSync(remote, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('validates an automatic pipeline deployment on its watched branch', async () => {
+    const remote = tempDir('af-remote-');
+    try {
+      execFileSync('git', ['init', '-q', '--bare', remote]);
+      gitIn('remote', 'add', 'origin', remote);
+      mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+      const workflow = join(repo, '.github', 'workflows', 'deploy.yml');
+      writeFileSync(workflow, 'name: Deploy\non: push\njobs: {}\n');
+      gitIn('add', '.github/workflows/deploy.yml');
+      gitIn('commit', '-qm', 'Add valid workflow');
+      const current = gitIn('branch', '--show-current');
+      gitIn('branch', 'release');
+      const saved = await configure({
+        target: 'pipeline',
+        gitBranch: 'production',
+        auto: true,
+        autoBranch: 'release',
+      });
+      expect(saved.statusCode).toBe(200);
+      gitIn('checkout', '-q', 'release');
+      writeFileSync(workflow, 'on: [\n');
+      gitIn('add', '.github/workflows/deploy.yml');
+      gitIn('commit', '-qm', 'Break release workflow');
+      gitIn('checkout', '-q', current);
+
+      const deployment = await t.ctx.deploys.check(id);
+      expect(deployment).toMatchObject({ status: 'failed', trigger: 'auto', branch: 'release' });
+      expect(deployment!.error).toContain('Fix .github/workflows/deploy.yml first');
+      expect(
+        execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/heads'], {
+          cwd: remote,
+          encoding: 'utf8',
+        }).trim(),
+      ).toBe('');
+    } finally {
+      rmSync(remote, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 });
