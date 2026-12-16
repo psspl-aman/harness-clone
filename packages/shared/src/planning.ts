@@ -124,6 +124,12 @@ export interface StagedAttachmentDto {
   size: number;
 }
 
+export interface AttachmentPreviewDto {
+  kind: 'text' | 'image' | 'pdf' | 'unsupported';
+  text: string | null;
+  truncated: boolean;
+}
+
 export interface ChatMessageDto {
   id: string;
   projectId: string;

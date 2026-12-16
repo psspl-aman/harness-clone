@@ -55,14 +55,14 @@ export class FileService {
 
   async tree(projectId: string): Promise<{ files: string[]; truncated: boolean }> {
     const root = this.root(projectId);
-    const r = await execa('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
+    const r = await execa('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
       cwd: root,
       reject: false,
       timeout: 20_000,
       maxBuffer: 64 * 1024 * 1024,
     });
     const files = String(r.stdout ?? '')
-      .split('\n')
+      .split('\0')
       .filter((f) => f && !isProjectDataPath(f))
       .sort();
     return { files: files.slice(0, 20_000), truncated: files.length > 20_000 };

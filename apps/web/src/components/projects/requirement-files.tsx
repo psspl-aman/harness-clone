@@ -2,10 +2,11 @@
 
 import type { StagedAttachmentDto } from '@ai-harness/shared';
 import { useMutation } from '@tanstack/react-query';
-import { FileText, Loader2, Paperclip, X } from 'lucide-react';
+import { Loader2, Paperclip, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { AttachmentPreview } from '@/components/attachment-preview';
 import { api, ApiClientError } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -134,8 +135,7 @@ export function RequirementFiles({
               key={f.id}
               className="bg-muted flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs"
             >
-              <FileText className="size-3.5 shrink-0" />
-              <span className="truncate">{f.name}</span>
+              <AttachmentPreview attachment={f} />
               <span className="text-muted-foreground shrink-0">{fmtSize(f.size)}</span>
               <button
                 type="button"

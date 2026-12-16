@@ -1,13 +1,16 @@
 import { ApprovePlanInputSchema } from '@ai-harness/shared';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import type { AppContext } from '../context';
 import { badRequest } from '../http/errors';
-import type { UploadedFile } from '../services/attachments';
+import type { AttachmentFile, UploadedFile } from '../services/attachments';
 import { assertUsableEngines } from './engine-guard';
 
 const Id = z.object({ id: z.string().min(1).max(64) });
 const id = (req: FastifyRequest) => Id.parse(req.params).id;
+const AttachmentParams = z.object({ attachmentId: z.string().min(1).max(64) });
+const DownloadQuery = z.object({ download: z.enum(['0', '1']).default('0') });
 
 export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): void {
   // ── Chat & planner
@@ -35,6 +38,22 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/attachments/staged', async (req, reply) =>
     reply.status(201).send((await uploadedFiles(req)).map((f) => ctx.attachments.stage(f))),
   );
+  app.get('/api/projects/:id/attachments/:attachmentId/preview', async (req) => {
+    const { localPath } = ctx.projects.get(id(req));
+    return ctx.attachments.preview(localPath, AttachmentParams.parse(req.params).attachmentId);
+  });
+  app.get('/api/projects/:id/attachments/:attachmentId', async (req, reply) => {
+    const { localPath } = ctx.projects.get(id(req));
+    const file = ctx.attachments.file(localPath, AttachmentParams.parse(req.params).attachmentId);
+    return sendAttachment(reply, file, DownloadQuery.parse(req.query).download === '1');
+  });
+  app.get('/api/attachments/staged/:attachmentId/preview', async (req) =>
+    ctx.attachments.preview(null, AttachmentParams.parse(req.params).attachmentId),
+  );
+  app.get('/api/attachments/staged/:attachmentId', async (req, reply) => {
+    const file = ctx.attachments.file(null, AttachmentParams.parse(req.params).attachmentId);
+    return sendAttachment(reply, file, DownloadQuery.parse(req.query).download === '1');
+  });
 
   // ── Board, plans
   app.get('/api/projects/:id/board', async (req) => ctx.tasks.board(id(req)));
@@ -79,6 +98,21 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
 
   // ── Runs
   app.get('/api/runs/:id', async (req) => ctx.runs.get(id(req)));
+}
+
+function sendAttachment(reply: FastifyReply, file: AttachmentFile, download: boolean) {
+  const disposition =
+    download || file.mime === 'application/octet-stream' ? 'attachment' : 'inline';
+  return reply
+    .type(file.mime)
+    .header(
+      'content-disposition',
+      `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    )
+    .header('content-length', file.size)
+    .header('cache-control', 'no-store')
+    .header('x-content-type-options', 'nosniff')
+    .send(createReadStream(file.path));
 }
 
 /** Read every file of a multipart upload, enforcing the 20 MB per-file limit. */

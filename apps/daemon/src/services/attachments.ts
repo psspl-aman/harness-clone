@@ -1,16 +1,21 @@
-import type { AttachmentDto, StagedAttachmentDto } from '@ai-harness/shared';
+import type { AttachmentDto, AttachmentPreviewDto, StagedAttachmentDto } from '@ai-harness/shared';
 import JSZip from 'jszip';
 import {
   existsSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, extname, join } from 'node:path';
-import { badRequest } from '../http/errors';
+import { basename, dirname, extname, join } from 'node:path';
+import { badRequest, notFound } from '../http/errors';
+import { isWithin } from '../lib/paths';
 import { excludeProjectDataDir, projectDataDir } from '../lib/project-data-dir';
 import { newId } from '../lib/id';
 
@@ -24,6 +29,30 @@ const RM_DIR = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } 
 
 const ATTACHMENT_ID_RE = /^att_[a-z0-9]+$/;
 const STAGED_ID_RE = /^stg_[a-z0-9]+$/;
+const PREVIEW_BYTES = 1024 * 1024;
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+};
+const TEXT_FILE =
+  /\.(txt|md|json|csv|tsv|xml|html?|css|scss|ya?ml|toml|ini|log|[cm]?[jt]sx?|py|go|rs|java|kt|swift|sql|sh|c|h|cpp)$/i;
+
+/** Keep the upload separate from the store's own metadata on case-insensitive filesystems. */
+const storedName = (name: string) => (name.toLowerCase() === 'meta.json' ? `upload-${name}` : name);
+
+export interface AttachmentFile {
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+  textPath: string | null;
+  isText: boolean;
+}
 
 export interface UploadedFile {
   filename: string;
@@ -61,7 +90,7 @@ export class AttachmentStore {
     const name = safeName(file.filename);
     const dir = join(attachDir(projectRoot), id);
     mkdirSync(dir, { recursive: true });
-    const path = join(dir, name);
+    const path = join(dir, storedName(name));
     writeFileSync(path, file.data);
     const textPath = await this.writeTextCopy(dir, name, file.data);
     const meta: AttachmentDto = {
@@ -84,6 +113,75 @@ export class AttachmentStore {
     return JSON.parse(readFileSync(metaPath, 'utf8')) as AttachmentDto;
   }
 
+  /** Resolve an original upload through its own project's or staging metadata. */
+  file(projectRoot: string | null, id: string): AttachmentFile {
+    if (projectRoot === null) {
+      const meta = this.readStaged(id);
+      const dir = join(this.stagingDir, id);
+      return this.describeFile(dir, join(dir, meta.file), meta);
+    }
+    const meta = this.load(projectRoot, id);
+    return this.describeFile(join(attachDir(projectRoot), id), meta.path, meta);
+  }
+
+  async preview(projectRoot: string | null, id: string): Promise<AttachmentPreviewDto> {
+    const file = this.file(projectRoot, id);
+    if (file.mime.startsWith('image/')) return { kind: 'image', text: null, truncated: false };
+    if (file.mime === 'application/pdf') return { kind: 'pdf', text: null, truncated: false };
+    if (extname(file.name).toLowerCase() === '.docx') {
+      try {
+        const text =
+          file.textPath && existsSync(file.textPath)
+            ? readFileSync(this.filePath(dirname(file.path), file.textPath), 'utf8')
+            : await docxToText(readFileSync(file.path));
+        return {
+          kind: 'text',
+          text: text.slice(0, PREVIEW_BYTES),
+          truncated: text.length > PREVIEW_BYTES,
+        };
+      } catch (err) {
+        this.deps.log.warn({ err, id }, 'could not preview a Word attachment');
+        return { kind: 'unsupported', text: null, truncated: false };
+      }
+    }
+    if (!file.isText) return { kind: 'unsupported', text: null, truncated: false };
+    const fd = openSync(file.path, 'r');
+    try {
+      const buffer = Buffer.alloc(Math.min(file.size, PREVIEW_BYTES));
+      const read = readSync(fd, buffer, 0, buffer.length, 0);
+      const data = buffer.subarray(0, read);
+      if (data.includes(0)) return { kind: 'unsupported', text: null, truncated: false };
+      return { kind: 'text', text: data.toString('utf8'), truncated: file.size > read };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  private describeFile(
+    dir: string,
+    path: string,
+    meta: AttachmentDto | StagedMeta,
+  ): AttachmentFile {
+    const checked = this.filePath(dir, path);
+    const ext = extname(meta.name).toLowerCase();
+    return {
+      name: meta.name,
+      path: checked,
+      mime: IMAGE_TYPES[ext] ?? (ext === '.pdf' ? 'application/pdf' : 'application/octet-stream'),
+      size: statSync(checked).size,
+      textPath: 'textPath' in meta ? (meta.textPath ?? null) : null,
+      isText: meta.mime.startsWith('text/') || TEXT_FILE.test(meta.name),
+    };
+  }
+
+  private filePath(dir: string, path: string): string {
+    if (!existsSync(path)) throw notFound('Attachment file');
+    const real = realpathSync(path);
+    if (!isWithin(realpathSync(dir), real)) throw badRequest('Invalid attachment path');
+    if (!statSync(real).isFile()) throw notFound('Attachment file');
+    return real;
+  }
+
   /** Keep an upload until a project claims it (new-project wizard). */
   stage(file: UploadedFile): StagedAttachmentDto {
     this.sweepStaging();
@@ -91,13 +189,14 @@ export class AttachmentStore {
     const name = safeName(file.filename);
     const dir = join(this.stagingDir, id);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, name), file.data);
+    const fileName = storedName(name);
+    writeFileSync(join(dir, fileName), file.data);
     const meta: StagedMeta = {
       id,
       name,
       mime: file.mimetype || 'application/octet-stream',
       size: file.data.length,
-      file: name,
+      file: fileName,
       stagedAt: Date.now(),
     };
     writeFileSync(join(dir, 'meta.json'), JSON.stringify(meta));

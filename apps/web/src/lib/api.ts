@@ -41,6 +41,7 @@ import type {
   TerminalInfo,
   UpdateEngineInput,
   AttachmentDto,
+  AttachmentPreviewDto,
   StagedAttachmentDto,
   ChatMessageDto,
   CreateTaskInput,
@@ -177,6 +178,10 @@ async function uploadFiles<T>(path: string, files: File[]): Promise<T> {
 }
 const gitAction = (id: string, path: string, body: unknown = {}) =>
   request<GitActionResultDto>('POST', `/api/projects/${id}/git/${path}`, body);
+const attachmentPath = (projectId: string | null, attachmentId: string) =>
+  projectId
+    ? `/api/projects/${encodeURIComponent(projectId)}/attachments/${encodeURIComponent(attachmentId)}`
+    : `/api/attachments/staged/${encodeURIComponent(attachmentId)}`;
 
 export const api = {
   system: () => request<SystemInfo>('GET', '/api/system'),
@@ -188,6 +193,10 @@ export const api = {
   attachments: {
     /** Keep files for a project that's still being created (new-project wizard). */
     stage: (files: File[]) => uploadFiles<StagedAttachmentDto[]>('/api/attachments/staged', files),
+    preview: (projectId: string | null, attachmentId: string) =>
+      request<AttachmentPreviewDto>('GET', `${attachmentPath(projectId, attachmentId)}/preview`),
+    url: (projectId: string | null, attachmentId: string, download = false) =>
+      `${DAEMON_URL}${attachmentPath(projectId, attachmentId)}${download ? '?download=1' : ''}`,
   },
   projects: {
     list: () => request<ProjectSummary[]>('GET', '/api/projects'),

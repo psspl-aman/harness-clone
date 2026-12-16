@@ -10,13 +10,13 @@ import {
   Hash,
   ListChecks,
   Loader2,
-  Paperclip,
   Pencil,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLiveEvent, useLiveTopic } from '@/components/live-provider';
+import { AttachmentPreview } from '@/components/attachment-preview';
 import { Markdown } from '@/components/markdown';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -126,7 +126,7 @@ function Message({ m, tasks, onDraft, onOpenPlan, onOpenTask, previousUser }: Me
                   key={a.id}
                   className="bg-background/70 flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px]"
                 >
-                  <Paperclip className="size-3" /> {a.name}
+                  <AttachmentPreview attachment={a} projectId={m.projectId} />
                 </span>
               ))}
               {m.references.files.map((f) => (

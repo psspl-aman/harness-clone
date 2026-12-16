@@ -16,6 +16,7 @@ import {
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { toast } from 'sonner';
 import { SheetSourceDialog } from '@/components/integrations/sheet-sources';
+import { AttachmentPreview } from '@/components/attachment-preview';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useDebounced } from '@/hooks/use-debounced';
@@ -249,7 +250,7 @@ export function Composer({ projectId, hasPlan, busy, initial }: Props) {
                 key={a.id}
                 className="bg-muted flex items-center gap-1 rounded-md px-2 py-0.5 text-xs"
               >
-                <Paperclip className="size-3" /> {a.name}
+                <AttachmentPreview attachment={a} projectId={projectId} />
                 {SPREADSHEET_FILE.test(a.name) && (
                   <button
                     type="button"
