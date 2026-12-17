@@ -10,14 +10,23 @@ import type {
   PlanBoardDto,
   PmsMappingDto,
   SheetSourceDto,
+  ScheduleDto,
   SafetyApprovalDto,
 } from '@ai-harness/shared';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { DAEMON_WS_URL, qk } from '@/lib/api';
 import { LiveClient } from '@/lib/live';
-import { useConnection } from '@/lib/stores';
+import { useConnection, useUi } from '@/lib/stores';
+import {
+  approvalNote,
+  deployNote,
+  noteFor,
+  notifyDesktop,
+  type DesktopNote,
+} from '@/lib/desktop-notify';
 
 type Listener = (e: AnyAppEvent) => void;
 
@@ -37,8 +46,13 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const setStatus = useConnection((s) => s.setStatus);
   const listeners = useRef(new Set<Listener>());
   const [client, setClient] = useState<LiveClient | null>(null);
+  const router = useRouter();
 
   useEffect(() => {
+    const desktop = (note: DesktopNote | null) =>
+      notifyDesktop(note, useUi.getState().desktopNotify, (href) => router.push(href));
+    /** Deploys seen running, so each one is announced once, when it finishes. */
+    const deploying = new Set<string>();
     const c = new LiveClient(DAEMON_WS_URL, {
       onStatus: setStatus,
       onResync: () => void queryClient.invalidateQueries(),
@@ -146,6 +160,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             break;
           case 'project.deploy': {
             const d = e.payload.deployment;
+            if (d.status === 'running') deploying.add(d.id);
+            else if (deploying.delete(d.id)) desktop(deployNote(e.payload));
             const before = queryClient
               .getQueryData<DeployOverviewDto>(qk.deploy(d.projectId))
               ?.deployments.find((x) => x.id === d.id);
@@ -185,6 +201,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
                 ? list.map((y) => (y.id === x.id ? x : y))
                 : [x, ...list];
             });
+            desktop(approvalNote(e.payload));
             if (e.payload.approval.status === 'blocked')
               toast.warning('Blocked an agent action', {
                 description: `${e.payload.approval.summary} — ${e.payload.approval.reason}`,
@@ -243,6 +260,20 @@ export function LiveProvider({ children }: { children: ReactNode }) {
               l?.filter((y) => y.id !== e.payload.sourceId),
             );
             break;
+          case 'schedule.updated': {
+            const s = e.payload.schedule;
+            queryClient.setQueryData<ScheduleDto[]>(qk.schedules(s.projectId), (l) =>
+              l?.some((y) => y.id === s.id)
+                ? l.map((y) => (y.id === s.id ? s : y))
+                : l && [...l, s],
+            );
+            break;
+          }
+          case 'schedule.removed':
+            queryClient.setQueryData<ScheduleDto[]>(qk.schedules(e.payload.projectId), (l) =>
+              l?.filter((y) => y.id !== e.payload.scheduleId),
+            );
+            break;
           case 'project.command_suggestion':
             queryClient.setQueryData(qk.commandSuggestion(e.payload.suggestion.projectId), {
               suggestion: e.payload.suggestion,
@@ -276,10 +307,18 @@ export function LiveProvider({ children }: { children: ReactNode }) {
               queryClient
                 .getQueryData<EngineInfo[]>(qk.engines)
                 ?.find((x) => x.id === e.payload.engineId)?.displayName ?? e.payload.engineId;
-            if (e.payload.status === 'EXPIRED')
-              toast.error(`${name} session expired`, {
-                description: 'Log in again from Agents & Accounts.',
+            if (e.payload.status === 'EXPIRED') {
+              const title = `${name} session expired`;
+              const description = 'Log in again from Agents & Accounts.';
+              toast.error(title, { description });
+              desktop({
+                kind: 'attention',
+                title,
+                body: description,
+                tag: `engine-${e.payload.engineId}`,
+                href: '/agents',
               });
+            }
             if (e.payload.status === 'QUOTA_EXHAUSTED') {
               toast.warning(`${name} usage limit reached`, {
                 description: e.payload.resetAt
@@ -300,6 +339,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
             const { level, title, message } = e.payload;
             const fn = level === 'info' ? toast.info : toast[level];
             fn(title, { description: message });
+            desktop(noteFor(e.payload));
             break;
           }
           default:
@@ -312,7 +352,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     c.start();
     setClient(c);
     return () => c.stop();
-  }, [queryClient, setStatus]);
+  }, [queryClient, setStatus, router]);
 
   const value: LiveContextValue = {
     client,

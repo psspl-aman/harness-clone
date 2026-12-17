@@ -1,8 +1,12 @@
 'use client';
 
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
+
+/** Task reports embed their screenshots; everything else keeps react-markdown's URL filter. */
+const urlTransform = (url: string, key: string) =>
+  key === 'src' && url.startsWith('data:image/jpeg;base64,') ? url : defaultUrlTransform(url);
 
 /** Compact markdown renderer for chat and task descriptions (raw HTML is never rendered). */
 export function Markdown({ children, className }: { children: string; className?: string }) {
@@ -18,11 +22,13 @@ export function Markdown({ children, className }: { children: string; className?
         '[&_a]:text-primary [&_a]:underline-offset-2 hover:[&_a]:underline',
         '[&_blockquote]:text-muted-foreground [&_blockquote]:border-l-2 [&_blockquote]:pl-3',
         '[&_table]:w-full [&_table]:text-xs [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+        '[&_img]:max-w-full [&_img]:rounded-md [&_img]:border',
         className,
       )}
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={urlTransform}
         components={{
           a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
           // Wide tables scroll inside their own box instead of widening the chat/panel.

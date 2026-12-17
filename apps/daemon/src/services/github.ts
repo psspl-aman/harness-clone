@@ -1,4 +1,4 @@
-import type { GithubOwner, GithubRepo, GithubStatus } from '@ai-harness/shared';
+import type { CiCheckDto, GithubOwner, GithubRepo, GithubStatus } from '@ai-harness/shared';
 import { Octokit } from '@octokit/rest';
 import { execa } from 'execa';
 import type { Db } from '../db/client';
@@ -51,6 +51,24 @@ const toRepo = (r: RawRepo): GithubRepo => ({
   htmlUrl: r.html_url,
 });
 
+/** When GitHub's primary or secondary rate limit refused the request: when to try again (ms). */
+function rateLimitedUntil(err: unknown): number | null {
+  const e = err as {
+    status?: number;
+    response?: { headers?: Record<string, string | undefined>; data?: { message?: string } };
+  };
+  if (e.status !== 403 && e.status !== 429) return null;
+  const h = e.response?.headers ?? {};
+  const after = Number(h['retry-after']);
+  if (after > 0) return Date.now() + after * 1000;
+  const reset = Number(h['x-ratelimit-reset']);
+  if (h['x-ratelimit-remaining'] === '0' && reset > 0)
+    return Math.max(reset * 1000, Date.now() + 1000);
+  return e.status === 429 || /rate limit/i.test(e.response?.data?.message ?? '')
+    ? Date.now() + 60_000
+    : null;
+}
+
 /** Map Octokit errors to user-facing API errors without leaking request details. */
 function ghError(err: unknown, action: string): AppError {
   const status = (err as { status?: number }).status;
@@ -58,6 +76,16 @@ function ghError(err: unknown, action: string): AppError {
     err as { response?: { data?: { message?: string; errors?: { message?: string }[] } } }
   ).response?.data;
   const detail = msg?.errors?.[0]?.message ?? msg?.message;
+  const retryAt = rateLimitedUntil(err);
+  if (retryAt)
+    return new AppError(
+      429,
+      'GITHUB_RATE_LIMIT',
+      `GitHub's rate limit stopped us from trying to ${action}`,
+      {
+        retryAt,
+      },
+    );
   if (status === 401)
     return new AppError(401, 'GITHUB_AUTH', 'GitHub rejected the token — reconnect GitHub');
   if (status === 403)
@@ -72,6 +100,30 @@ function ghError(err: unknown, action: string): AppError {
     return new AppError(422, 'GITHUB_INVALID', `Could not ${action}${detail ? `: ${detail}` : ''}`);
   return new AppError(502, 'GITHUB_ERROR', `GitHub request failed while trying to ${action}`);
 }
+
+/** A submitted review or an inline review comment on a pull request. */
+export interface PullRequestFeedback {
+  id: string;
+  /** Review verdict, or `comment` for inline comments (and reviews that only comment). */
+  verdict: 'approved' | 'changes_requested' | 'comment';
+  author: string;
+  /** Written by a person who is an owner, member or collaborator of the repository. */
+  trusted: boolean;
+  path: string | null;
+  line: number | null;
+  body: string;
+  at: number;
+}
+
+const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const isTrusted = (
+  user: { login: string; type?: string } | null | undefined,
+  association: string | undefined,
+) =>
+  !!user &&
+  user.type !== 'Bot' &&
+  !user.login.endsWith('[bot]') &&
+  TRUSTED_ASSOCIATIONS.has(association ?? '');
 
 export class GithubService {
   private repoCache: { at: number; repos: GithubRepo[] } | null = null;
@@ -262,13 +314,23 @@ export class GithubService {
     }
   }
 
-  /** Push a branch to the repo on GitHub (token via env, like clone). */
-  async push(repoDir: string, fullName: string, branch: string): Promise<void> {
+  /**
+   * Push a branch to the repo on GitHub (token via env, like clone). `fastForward` pushes
+   * normally, for branches that only move forward and are pushed repeatedly: a lease against a
+   * bare URL has no tracking ref, so a second push would be rejected.
+   */
+  async push(
+    repoDir: string,
+    fullName: string,
+    branch: string,
+    opts: { fastForward?: boolean } = {},
+  ): Promise<void> {
     const url = this.opts.cloneUrlFor?.(fullName) ?? `https://github.com/${fullName}.git`;
     const token = this.secrets.get(TOKEN_SECRET);
     const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', ...this.authEnv(url, token) };
     try {
-      await execa('git', ['push', '--force-with-lease', url, `${branch}:refs/heads/${branch}`], {
+      const mode = opts.fastForward ? [] : ['--force-with-lease'];
+      await execa('git', ['push', ...mode, url, `${branch}:refs/heads/${branch}`], {
         cwd: repoDir,
         env,
         timeout: 10 * 60_000,
@@ -279,6 +341,32 @@ export class GithubService {
         502,
         'PUSH_FAILED',
         `git push failed: ${(token ? stderr.split(token).join('***') : stderr).split('\n').filter(Boolean).slice(-2).join(' ')}`,
+      );
+    }
+  }
+
+  /**
+   * Bring a branch's latest commit from GitHub into the local repository, without touching any
+   * local branch. Returns the commit, or null when GitHub doesn't have the branch.
+   */
+  async fetchBranch(repoDir: string, fullName: string, branch: string): Promise<string | null> {
+    const url = this.opts.cloneUrlFor?.(fullName) ?? `https://github.com/${fullName}.git`;
+    const token = this.secrets.get(TOKEN_SECRET);
+    const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', ...this.authEnv(url, token) };
+    const ref = `refs/heads/${branch}`;
+    try {
+      const opts = { cwd: repoDir, env, timeout: 10 * 60_000 };
+      const { stdout } = await execa('git', ['ls-remote', url, ref], opts);
+      const sha = stdout.split(/\s/)[0];
+      if (!sha) return null;
+      await execa('git', ['fetch', '--no-tags', '--quiet', url, ref], opts);
+      return sha;
+    } catch (err) {
+      const stderr = String((err as { stderr?: string }).stderr ?? '');
+      throw new AppError(
+        502,
+        'FETCH_FAILED',
+        `git fetch failed: ${this.redact(stderr).split('\n').filter(Boolean).slice(-2).join(' ') || 'unknown error'}`,
       );
     }
   }
@@ -297,6 +385,144 @@ export class GithubService {
       return { url: res.data.html_url, number: res.data.number };
     } catch (err) {
       throw ghError(err, `open a pull request on ${fullName}`);
+    }
+  }
+
+  /** A pull request's state and the commit it's at. */
+  async pullRequest(
+    fullName: string,
+    number: number,
+  ): Promise<{ state: 'open' | 'merged' | 'closed'; headSha: string }> {
+    const [owner, repo] = fullName.split('/') as [string, string];
+    try {
+      const { data } = await this.client().request(
+        'GET /repos/{owner}/{repo}/pulls/{pull_number}',
+        { owner, repo, pull_number: number },
+      );
+      return {
+        state: data.merged ? 'merged' : data.state === 'open' ? 'open' : 'closed',
+        headSha: data.head.sha,
+      };
+    } catch (err) {
+      throw ghError(err, `read pull request #${number} on ${fullName}`);
+    }
+  }
+
+  /** Submitted reviews and inline review comments on a pull request, oldest first. */
+  async pullRequestFeedback(fullName: string, number: number): Promise<PullRequestFeedback[]> {
+    const [owner, repo] = fullName.split('/') as [string, string];
+    const params = { owner, repo, pull_number: number, per_page: 100 };
+    const out: PullRequestFeedback[] = [];
+    try {
+      const gh = this.client();
+      for (let page = 1; page <= 5; page++) {
+        const { data } = await gh.request('GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews', {
+          ...params,
+          page,
+        });
+        for (const r of data) {
+          if (!['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'].includes(r.state)) continue;
+          out.push({
+            id: `r${r.id}`,
+            verdict:
+              r.state === 'APPROVED'
+                ? 'approved'
+                : r.state === 'CHANGES_REQUESTED'
+                  ? 'changes_requested'
+                  : 'comment',
+            author: r.user?.login ?? 'unknown',
+            trusted: isTrusted(r.user, r.author_association),
+            path: null,
+            line: null,
+            body: r.body ?? '',
+            at: Date.parse(r.submitted_at ?? '') || 0,
+          });
+        }
+        if (data.length < 100) break;
+      }
+      const { data } = await gh.request('GET /repos/{owner}/{repo}/pulls/{pull_number}/comments', {
+        ...params,
+        sort: 'created',
+        direction: 'desc', // the newest 100
+      });
+      for (const c of data)
+        out.push({
+          id: `c${c.id}`,
+          verdict: 'comment',
+          author: c.user?.login ?? 'unknown',
+          trusted: isTrusted(c.user, c.author_association),
+          path: c.path,
+          line: c.line ?? c.original_line ?? null,
+          body: c.body,
+          at: Date.parse(c.created_at) || 0,
+        });
+      return out.sort((a, b) => a.at - b.at);
+    } catch (err) {
+      throw ghError(err, `read the reviews of pull request #${number} on ${fullName}`);
+    }
+  }
+
+  /**
+   * CI checks on a commit: GitHub check runs (Actions and apps) plus legacy commit statuses.
+   * Failed checks carry their output summary and annotations, which the Fixer reads; for ones
+   * in `known` (from an earlier read of the same commit) they aren't requested again.
+   */
+  async ciChecks(fullName: string, sha: string, known: CiCheckDto[] = []): Promise<CiCheckDto[]> {
+    const [owner, repo] = fullName.split('/') as [string, string];
+    try {
+      const gh = this.client();
+      const [runs, combined] = await Promise.all([
+        gh.request('GET /repos/{owner}/{repo}/commits/{ref}/check-runs', {
+          owner,
+          repo,
+          ref: sha,
+          per_page: 100,
+        }),
+        gh.request('GET /repos/{owner}/{repo}/commits/{ref}/status', { owner, repo, ref: sha }),
+      ]);
+      const failed = (c: string) => !['success', 'neutral', 'skipped', 'pending'].includes(c);
+      const checks: CiCheckDto[] = await Promise.all(
+        runs.data.check_runs.map(async (r) => {
+          const conclusion = r.status === 'completed' ? (r.conclusion ?? 'neutral') : 'pending';
+          const url = r.html_url ?? null;
+          if (!failed(conclusion)) return { name: r.name, conclusion, url, details: null };
+          const before = known.find(
+            (k) => k.name === r.name && k.url === url && k.conclusion === conclusion,
+          );
+          if (before) return before;
+          const notes = await gh
+            .request('GET /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations', {
+              owner,
+              repo,
+              check_run_id: r.id,
+              per_page: 20,
+            })
+            .then((a) =>
+              a.data.map(
+                (n) => `${n.path}${n.start_line ? `:${n.start_line}` : ''} ${n.message ?? ''}`,
+              ),
+            )
+            .catch(() => [] as string[]);
+          const details =
+            [r.output?.title, r.output?.summary, r.output?.text, ...notes]
+              .filter(Boolean)
+              .join('\n')
+              .slice(0, 6_000) || null;
+          return { name: r.name, conclusion, url, details };
+        }),
+      );
+      for (const st of combined.data.statuses ?? [])
+        checks.push({
+          name: st.context,
+          conclusion:
+            st.state === 'pending' ? 'pending' : st.state === 'success' ? 'success' : 'failure',
+          url: st.target_url ?? null,
+          details:
+            st.state === 'success' || st.state === 'pending' ? null : (st.description ?? null),
+        });
+      return checks;
+    } catch (err) {
+      throw ghError(err, `read CI checks on ${fullName}`);
     }
   }
 

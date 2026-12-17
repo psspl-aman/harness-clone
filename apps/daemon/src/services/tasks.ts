@@ -24,6 +24,7 @@ import {
   type ActivityItemDto,
   type PmsProvider,
   type PausedTaskDto,
+  type PullRequestDto,
 } from '@ai-harness/shared';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
@@ -55,6 +56,20 @@ const EDITABLE: readonly TaskStatus[] = [
   'CANCELLED',
 ];
 const DELETABLE: readonly TaskStatus[] = ['DRAFT', 'APPROVED', 'BLOCKED', 'CANCELLED'];
+
+/** What the UI needs of a followed pull request, without the bookkeeping. */
+const toPullRequestDto = (pr: PullRequestDto): PullRequestDto => ({
+  number: pr.number,
+  url: pr.url,
+  state: pr.state,
+  ci: pr.ci,
+  review: pr.review,
+  rounds: pr.rounds,
+  updates: pr.updates,
+  feedback: pr.feedback,
+  waiting: pr.waiting,
+  error: pr.error,
+});
 
 /** "todo-app" → "TA", "storefront" → "STO". */
 export function keyPrefix(slug: string): string {
@@ -230,10 +245,12 @@ export class TaskService {
       for (const d of drafts) {
         tx.update(plans).set({ status: 'SUPERSEDED' }).where(eq(plans.id, d.id)).run();
         const dropped = tx
-          .select({ id: tasks.id })
+          .select({ id: tasks.id, state: tasks.pipelineState })
           .from(tasks)
           .where(and(eq(tasks.planId, d.id), eq(tasks.status, 'DRAFT')))
-          .all();
+          .all()
+          // Reopened after a revert: it has a history and wasn't just planned, so keep it.
+          .filter((t) => !t.state.reverted);
         if (dropped.length)
           tx.delete(tasks)
             .where(
@@ -668,7 +685,20 @@ export class TaskService {
   }
 
   unapprove(taskId: string): TaskDto {
+    const { key, status } = this.row(taskId);
+    if (status === 'DONE') throw conflict(`${key} is done — revert it to reopen it`);
     const dto = this.transition(taskId, 'DRAFT', 'Moved back to draft', 'user');
+    if (dto.planId) this.reopenPlan(dto.planId);
+    return dto;
+  }
+
+  /** DONE → DRAFT with the given pipeline fields, and its checklist to do again (after a revert). */
+  reopen(taskId: string, fields: Partial<typeof tasks.$inferInsert>, reason: string): TaskDto {
+    this.db.transaction((tx) => {
+      tx.update(tasks).set(fields).where(eq(tasks.id, taskId)).run();
+      tx.update(subtasks).set({ done: false }).where(eq(subtasks.taskId, taskId)).run();
+    });
+    const dto = this.transition(taskId, 'DRAFT', reason, 'user');
     if (dto.planId) this.reopenPlan(dto.planId);
     return dto;
   }
@@ -780,6 +810,31 @@ export class TaskService {
         externalId: v.externalId,
         externalUrl: v.externalUrl,
         externalUpdatedAt: v.externalUpdatedAt,
+      });
+    });
+    if (plan) this.syncPlanApproval(plan.id);
+    const dto = this.get(id);
+    this.emitTask(dto);
+    return dto;
+  }
+
+  /** A task created by one of the project's schedules: lands as a draft. */
+  createScheduled(
+    projectId: string,
+    v: Pick<TaskDto, 'title' | 'description' | 'type' | 'priority' | 'acceptanceCriteria'>,
+  ): TaskDto {
+    const plan = this.latestPlan(projectId);
+    let id = '';
+    this.db.transaction((tx) => {
+      id = this.insertTask(tx as unknown as Db, projectId, {
+        ...v,
+        planId: plan?.id ?? null,
+        requirementId: null,
+        complexity: 'm',
+        affectedAreas: [],
+        roleEngines: {},
+        orderIndex: this.maxOrder(projectId) + 1,
+        origin: 'schedule',
       });
     });
     if (plan) this.syncPlanApproval(plan.id);
@@ -903,14 +958,16 @@ export class TaskService {
                 ? 'Created to fix a detected error'
                 : v.origin === 'pms'
                   ? 'Imported from the issue tracker'
-                  : 'Created by you',
+                  : v.origin === 'schedule'
+                    ? 'Created by a schedule'
+                    : 'Created by you',
         actor:
           v.origin === 'planner'
             ? 'planner'
             : v.origin === 'conflict' || v.origin === 'error'
               ? 'orchestrator'
-              : v.origin === 'pms'
-                ? 'pms'
+              : v.origin === 'pms' || v.origin === 'schedule'
+                ? v.origin
                 : 'user',
       })
       .run();
@@ -1199,10 +1256,26 @@ export class TaskService {
               : r.statusReason
             : null,
         pullRequestUrl: r.pullRequestUrl,
+        pr: r.pipelineState.pr ? toPullRequestDto(r.pipelineState.pr) : null,
         resumeAt: r.resumeAt,
         tokens: Number(usage.get(r.id)?.tokens ?? 0),
         costUsd: Number(usage.get(r.id)?.cost ?? 0),
         lastError: r.pipelineState.lastError?.message ?? null,
+        reverted: r.pipelineState.reverted ?? null,
+        revertible:
+          r.status === 'DONE' &&
+          !!r.pipelineState.mergeCommit &&
+          !!r.pipelineState.mergedInto &&
+          !r.pipelineState.reverted &&
+          !r.pipelineState.conflictOf,
+        browserCheck: r.pipelineState.browserCheck ?? null,
+        browserBefore: r.pipelineState.browserBefore
+          ? {
+              screenshot: r.pipelineState.browserBefore.screenshot,
+              reason: r.pipelineState.browserBefore.reason,
+              at: r.pipelineState.browserBefore.at,
+            }
+          : null,
       },
       timing: (() => {
         const u = usage.get(r.id);

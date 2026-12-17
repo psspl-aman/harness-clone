@@ -25,10 +25,14 @@ import { DocsService } from './services/docs';
 import { registerMemoryDocsRoutes } from './routes/memory-docs';
 import { PmsService } from './services/pms/pms-service';
 import { SheetService } from './services/sheets/sheet-service';
+import { ScheduleService } from './services/schedules/schedule-service';
 import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
+import { createBrowserChecker, type BrowserChecker } from './services/orchestrator/browser-check';
 import { Orchestrator } from './services/orchestrator/orchestrator';
+import { screenshotDir } from './services/screenshots';
 import * as gitops from './services/orchestrator/git-ops';
+import { PullRequestFollower } from './services/orchestrator/pr-follow-up';
 import { PlannerService } from './services/planner/service';
 import type { TicketReference } from './services/planner/tickets';
 import { RunRecorder } from './services/runs';
@@ -36,6 +40,7 @@ import { TaskService } from './services/tasks';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureHome, type DaemonConfig } from './config';
 import type { AppContext } from './context';
@@ -53,6 +58,7 @@ import { registerGithubRoutes } from './routes/github';
 import { registerProjectRoutes } from './routes/projects';
 import { registerGitRoutes } from './routes/git';
 import { GitManager } from './services/git-manager';
+import { registerScheduleRoutes } from './routes/schedules';
 import { registerSettingsRoutes } from './routes/settings';
 import { registerSystemRoutes } from './routes/system';
 import { FsService } from './services/fs';
@@ -68,9 +74,17 @@ import { WsGateway } from './ws/gateway';
 export interface BuildOptions {
   github?: GithubServiceOptions;
   engines?: { autoRefresh?: boolean; extraPath?: string[] };
-  orchestrator?: { autoStart?: boolean };
+  orchestrator?: {
+    autoStart?: boolean;
+    /** Replaces the headless-browser check after tests (tests pass a fake). */
+    browserCheck?: BrowserChecker;
+  };
+  /** Following the pull requests tasks opened. */
+  pullRequests?: { autoPoll?: boolean; pollMs?: number };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
+  /** Look for due schedules on a timer, and the clock they use (tests drive both). */
+  schedules?: { autoStart?: boolean; now?: () => number };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
   /** Auto deploy polling, and how pipeline runs are followed (tests shorten the waits). */
   deploy?: {
@@ -226,7 +240,16 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     redact: redactor,
     // Late-bound: the git manager is built below and itself uses the orchestrator's merge lock.
     publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
+    browserCheck: opts.orchestrator?.browserCheck ?? createBrowserChecker(),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
+  });
+  const pullRequests = new PullRequestFollower({
+    db: dbHandle.db,
+    github,
+    actions: orchestrator,
+    log: app.log,
+    autoPoll: opts.pullRequests?.autoPoll ?? process.env.NODE_ENV !== 'test',
+    pollMs: opts.pullRequests?.pollMs,
   });
   const gitManager: GitManager = new GitManager({
     db: dbHandle.db,
@@ -309,6 +332,18 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     autoPoll: opts.sheets?.autoPoll ?? process.env.NODE_ENV !== 'test',
   });
   sheets.attach();
+  const schedules = new ScheduleService({
+    db: dbHandle.db,
+    bus,
+    tasks: taskService,
+    home: config.home,
+    projectEnv: projectSecrets.envFor,
+    redact: redactor,
+    log: app.log,
+    autoStart: opts.schedules?.autoStart ?? process.env.NODE_ENV !== 'test',
+    now: opts.schedules?.now,
+  });
+  schedules.attach();
   const commandAdvisor = new CommandAdvisor({
     db: dbHandle.db,
     bus,
@@ -316,6 +351,10 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     runs,
     settings,
     log: app.log,
+  });
+  bus.subscribe((e) => {
+    if (e.type === 'project.deleted')
+      rmSync(screenshotDir(config.home, e.payload.projectId), { recursive: true, force: true });
   });
   // Work interrupted by a restart can't be resumed mid-stream: mark it failed.
   runs.failOrphans();
@@ -375,6 +414,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     planner,
     runs,
     orchestrator,
+    pullRequests,
     usage: new UsageService(dbHandle.db, engineRegistry, () => settings.get().pricing),
     errors: errorService,
     runner,
@@ -382,11 +422,12 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     deploys,
     telegram,
     files,
-    docs: new DocsService(dbHandle.db, files),
+    docs: new DocsService(dbHandle.db, files, config.home),
     safety,
     mcp,
     pms,
     sheets,
+    schedules,
     commandAdvisor,
     memory,
     git: gitManager,
@@ -426,19 +467,24 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerSafetyRoutes(app, ctx);
   registerAgentMcpRoutes(app, ctx);
   registerProjectSecretRoutes(app, ctx);
+  registerScheduleRoutes(app, ctx);
 
   app.addHook('onReady', async () => {
     attachments.sweepStaging();
     projects.resumeInterruptedOnboarding();
     orchestrator.start();
+    pullRequests.start();
     mcp.start();
+    schedules.start();
     if (opts.telegram?.autoStart ?? process.env.NODE_ENV !== 'test') void telegram.start();
   });
 
   app.addHook('onClose', async () => {
     sheets.stop();
+    await schedules.stop();
     commandAdvisor.stop();
     await pms.stop();
+    await pullRequests.stop();
     await orchestrator.stop();
     await mcp.stop();
     handoff.stop();

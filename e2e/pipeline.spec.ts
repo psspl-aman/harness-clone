@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { E2E } from '../playwright.config';
 
@@ -173,6 +173,50 @@ test.beforeAll(async ({ request }) => {
   });
 });
 
+test('desktop notifications: alerts when a background task finishes, and opens its project', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Alerts');
+  type W = Window & { shown: { title: string }[]; last?: { onclick?: () => void } };
+  await page.addInitScript(() => {
+    const w = window as unknown as W & { Notification: unknown };
+    w.shown = [];
+    w.Notification = class {
+      static permission = 'granted';
+      onclick?: () => void;
+      constructor(title: string) {
+        w.shown.push({ title });
+        w.last = this;
+      }
+      close() {}
+    };
+    Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+    localStorage.setItem(
+      'ai-harness-ui',
+      JSON.stringify({
+        state: {
+          desktopNotify: { enabled: true, kinds: ['attention', 'approval', 'finished'] },
+        },
+        version: 0,
+      }),
+    );
+  });
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  await page.getByRole('link', { name: 'Settings' }).first().click();
+  await expect(page).toHaveURL(/\/settings/);
+
+  const titles = () => page.evaluate(() => (window as unknown as W).shown.map((n) => n.title));
+  await expect.poll(titles, { timeout: 60_000 }).toHaveLength(2);
+  for (const title of await titles()) expect(title).toMatch(/^\w+-\d done$/);
+  await page.evaluate(() => (window as unknown as W).last?.onclick?.());
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}`));
+});
+
 test('approve a plan and watch agents build and merge it', async ({ page, request }) => {
   const project = await newProject(request, 'Greetings');
   await page.goto(`/projects/${project.id}`);
@@ -236,6 +280,140 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await expect(page.getByTestId('code-changes')).toContainText('gre-1.txt');
 });
 
+test('undo a merged task: revert and reopen it, rebuild it, then revert it for good', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Undo');
+  const subject = () =>
+    execFileSync('git', ['log', '-1', '--format=%s', 'main'], {
+      cwd: project.localPath,
+      encoding: 'utf8',
+    }).trim();
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog', { name: /^Hello file/ });
+  await d.getByRole('button', { name: 'Approve' }).click();
+
+  // Reopening is the default.
+  const revert = d.getByRole('button', { name: 'Revert', exact: true });
+  await expect(revert).toBeVisible({ timeout: 60_000 });
+  const file = join(project.localPath, 'und-1.txt');
+  expect(existsSync(file)).toBe(true);
+  await revert.click();
+  const confirm = page.getByRole('dialog', { name: 'Revert UND-1: Hello file?' });
+  const reopen = confirm.getByRole('checkbox', { name: /Reopen the task/ });
+  await expect(reopen).toBeChecked();
+  await confirm.getByRole('button', { name: 'Revert task' }).click();
+  await expect(page.getByText('UND-1 reverted').first()).toBeVisible();
+  await expect(d.getByTestId('task-reverted')).toContainText(
+    /Reverted on main .* edit it, then approve it to build it again/,
+  );
+  expect(subject()).toBe('Revert UND-1: Hello file');
+  expect(existsSync(file)).toBe(false);
+
+  // The Git tab shows where it stands.
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: 'Git', exact: true }).click();
+  await page.getByRole('tab', { name: /^Work by branch/ }).click();
+  const line = page
+    .getByTestId('git-work-group')
+    .getByRole('listitem')
+    .filter({ hasText: 'UND-1' });
+  await expect(line).toContainText('Reverted');
+  await expect(line.getByTitle('Revert commit')).toBeVisible();
+
+  // Edit it, approve it: agents build it from scratch and it merges again.
+  await page.getByRole('tab', { name: 'Plan & Tasks' }).click();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  await d.getByLabel('Title').fill('Hello file, take two');
+  await d.getByLabel('Title').blur();
+  await d.getByRole('button', { name: 'Approve' }).click();
+  await expect(revert).toBeVisible({ timeout: 60_000 });
+  await expect(d.getByTestId('task-reverted')).toBeHidden();
+  expect(subject()).toBe('Merge UND-1: Hello file, take two');
+  expect(existsSync(file)).toBe(true);
+
+  // Without reopening it stays done, marked as reverted.
+  await revert.click();
+  const again = page.getByRole('dialog', { name: /Revert UND-1/ });
+  await again.getByRole('checkbox', { name: /Reopen the task/ }).click();
+  await again.getByRole('button', { name: 'Revert task' }).click();
+  await expect(d.getByTestId('task-reverted')).toContainText('Reverted on main');
+  await expect(d.getByRole('button', { name: 'Approve' })).toBeHidden();
+  expect(existsSync(file)).toBe(false);
+});
+
+test('the drawer shows a followed pull request: state, checks, review and follow-up', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Followed');
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Done')).toHaveCount(2, { timeout: 60_000 });
+
+  // The test never talks to GitHub, so the pull request is added to the daemon's answer.
+  let pr: Record<string, unknown> = {
+    number: 12,
+    url: 'https://github.com/octo/shop/pull/12',
+    state: 'open',
+    ci: {
+      status: 'failed',
+      sha: 'abc1234',
+      at: Date.now(),
+      checks: [
+        { name: 'lint', conclusion: 'success', url: null, details: null },
+        {
+          name: 'test (ubuntu)',
+          conclusion: 'failure',
+          url: 'https://github.com/octo/shop/actions/runs/5',
+          details: 'expected 2, got 1',
+        },
+      ],
+    },
+    review: 'changes_requested',
+    rounds: 1,
+    updates: 1,
+    feedback: '2 review comments',
+    waiting: 'Building is paused for this project',
+    error: null,
+  };
+  await page.route(`**/api/projects/${project.id}/board`, async (route) => {
+    const res = await route.fetch();
+    const board = await res.json();
+    Object.assign(board.tasks[0].pipeline, { pr, pullRequestUrl: pr.url });
+    await route.fulfill({ response: res, json: board });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const card = page.getByRole('dialog').getByTestId('pull-request');
+  await expect(card.getByRole('link', { name: 'Pull request #12' })).toHaveAttribute(
+    'href',
+    'https://github.com/octo/shop/pull/12',
+  );
+  await expect(card).toContainText('Open');
+  await expect(card).toContainText('1 of 2 checks failed · Changes requested');
+  await expect(card).toContainText('Latest follow-up: 2 review comments · updated 1 time');
+  await expect(card).toContainText('Follow-up not started: Building is paused for this project');
+  await card.getByText('2 checks', { exact: true }).click();
+  await expect(card.getByText('expected 2, got 1')).toBeVisible();
+
+  pr = { ...pr, state: 'merged', waiting: null };
+  await page.reload();
+  await expect(list.getByRole('link', { name: 'PR merged' })).toBeVisible();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  await expect(card).toContainText('Merged');
+  await expect(card).not.toContainText('checks failed');
+});
+
 test('review before merge: request changes, then approve the merge', async ({ page, request }) => {
   await request.patch(`${E2E.daemonUrl}/api/settings`, {
     data: { pipeline: { requireHumanReviewBeforeMerge: true } },
@@ -266,10 +444,84 @@ test('review before merge: request changes, then approve the merge', async ({ pa
   });
 });
 
+test('browser check: page errors go to the Fixer, and before/after screenshots are kept', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(200_000);
+  const project = await newProject(request, 'Browser');
+  // The app lists the greeting files; its page throws while a task's file isn't fixed yet.
+  writeFileSync(
+    join(project.localPath, 'server.js'),
+    `const fs = require('fs');
+require('http').createServer((q, r) => {
+  const files = fs.readdirSync('.').filter((f) => f.endsWith('.txt'));
+  const broken = files.some((f) => fs.readFileSync(f, 'utf8').startsWith('Hello from'));
+  r.setHeader('content-type', 'text/html');
+  r.end('<body style="font:24px sans-serif;background:' + (files.length ? '#dcfce7' : '#fee2e2') + '"><h1>Greetings</h1>' +
+    (files.length ? '<ul><li>' + files.join('<li>') + '</ul>' : '<p>No greetings yet</p>') +
+    (broken ? '<script>throw new Error("greeting is broken")</script>' : ''));
+}).listen(process.env.PORT, () => console.log('Local: http://localhost:' + process.env.PORT + '/'));
+`,
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' });
+  git('add', 'server.js');
+  git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'Add app');
+  await request.patch(`${E2E.daemonUrl}/api/projects/${project.id}`, {
+    data: { commands: { test: 'ls *.txt', run: 'node server.js' } },
+  });
+
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Done')).toHaveCount(2, { timeout: 150_000 });
+
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog');
+  await d.getByRole('tab', { name: 'Review & tests' }).click();
+  const check = d.getByTestId('browser-check');
+  await expect(check).toContainText('The app loaded without errors');
+  await expect(check).toContainText(/http:\/\/localhost:\d+\/ · HTTP 200/);
+  const loaded = async (name: RegExp, scope = check) => {
+    const img = scope.getByRole('img', { name });
+    await img.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() => img.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth))
+      .toBe(1280);
+  };
+  await loaded(/^The app before BRO-1$/);
+  await loaded(/^The app after BRO-1$/);
+  // The first check failed and the Fixer got the page error: its test run says so.
+  await expect(
+    d.getByText(/The browser check failed: Uncaught error: greeting is broken/),
+  ).toBeVisible();
+
+  await d.getByRole('tab', { name: 'Report' }).click();
+  await loaded(/^The app before BRO-1$/, d.getByTestId('screenshots'));
+  await expect(d.getByRole('heading', { name: 'Browser check' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Docs shows the report with both pictures in it, and so does the export.
+  await page.getByRole('tab', { name: 'Docs' }).click();
+  await page.getByRole('button', { name: /BRO-1: Hello file/ }).click();
+  const doc = page.getByTestId('doc-content');
+  await loaded(/^Before this task$/, doc);
+  await loaded(/^After this task$/, doc);
+  const all = await request.get(`${E2E.daemonUrl}/api/projects/${project.id}/docs/export`);
+  expect((await all.text()).match(/data:image\/jpeg;base64/g)).toHaveLength(4);
+  // Running the app left nothing behind in the repo.
+  expect(git('status', '--porcelain')).toBe('');
+});
+
 test('git tab: carry agent work to a new working branch, merge it back and push it', async ({
   page,
   request,
 }) => {
+  test.slow(); // builds two tasks first, then walks through every branch action
   const project = await newProject(request, 'Branches');
   const git = (...args: string[]) =>
     execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' }).trim();

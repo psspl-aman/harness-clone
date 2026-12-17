@@ -93,6 +93,17 @@ export async function mergeBranchesInto(worktree: string, branches: string[]): P
   }
 }
 
+/** Merge `commit` into the worktree's branch (fast-forward when possible). False on conflicts. */
+export async function mergeInto(worktree: string, commit: string): Promise<boolean> {
+  if (await isAncestor(worktree, commit, 'HEAD')) return true;
+  const r = await git(worktree, [...(await identityArgs(worktree)), 'merge', '--no-edit', commit], {
+    allowFail: true,
+  });
+  if (r.code === 0) return true;
+  await git(worktree, ['merge', '--abort'], { allowFail: true });
+  return false;
+}
+
 /**
  * Secret-looking files in the working tree that `commitAll` keeps out of git: untracked
  * and not covered by .gitignore. Derived from the worktree, so it survives restarts.
@@ -167,6 +178,21 @@ export async function diff(dir: string, from: string, to = 'HEAD'): Promise<Task
 export async function removeWorktree(repo: string, path: string): Promise<void> {
   if (existsSync(path))
     await git(repo, ['worktree', 'remove', '--force', path], { allowFail: true });
+  await git(repo, ['worktree', 'prune'], { allowFail: true });
+}
+
+/** A throwaway checkout of `ref` with no branch of its own. Replaces anything left at `path`. */
+export async function addDetachedWorktree(repo: string, path: string, ref: string): Promise<void> {
+  await discardWorktree(repo, path);
+  mkdirSync(dirname(path), { recursive: true });
+  await git(repo, ['worktree', 'add', '--detach', path, ref]);
+}
+
+/** Remove a throwaway worktree even when git can't (e.g. a half-created one). */
+export async function discardWorktree(repo: string, path: string): Promise<void> {
+  await removeWorktree(repo, path);
+  if (!existsSync(path)) return;
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   await git(repo, ['worktree', 'prune'], { allowFail: true });
 }
 
@@ -257,16 +283,8 @@ export async function mergeIntoWorking(
 
   const checkout = await checkoutOf(repo, working);
   if (checkout) {
-    const local = await uncommittedPaths(checkout);
-    if (local.length) {
-      const changes = new Set(
-        (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', merged.tree])).out
-          .split('\0')
-          .filter(Boolean),
-      );
-      const overlap = local.filter((f) => changes.has(f));
-      if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
-    }
+    const overlap = await overlapWithLocal(checkout, merged.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
     const r = await git(
       checkout,
       [...(await identityArgs(checkout)), 'merge', '--no-ff', '--no-edit', '-m', message, branch],
@@ -301,6 +319,65 @@ export async function mergeIntoWorking(
   return { status: 'merged', commit };
 }
 
+/** Uncommitted files in `checkout` that moving HEAD to `tree` would change. */
+async function overlapWithLocal(checkout: string, tree: string): Promise<string[]> {
+  const local = await uncommittedPaths(checkout);
+  if (!local.length) return [];
+  const changes = new Set(
+    (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', tree])).out
+      .split('\0')
+      .filter(Boolean),
+  );
+  return local.filter((f) => changes.has(f));
+}
+
+/** First line of a commit's message. */
+export async function commitSubject(repo: string, commit: string): Promise<string> {
+  return (await git(repo, ['log', '-1', '--format=%s', commit])).out.trim();
+}
+
+/**
+ * Undo a merge commit on the working branch with a new revert commit. Computed with
+ * `git merge-tree` first, so a conflict never touches anything. When the branch is checked
+ * out it moves by fast-forward, so your unrelated uncommitted (and staged) work stays as it is.
+ * If the changes are already gone (e.g. you reverted by hand), no commit is added.
+ */
+export async function revertMerge(
+  repo: string,
+  mergeCommit: string,
+  working: string,
+  message: string,
+): Promise<MergeOutcome> {
+  const head = await revParse(repo, `refs/heads/${working}`);
+  if (!head) throw new Error(`Branch ${working} not found`);
+  if (!(await isAncestor(repo, mergeCommit, head)))
+    throw new Error(`${working} no longer contains merge ${mergeCommit.slice(0, 7)}`);
+  const identity = await identityArgs(repo);
+  const commitTree = async (tree: string, parent: string, msg: string) =>
+    (await git(repo, [...identity, 'commit-tree', tree, '-p', parent, '-m', msg])).out.trim();
+  // Revert = merge a commit that sits right after the merge and has the tree from before it.
+  const before = await commitTree(`${mergeCommit}^1^{tree}`, mergeCommit, message);
+  const result = await mergeTree(repo, working, before);
+  if (result.status === 'conflict') return result;
+  const headTree = (await git(repo, ['rev-parse', `${head}^{tree}`])).out.trim();
+  if (result.tree === headTree) return { status: 'merged', commit: head };
+
+  const checkout = await checkoutOf(repo, working);
+  if (checkout) {
+    const overlap = await overlapWithLocal(checkout, result.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
+  }
+  const commit = await commitTree(result.tree, head, message);
+  if (checkout) {
+    const r = await git(checkout, ['merge', '--ff-only', '--quiet', commit], { allowFail: true });
+    if (r.code !== 0)
+      throw new Error(`Could not update ${working}: ${(r.err || r.out).trim().split('\n').at(-1)}`);
+  } else {
+    await git(repo, ['update-ref', `refs/heads/${working}`, commit, head]);
+  }
+  return { status: 'merged', commit };
+}
+
 export async function isAncestor(repo: string, ancestor: string, of: string): Promise<boolean> {
   return (
     (await git(repo, ['merge-base', '--is-ancestor', ancestor, of], { allowFail: true })).code === 0
@@ -328,6 +405,13 @@ export async function changedPaths(dir: string, from: string, to = 'HEAD'): Prom
     files.push({ status: code === 'A' ? 'A' : code === 'D' ? 'D' : 'M', path: parts[i + 1]! });
   }
   return files;
+}
+
+/** Every file in a commit. */
+export async function listTree(dir: string, commit: string): Promise<string[]> {
+  return (await git(dir, ['ls-tree', '-r', '-z', '--name-only', commit])).out
+    .split('\0')
+    .filter(Boolean);
 }
 
 /** True when tracked files have no uncommitted changes (untracked files are ignored). */

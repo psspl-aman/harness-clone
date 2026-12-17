@@ -39,6 +39,9 @@ import { eventLine, ROLE_VERB } from '@/lib/agent-events';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { RevertTask } from './revert-task';
+import { PullRequestCard } from './pull-request-card';
+import { BrowserCheckCard, Screenshots } from './browser-check-card';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
@@ -148,6 +151,7 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
 
   return (
     <div className="space-y-3">
+      {task.pipeline.pr && <PullRequestCard pr={task.pipeline.pr} />}
       {task.pipeline.awaitingMergeReview && s === 'NEEDS_HUMAN' ? (
         <Banner tone="info" icon={<GitMerge className="text-primary size-4" />}>
           <p className="font-medium">{task.statusReason ?? 'Ready to merge'}</p>
@@ -239,7 +243,8 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
         </Banner>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <RevertTask task={task} />
         {running && (
           <Button
             size="sm"
@@ -268,7 +273,7 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
         )}
       </div>
 
-      {s !== 'DONE' && s !== 'CANCELLED' && (
+      {!['DRAFT', 'APPROVED', 'DONE', 'CANCELLED'].includes(s) && (
         <form
           className="flex gap-2"
           onSubmit={(e) => {
@@ -569,7 +574,8 @@ function Changes({ taskId }: { taskId: string }) {
   return <DiffView diff={diff.data} />;
 }
 
-function Report({ taskId }: { taskId: string }) {
+function Report({ task }: { task: TaskDto }) {
+  const taskId = task.id;
   const report = useQuery({
     queryKey: qk.taskDetail(taskId, 'report'),
     queryFn: () => api.pipeline.report(taskId),
@@ -581,7 +587,12 @@ function Report({ taskId }: { taskId: string }) {
         The Documenter writes the report once tests pass.
       </p>
     );
-  return <Markdown>{report.data.content}</Markdown>;
+  return (
+    <div className="space-y-4">
+      <Screenshots task={task} />
+      <Markdown>{report.data.content}</Markdown>
+    </div>
+  );
 }
 
 export type PipelineTab = 'details' | 'activity' | 'changes' | 'checks' | 'report';
@@ -636,8 +647,13 @@ export function PipelinePanel({
       <Stepper task={task} history={history} />
       {tab === 'activity' && <Activity taskId={task.id} />}
       {tab === 'changes' && <Changes taskId={task.id} />}
-      {tab === 'checks' && <ReviewsAndTests taskId={task.id} />}
-      {tab === 'report' && <Report taskId={task.id} />}
+      {tab === 'checks' && (
+        <>
+          <BrowserCheckCard task={task} />
+          <ReviewsAndTests taskId={task.id} />
+        </>
+      )}
+      {tab === 'report' && <Report task={task} />}
     </div>
   );
 }

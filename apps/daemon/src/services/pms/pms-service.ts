@@ -421,6 +421,15 @@ export class PmsService {
       return void r.unchanged++;
     }
     if (existing.status === 'DRAFT') {
+      // Reopened after a revert: the ticket is still closed from when the task was finished.
+      if (closed && existing.pipelineState.reverted) {
+        this.d.tasks.updateImported(
+          existing.id,
+          { externalUpdatedAt: issue.updatedAt },
+          { pmsSeen: hash },
+        );
+        return void r.unchanged++;
+      }
       if (closed) {
         this.d.tasks.updateImported(
           existing.id,
@@ -569,7 +578,10 @@ export class PmsService {
     }
     const body =
       to === 'DONE'
-        ? this.doneComment(t)
+        ? // Following up on an open pull request finishes the task again: one comment is enough.
+          t.pipeline.pr?.feedback
+          ? null
+          : this.doneComment(t)
         : to === 'FAILED'
           ? `AI Harness couldn't finish ${t.key}: ${t.statusReason ?? 'unknown error'}. It needs a look in AI Harness.`
           : null;

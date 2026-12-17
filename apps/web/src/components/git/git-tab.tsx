@@ -69,6 +69,10 @@ const STATE: Record<GitTaskRefDto['state'], { label: string; cls: string }> = {
     label: 'Merged',
     cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
+  reverted: {
+    label: 'Reverted',
+    cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/25',
+  },
   pull_request: {
     label: 'In pull request',
     cls: 'bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/25',
@@ -797,7 +801,7 @@ function TaskLine({
 }) {
   const s = STATE[t.state];
   const where =
-    t.state === 'merged'
+    t.state === 'merged' || t.state === 'reverted'
       ? t.mergedInto !== here && `into ${t.mergedInto}`
       : t.branchName && t.branchName !== here
         ? `on ${t.branchName}`
@@ -813,8 +817,19 @@ function TaskLine({
       <span className="min-w-0 flex-1 truncate">{t.title}</span>
       {where && <span className="text-muted-foreground truncate font-mono text-xs">{where}</span>}
       {t.mergeCommit && (
-        <span className="text-muted-foreground font-mono text-xs" title="Merge commit">
+        <span
+          className={cn(
+            'text-muted-foreground font-mono text-xs',
+            t.revertCommit && 'line-through',
+          )}
+          title="Merge commit"
+        >
           {t.mergeCommit.slice(0, 7)}
+        </span>
+      )}
+      {t.revertCommit && (
+        <span className="text-muted-foreground font-mono text-xs" title="Revert commit">
+          ↩ {t.revertCommit.slice(0, 7)}
         </span>
       )}
       {t.pullRequestUrl && (

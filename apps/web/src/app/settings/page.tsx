@@ -1,5 +1,6 @@
 'use client';
 
+import { DesktopNotifications } from '@/components/settings/desktop-notifications';
 import { MemoryList } from '@/components/memory/memory-list';
 import {
   AGENT_ROLES,
@@ -227,6 +228,13 @@ export default function SettingsPage() {
               onChange={(v) => set('pipeline', { reviewTests: v })}
             />
             <SwitchField
+              id="browserCheck"
+              label="Check the app in a browser"
+              hint="After the tests pass, AI Harness starts the app from the task’s branch, opens it in a headless browser and takes before and after screenshots. Load errors go to the Fixer. Needs a Run command that serves a web page; usually adds 10–60 seconds per task and uses no AI tokens."
+              checked={draft.pipeline.browserCheck}
+              onChange={(v) => set('pipeline', { browserCheck: v })}
+            />
+            <SwitchField
               id="autoApprovePlans"
               label="Approve plans automatically"
               hint="Tasks the Planner drafts start building right away, without waiting for you to review them. Agents still review and test every change."
@@ -242,6 +250,13 @@ export default function SettingsPage() {
                 { value: 'pull_request', label: 'Open a GitHub PR' },
               ]}
               onChange={(v) => set('pipeline', { mergeStrategy: v })}
+            />
+            <SwitchField
+              id="followUpPullRequests"
+              label="Follow up on pull requests"
+              hint="For projects that open GitHub PRs: when checks fail or a repository owner, member or collaborator leaves review comments, the Fixer handles it and updates the same PR. Up to “Max fix loops” rounds, then it asks you. Off: only the PR’s state is shown."
+              checked={draft.pipeline.followUpPullRequests}
+              onChange={(v) => set('pipeline', { followUpPullRequests: v })}
             />
             <SwitchField
               id="autoPushWorkingBranch"
@@ -366,6 +381,13 @@ export default function SettingsPage() {
             description="Your coding preferences, shared with every agent in every project (saved immediately)."
           >
             <MemoryList projectId={null} />
+          </Section>
+
+          <Section
+            title="Notifications"
+            description="How AI Harness reaches you when you’re not looking at it. Telegram is under Integrations."
+          >
+            <DesktopNotifications />
           </Section>
 
           <Section title="Safety" description="Guardrails applied to every agent run.">

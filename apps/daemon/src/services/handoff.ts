@@ -213,7 +213,9 @@ Read the task file first when earlier agents have already worked on this task.`)
 
   /** What earlier agents did, when this run is on a different engine than the last one. */
   private takeover(taskId: string, role: AgentRole, engineId: string): string | null {
-    const runs = this.source?.runsOf(taskId) ?? [];
+    // After a revert the task is built from scratch: runs from before it left nothing to take over.
+    const since = this.d.tasks.get(taskId).pipeline.reverted?.at ?? 0;
+    const runs = (this.source?.runsOf(taskId) ?? []).filter((r) => r.startedAt >= since);
     const last = runs.at(-1);
     if (!last || last.engineId === engineId) return null;
     const lines = runs

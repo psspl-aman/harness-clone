@@ -766,6 +766,17 @@ describe('error detection', () => {
       // The develop step ran the Fixer, not the Developer.
       expect(agent.calls().some((c) => c.stdin.includes('# Role: Developer'))).toBe(false);
       expect((await errorsOf()).find((x) => x.id === err.id)!.status).toBe('resolved');
+
+      // Reverting and reopening the fix puts the error back in its hands.
+      await t.app.inject({
+        method: 'POST',
+        url: `/api/tasks/${taskId}/revert`,
+        payload: { reopen: true },
+      });
+      expect((await errorsOf()).find((x) => x.id === err.id)).toMatchObject({
+        status: 'fixing',
+        fixTaskId: taskId,
+      });
     },
   );
 
@@ -838,7 +849,7 @@ describe('error detection', () => {
     expect(second.id).toBe(first.id);
     expect(second.occurrences).toBe(2);
     expect(second.message).toBe('Auth failed using [REDACTED] and [REDACTED]');
-    expect(second.excerpt).toBe('token=[REDACTED]');
+    expect(second.excerpt).toBe('token=[REDACTED]'); // gforge:allow
 
     const stored = await errorsOf();
     const deduped = stored.filter((x) => x.matcher === 'service-ready');

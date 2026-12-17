@@ -8,6 +8,7 @@ import { MEMORY_KINDS } from './enums';
 /**
  * What a fix addresses. `test_quality`: the tests still pass with the change reverted;
  * `test_review`: the Reviewer asked for better tests. Both return to testing.
+ * `pull_request`: failing checks or review comments on the task's open pull request.
  */
 export const FIX_SOURCES = [
   'review',
@@ -16,12 +17,114 @@ export const FIX_SOURCES = [
   'test_review',
   'human',
   'failure',
+  'pull_request',
 ] as const;
 export type FixSource = (typeof FIX_SOURCES)[number];
 
 /** What a review looked at: the change itself, or (after testing) the tests for it. */
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
+
+/** How a task's merge was undone. */
+export interface RevertedDto {
+  /** The revert commit. */
+  commit: string;
+  branch: string;
+  /** The merge that was undone. */
+  mergeCommit: string;
+  at: number;
+}
+
+export const RevertTaskInputSchema = z.object({
+  /** Put the task back to draft afterwards, to edit and build it again. */
+  reopen: z.boolean().default(false),
+});
+export type RevertTaskInput = z.input<typeof RevertTaskInputSchema>;
+
+/** One CI check on a commit (a GitHub check run or commit status). */
+export interface CiCheckDto {
+  name: string;
+  /** success, failure, neutral, skipped, cancelled, timed_out, action_required… or pending. */
+  conclusion: string;
+  url: string | null;
+  /** Why it failed: the check's output summary and annotations (failed checks only). */
+  details: string | null;
+}
+
+/** The checks of one commit on GitHub, summed up. */
+export interface CiResultDto {
+  /** `none`: no checks have shown up (the branch has no CI, or it hasn't started yet). */
+  status: 'pending' | 'passed' | 'failed' | 'none';
+  sha: string;
+  checks: CiCheckDto[];
+  at: number;
+}
+
+/** The pull request AI Harness opened for a task, followed until it's merged or closed. */
+export interface PullRequestDto {
+  number: number;
+  url: string;
+  state: 'open' | 'merged' | 'closed';
+  /** Checks on the pull request's latest commit; null until they were read. */
+  ci: CiResultDto | null;
+  /** Where the trusted reviewers (owners, members, collaborators) stand. */
+  review: 'none' | 'approved' | 'changes_requested';
+  /** Automatic follow-up rounds used so far (capped by Max fix loops). */
+  rounds: number;
+  /** Times the pull request was updated with a follow-up. */
+  updates: number;
+  /** What the latest follow-up is about, e.g. "2 review comments". */
+  feedback: string | null;
+  /** There is something to fix, but the follow-up can't start yet (or is turned off). */
+  waiting: string | null;
+  /** The last problem reading it from GitHub. */
+  error: string | null;
+}
+
+/** `PullRequestDto` plus what following it needs to remember. */
+export interface PullRequestState extends PullRequestDto {
+  repo: string;
+  /** Feedback for the Fixer: failing check output and quoted review comments. */
+  feedbackText?: string | null;
+  /** Commits whose failing checks, and review comments, that were already acted on. */
+  handledShas: string[];
+  handledComments: string[];
+}
+
+/** Outcome of opening the app in a headless browser after the tests pass. */
+export type BrowserCheckDto =
+  | {
+      status: 'passed' | 'failed';
+      /** The page that was opened; empty when the app exited before serving one. */
+      url: string;
+      /** HTTP status of the page, when it answered. */
+      httpStatus: number | null;
+      /** Uncaught page errors, failed loads and blank pages: these fail the check. */
+      errors: string[];
+      /** Console errors: reported, but don't fail the check on their own. */
+      consoleErrors: string[];
+      /** An "after" screenshot was saved. */
+      screenshot: boolean;
+      at: number;
+    }
+  | {
+      /** Not judged: no browser, no web page to open, or the app never came up. */
+      status: 'skipped';
+      reason: string;
+      at: number;
+    };
+
+/** The app as it was before the task (at its base commit), to compare with the "after". */
+export interface BrowserBeforeDto {
+  /** A "before" screenshot was saved. */
+  screenshot: boolean;
+  /** Why there is none. */
+  reason: string | null;
+  at: number;
+}
+
+export const SCREENSHOT_KINDS = ['before', 'after'] as const;
+export type ScreenshotKind = (typeof SCREENSHOT_KINDS)[number];
 
 export interface PipelineState {
   /** Commit the task branch started from (diff base). */
@@ -55,11 +158,24 @@ export interface PipelineState {
   conflictFiles?: string[];
   mergeCommit?: string | null;
   mergedInto?: string | null;
+  /** Set when the task's merge was reverted; cleared once a rebuilt version is delivered. */
+  reverted?: RevertedDto | null;
   lastError?: { kind: EngineErrorKind | 'MERGE' | 'VERIFY'; message: string } | null;
   /** Consecutive quota pauses without a known reset time (drives backoff). */
   quotaProbe?: number;
   /** Automatic resumes after an auth pause; capped so a broken credential can't loop. */
   authResumes?: number;
+  /** The pull request opened for this task. Absent on ones opened before follow-ups existed. */
+  pr?: PullRequestState | null;
+  /** Latest browser check of the running app. */
+  browserCheck?: BrowserCheckDto | null;
+  /** The same check at the task's base commit: done once per `commit`. */
+  browserBefore?: (BrowserBeforeDto & { commit: string; errors: string[] }) | null;
+  /**
+   * Set while the worktree temporarily holds the source files of this commit for the "before"
+   * screenshot. Still set after a crash, so the task's own files are put back first.
+   */
+  sourcesAt?: string | null;
   /** Set when resuming after a pause: continue the interrupted role's session. */
   resumeHint?: { role: AgentRole; sessionId: string | null; summary: string } | null;
   /** The PMS ticket changed while the task was in progress. */
@@ -79,10 +195,18 @@ export interface TaskPipelineDto {
   awaitingMergeReview: boolean;
   blockedReason: string | null;
   pullRequestUrl: string | null;
+  /** The followed pull request; null without one (or when it predates follow-ups). */
+  pr: PullRequestDto | null;
   resumeAt: number | null;
   tokens: number;
   costUsd: number;
   lastError: string | null;
+  /** The task's merge was undone (it may be reopened and on its way to a new version). */
+  reverted: RevertedDto | null;
+  /** Merged here, so it can be reverted. */
+  revertible: boolean;
+  browserCheck: BrowserCheckDto | null;
+  browserBefore: BrowserBeforeDto | null;
 }
 
 // ─── Structured role outputs ─────────────────────────────────────────────────

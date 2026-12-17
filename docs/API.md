@@ -142,11 +142,13 @@ Live output arrives as transient `terminal.output` events (`{ terminalId, data }
 | POST   | `/api/tasks/:id/steer`                                 | `{ message }`. Delivered to the running agent (restarts its step), or to the next run                     |
 | POST   | `/api/tasks/:id/approve-merge`                         | Merges a task waiting for your review (also retries a merge that was blocked by uncommitted changes)      |
 | POST   | `/api/tasks/:id/request-changes`                       | `{ comments }`. Sends the task back to the Fixer with your comments                                       |
+| POST   | `/api/tasks/:id/revert`                                | `{ reopen? }`. Undoes a merged task with a revert commit; `reopen` puts it back to draft. 409 if refused  |
 | GET    | `/api/tasks/:id/runs`                                  | Run summaries: role, engine, model, status, tokens, cost, files changed, timing                           |
 | GET    | `/api/tasks/:id/reviews`                               | Agent and human reviews, with comments                                                                    |
 | GET    | `/api/tasks/:id/tests`                                 | Test results, including AI Harness's own check logs                                                       |
 | GET    | `/api/tasks/:id/diff`                                  | `{ files: [{ path, status, additions, deletions }], patch }`. For merged tasks, the merge commit's change |
 | GET    | `/api/tasks/:id/report`                                | The task report (markdown)                                                                                |
+| GET    | `/api/tasks/:id/screenshots/:kind`                     | The `before` or `after` screenshot from the browser check (JPEG; 404 when there is none)                  |
 
 `POST /api/tasks/:id/fix` sends a FAILED or NEEDS_HUMAN task that has a branch to the Fixer, with its failure as the brief, then through review and tests (409 otherwise). `TaskDto.openErrors` counts the open errors recorded against the task.
 
@@ -223,6 +225,18 @@ Tool-map argument templates: a string that is exactly `{{var}}` is replaced by t
 Columns are matched by header name (Title/Task/Name, Description/Details, Priority/Prio, ID/Key, Size/Complexity/Points, Type, Status, Acceptance criteria) unless `columns` names them. Priority accepts words (Urgent, High, Medium, Low…), P0–P9 and numbers (1 = most important); rows are imported highest priority first. Rows whose status is done/closed/cancelled/skip are not imported. Google Sheets must be shared as "Anyone with the link" or published to the web. Sheet tasks are resolved with `/api/tasks/:id/pms-conflict` like tracker tickets. Live events: `sheet.source` and `sheet.removed`.
 
 `TaskDto.external` is set for imported tasks: `connectionId`, `provider` (`sheet` for spreadsheet rows), `id`, `url`, `updatedAt` and `conflict`. Live events: `mcp.updated`, `mcp.removed`, `pms.connections_changed`, `pms.mapping` and `pms.mapping_removed`.
+
+## Schedules
+
+| Method | Path                          | Description                                                                                                                                                                                                        |
+| ------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/projects/:id/schedules` | The project's schedules (`ScheduleDto[]`)                                                                                                                                                                          |
+| POST   | `/api/projects/:id/schedules` | Create: `name`, `kind` (`task` \| `checks`), `days` (0 = Sunday … 6), `time` (local `HH:MM`), `enabled?`, `autoApprove?`, and for `task` the `task` to create (`title`, `description?`, `type?`, `priority?`). 201 |
+| PATCH  | `/api/schedules/:id`          | Update any of those except `kind`                                                                                                                                                                                  |
+| DELETE | `/api/schedules/:id`          | Delete (created tasks stay; a run in progress is stopped)                                                                                                                                                          |
+| POST   | `/api/schedules/:id/run`      | Run now. 202; 409 if it's already running or the project is archived                                                                                                                                               |
+
+`lastResult.status` is `created`, `passed`, `failed`, `skipped` (its last task is still open) or `error`. Live events: `schedule.updated` and `schedule.removed`.
 
 ## Git (branches and the work on each)
 

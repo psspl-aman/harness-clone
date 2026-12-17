@@ -914,6 +914,17 @@ describe('pipeline: merging', () => {
       ).toContain('conflict in: shared.txt');
       expect(readFileSync(join(repo, 'shared.txt'), 'utf8')).toBe('resolved\n');
       expect(git(repo, 'branch', '--list', 'af/*')).toBe('');
+
+      // One merge carried both tasks: it is undone from the original, for both.
+      const undo = (id: string) =>
+        t.app.inject({ method: 'POST', url: `/api/tasks/${id}/revert`, payload: { reopen: true } });
+      expect((await undo(follow.id)).statusCode).toBe(409);
+      expect((await undo(original.id)).json().status).toBe('DRAFT');
+      expect(readFileSync(join(repo, 'shared.txt'), 'utf8')).toBe('main side\n');
+      expect(task(follow.id)).toMatchObject({
+        status: 'DONE',
+        pipeline: { reverted: { branch: 'main' } },
+      });
     },
   );
 
@@ -1024,6 +1035,212 @@ describe('pipeline: merging', () => {
     expect(git(repo, 'show', 'main:src/a.txt')).toBe('a');
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('my-experiment');
     expect(readFileSync(join(repo, 'scratch.txt'), 'utf8')).toBe('mine');
+  });
+});
+
+describe('undo a merged task', () => {
+  const revert = (id: string, payload?: object) =>
+    t.app.inject({ method: 'POST', url: `/api/tasks/${id}/revert`, payload });
+  const approve = (id: string) => t.app.inject({ method: 'POST', url: `/api/tasks/${id}/approve` });
+  const work = async () => {
+    const o = (await t.app.inject({ url: `/api/projects/${projectId}/git` })).json();
+    return o.work.flatMap((g: { branch: string; tasks: object[] }) =>
+      g.tasks.map((x) => ({ ...x, group: g.branch })),
+    );
+  };
+  /** Build and merge SA-1, which writes src/a.txt. */
+  const build = async (...more: PlannerTask[]) => {
+    script(
+      developer('SA-1', { 'src/a.txt': 'a' }),
+      developer('SA-2', { 'src/b.txt': 'b' }),
+      reviewer(),
+      tester(),
+      documenter(),
+    );
+    const { planId, tasks } = plan(pt('T1', 'A'), ...more);
+    const first = tasks[0]!.id;
+    await t.app.inject({
+      method: 'POST',
+      url: `/api/plans/${planId}/approve`,
+      payload: { taskIds: [first] },
+    });
+    await t.ctx.orchestrator.idle();
+    expect(task(first)).toMatchObject({ status: 'DONE', pipeline: { revertible: true } });
+    return tasks.map((x) => x.id);
+  };
+
+  it('undoes the merge with a revert commit, keeping unrelated uncommitted and staged work', async () => {
+    const [id] = await build();
+    const merge = git(repo, 'rev-parse', 'main');
+    writeFileSync(join(repo, 'notes.txt'), 'mine');
+    writeFileSync(join(repo, 'staged.txt'), 'staged');
+    git(repo, 'add', 'staged.txt');
+    expect(t.ctx.memory.list({ projectId }).some((m) => m.taskId === id)).toBe(true);
+
+    const res = await revert(id!);
+    expect(res.statusCode).toBe(200);
+    const commit = git(repo, 'rev-parse', 'main');
+    expect(res.json()).toMatchObject({
+      status: 'DONE',
+      pipeline: { revertible: false, reverted: { branch: 'main', commit, mergeCommit: merge } },
+    });
+    expect(git(repo, 'log', '-1', '--format=%s', 'main')).toBe('Revert SA-1: A');
+    expect(git(repo, 'rev-parse', 'main^')).toBe(merge);
+    expect(existsSync(join(repo, 'src/a.txt'))).toBe(false);
+    expect(readFileSync(join(repo, 'notes.txt'), 'utf8')).toBe('mine');
+    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('staged.txt');
+    // Agents no longer hear about it, and the Git tab lists it as reverted.
+    expect(t.ctx.memory.list({ projectId }).some((m) => m.taskId === id)).toBe(false);
+    expect(await work()).toMatchObject([
+      { key: 'SA-1', group: 'main', state: 'reverted', mergeCommit: merge, revertCommit: commit },
+    ]);
+    expect((await revert(id!)).statusCode).toBe(409);
+  });
+
+  it('moves the branch without touching your files when it is not checked out', async () => {
+    const [id] = await build();
+    git(repo, 'checkout', '-q', '-b', 'my-experiment');
+    expect((await revert(id!)).statusCode).toBe(200);
+    expect(git(repo, 'ls-tree', '-r', '--name-only', 'main')).not.toContain('src/a.txt');
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('a');
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  it('refuses when later work builds on it or your uncommitted files overlap', async () => {
+    const [id] = await build();
+    writeFileSync(join(repo, 'src/a.txt'), 'my edit');
+    const dirty = await revert(id!, { reopen: true });
+    expect(dirty.statusCode).toBe(409);
+    expect(dirty.json().error.message).toContain('src/a.txt');
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('my edit');
+
+    git(repo, ...GIT_ID, 'commit', '-qam', 'build on A');
+    const later = git(repo, 'rev-parse', 'main');
+    const conflicting = await revert(id!, { reopen: true });
+    expect(conflicting.statusCode).toBe(409);
+    expect(conflicting.json().error.code).toBe('REVERT_CONFLICT');
+    expect(git(repo, 'rev-parse', 'main')).toBe(later);
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(task(id!)).toMatchObject({ status: 'DONE', pipeline: { revertible: true } });
+  });
+
+  it('accepts a merge you already reverted by hand, without adding a commit', async () => {
+    const [id] = await build();
+    git(repo, ...GIT_ID, 'revert', '-m', '1', '--no-edit', 'HEAD');
+    const head = git(repo, 'rev-parse', 'main');
+    expect((await revert(id!, { reopen: true })).json().status).toBe('DRAFT');
+    expect(git(repo, 'rev-parse', 'main')).toBe(head);
+  });
+
+  it('reopens as a draft, waits for approval, then rebuilds and merges the same files again', async () => {
+    const [id] = await build();
+    const firstRuns = t.ctx.orchestrator.runsOf(id!).length;
+    const res = await revert(id!, { reopen: true });
+    expect(res.json()).toMatchObject({
+      status: 'DRAFT',
+      pipeline: { branch: null, fixLoops: 0, revertible: false, reverted: { branch: 'main' } },
+    });
+    expect(git(repo, 'branch', '--list', 'af/*')).toBe('');
+    // Its history stays: runs, the report and the change that was undone.
+    expect(t.ctx.orchestrator.runsOf(id!)).toHaveLength(firstRuns);
+    expect(t.ctx.orchestrator.report(id!)).not.toBeNull();
+    expect((await t.ctx.orchestrator.diffOf(id!)).files.map((f) => f.path)).toContain('src/a.txt');
+    expect(await work()).toMatchObject([{ key: 'SA-1', group: 'main', state: 'reverted' }]);
+
+    // Nothing is built until you approve it, and a new plan doesn't drop it.
+    await t.ctx.orchestrator.tick();
+    plan();
+    await t.ctx.orchestrator.idle();
+    expect(task(id!).status).toBe('DRAFT');
+    expect(t.ctx.orchestrator.runsOf(id!)).toHaveLength(firstRuns);
+
+    const edited = await t.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${id}`,
+      payload: { title: 'A, again' },
+    });
+    expect(edited.statusCode).toBe(200);
+    // The rebuild produces exactly the file that was reverted: it must land again.
+    expect((await approve(id!)).statusCode).toBe(200);
+    await t.ctx.orchestrator.idle();
+    expect(task(id!)).toMatchObject({
+      status: 'DONE',
+      pipeline: { reverted: null, revertible: true },
+    });
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('a');
+    expect(git(repo, 'log', '-1', '--format=%s', 'main')).toBe('Merge SA-1: A, again');
+    expect(t.ctx.orchestrator.runsOf(id!).length).toBe(firstRuns * 2);
+    expect((await t.ctx.orchestrator.diffOf(id!)).files.map((f) => f.path)).toContain('src/a.txt');
+    expect(await work()).toMatchObject([{ key: 'SA-1', state: 'merged', revertCommit: null }]);
+
+    // And it can be undone once more.
+    expect((await revert(id!)).statusCode).toBe(200);
+    expect(existsSync(join(repo, 'src/a.txt'))).toBe(false);
+  });
+
+  it('rebuilds on a new branch when the old one is still around', async () => {
+    const [id] = await build();
+    // You kept the task's branch and have it checked out elsewhere, so it can't be deleted.
+    const branch = task(id!).pipeline.branch!;
+    git(repo, 'branch', branch, 'main^2');
+    git(repo, 'worktree', 'add', '-q', join(root, 'mine'), branch);
+    await revert(id!, { reopen: true });
+    await approve(id!);
+    await t.ctx.orchestrator.idle();
+    expect(task(id!)).toMatchObject({ status: 'DONE', pipeline: { branch: `${branch}-2` } });
+    expect(readFileSync(join(repo, 'src/a.txt'), 'utf8')).toBe('a');
+    expect(git(repo, 'branch', '--list', branch)).toContain(branch);
+  });
+
+  it('makes waiting dependents wait again, and refuses while one is being built', async () => {
+    const [first, second] = await build(pt('T2', 'B', ['T1']));
+    await revert(first!, { reopen: true });
+    await approve(second!);
+    await t.ctx.orchestrator.tick();
+    expect(task(second!)).toMatchObject({ status: 'BLOCKED', statusReason: 'Waiting for SA-1' });
+
+    // Rebuilding SA-1 releases SA-2, which then stops half-way (the Reviewer is missing).
+    script(
+      developer('SA-1', { 'src/a.txt': 'a' }),
+      developer('SA-2', { 'src/b.txt': 'b' }),
+      reviewer({ stdinIncludes: ['# Role: Reviewer', 'Task SA-1:'] }),
+      tester(),
+      documenter(),
+    );
+    await approve(first!);
+    await t.ctx.orchestrator.idle();
+    expect(task(first!).status).toBe('DONE');
+    expect(task(second!).status).toBe('FAILED');
+    const refused = await revert(first!, { reopen: true });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toMatch(/SA-2 is being built on top of SA-1/);
+
+    await t.app.inject({ method: 'POST', url: `/api/tasks/${second}/cancel` });
+    expect((await revert(first!)).statusCode).toBe(200);
+  });
+
+  it('never undoes someone else’s merge for a task that changed nothing', async () => {
+    script(
+      role('Developer', 'Nothing to do.'),
+      reviewer(),
+      tester(),
+      role('Documenter', DOC), // no files either
+    );
+    const { planId, tasks } = plan(pt('T1', 'Nothing'));
+    await approveAll(planId);
+    await t.ctx.orchestrator.idle();
+    expect(task(tasks[0]!.id).status).toBe('DONE');
+    const head = git(repo, 'rev-parse', 'main');
+    const res = await revert(tasks[0]!.id);
+    expect(res.statusCode).toBe(409);
+    expect(git(repo, 'rev-parse', 'main')).toBe(head);
+  });
+
+  it('can only be reopened by reverting it', async () => {
+    const [id] = await build();
+    const res = await t.app.inject({ method: 'POST', url: `/api/tasks/${id}/unapprove` });
+    expect(res.statusCode).toBe(409);
+    expect(task(id!).status).toBe('DONE');
   });
 });
 

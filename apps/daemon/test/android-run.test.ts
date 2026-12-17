@@ -17,6 +17,7 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   let repo: string;
   let sdk: string;
   const path = process.env.PATH;
+  const androidHome = process.env.ANDROID_HOME;
 
   const until = async (fn: () => boolean | Promise<boolean>, ms = 10_000) => {
     const end = Date.now() + ms;
@@ -58,6 +59,7 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
     sdk = join(root, 'sdk');
     const bin = join(root, 'bin');
     process.env.PATH = `${bin}${delimiter}${path}`;
+    process.env.ANDROID_HOME = sdk; // read from the environment, not from the app config
     t = await createTestApp({ ANDROID_HOME: sdk }, { orchestrator: { autoStart: false } });
     const res = await t.app.inject({
       method: 'POST',
@@ -79,6 +81,8 @@ describe.skipIf(process.platform === 'win32')('running native Android on a devic
   });
   afterEach(async () => {
     process.env.PATH = path;
+    if (androidHome === undefined) delete process.env.ANDROID_HOME;
+    else process.env.ANDROID_HOME = androidHome;
     await t.cleanup();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });

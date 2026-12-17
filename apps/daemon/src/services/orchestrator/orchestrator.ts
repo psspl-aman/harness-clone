@@ -3,6 +3,7 @@ import {
   DocOutputSchema,
   RequestChangesInputSchema,
   ReviewOutputSchema,
+  RevertTaskInputSchema,
   resolveRouting,
   ROLE_LABELS,
   routingRuleFor,
@@ -13,16 +14,19 @@ import {
   type CheckResultDto,
   type Effort,
   type AgentRunResultDto,
+  type BrowserCheckDto,
   type CheckpointDto,
   type DocOutput,
   type FixSource,
   type PermissionProfile,
   type PipelineState,
   type PipelineStatusDto,
+  type PullRequestState,
   type ReviewDto,
   type ReviewOutput,
   type ReviewScope,
   type RoutingRule,
+  type ScreenshotKind,
   type RunSummaryDto,
   type TaskDiffDto,
   type TaskReportDto,
@@ -57,9 +61,12 @@ import { newId } from '../../lib/id';
 import type { GithubService } from '../github';
 import { extractJson } from '../planner/parse';
 import type { RunRecorder } from '../runs';
+import { screenshotPath } from '../screenshots';
 import type { MemoryService } from '../memory';
 import type { SettingsService } from '../settings';
 import type { TaskService } from '../tasks';
+import { checkBefore, discardNewChanges, failedAlready, restoreSources } from './before-check';
+import { formatBrowserCheck, notAWebPage, type BrowserChecker } from './browser-check';
 import * as gitops from './git-ops';
 import {
   conflictPrompt,
@@ -135,6 +142,8 @@ export interface OrchestratorDeps {
    * working branch after a merge when auto-push is on; without it, auto-push is skipped.
    */
   publish?: (projectId: string, branch: string) => Promise<void>;
+  /** Opens the running app in a headless browser after tests pass; without it, skipped. */
+  browserCheck?: BrowserChecker;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -619,6 +628,11 @@ export class Orchestrator {
     const project = this.project(task.projectId);
     const cfg = this.projectConfig(task.projectId);
     const reviewTests = cfg.reviewTests && !NO_TEST_REVIEW_TYPES.has(task.type);
+    // The daemon died while the old sources were swapped in for the "before" screenshot.
+    if (task.pipelineState.sourcesAt) {
+      await restoreSources(task.worktreePath!, task.pipelineState.sourcesAt);
+      this.patchState(task.id, { sourcesAt: null }, false);
+    }
     // Resuming after a restart or pause during the test review: the tests already passed
     // every check at this exact commit, so go straight back to reviewing them.
     const head = await gitops.revParse(task.worktreePath!, 'HEAD');
@@ -646,8 +660,14 @@ export class Orchestrator {
     // The project's CI/CD YAML must still parse: a task that breaks it goes back for a fix.
     const broken = brokenPipelines(project.localPath, task.worktreePath!);
     const ranChecks = checks.steps.length > 0;
-    const passed =
+    const checksPassed =
       agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok) && !broken.length;
+    const browser = checksPassed
+      ? await this.checkInBrowser(task, project, d.base ?? task.pipelineState.baseCommit, signal)
+      : null;
+    if (signal.aborted) return;
+    const browserFailed = browser?.status === 'failed';
+    const passed = checksPassed && !browserFailed;
     // Only worth asking whether the tests catch the change once they pass at all.
     const failBefore: TestsCatchChangeResult | null =
       passed && cfg.checkTestsFailWithoutChange
@@ -679,6 +699,7 @@ export class Orchestrator {
       .map((r) => r.name);
     const log = [
       `## AI Harness checks\n${formatCheckSummary(checkResults)}${ranChecks ? `\n\n${formatChecks(sanitizedSteps)}` : ''}`,
+      browser ? formatBrowserCheck(browser) : '',
       failBefore ? this.redact(formatTestsCatchChange(failBefore)) : '',
       broken.length
         ? this.redact(
@@ -695,9 +716,11 @@ export class Orchestrator {
       ? `${agentSummary}\n\nThis change breaks ${broken.map((p) => p.path).join(', ')} (invalid YAML): ${this.redact(broken[0]!.error ?? '')}.`
       : ranChecks && !checks.ok && agent.passed
         ? `${agentSummary}\n\nAI Harness's own checks failed: \`${sanitizedSteps.at(-1)!.command}\` exited ${sanitizedSteps.at(-1)!.exitCode}.`
-        : missed
-          ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
-          : agentSummary;
+        : browserFailed
+          ? `${agentSummary}\n\nThe browser check failed: ${browser.errors[0] ?? 'the page has errors'}`
+          : missed
+            ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
+            : agentSummary;
     const summary =
       passed && !missed && unexecutedRequired.length > 0
         ? `${summaryBase}\n\nIndependent checks NOT EXECUTED: ${unexecutedRequired.join(', ')} (relying on Tester self-report).`
@@ -724,14 +747,24 @@ export class Orchestrator {
     this.patchState(task.id, { lastTestResultId: id });
     if (!passed) {
       this.patchState(task.id, { fixSource: 'tests' });
-      this.advance(task.id, 'FIXING', 'Tests or build failed');
+      this.advance(
+        task.id,
+        'FIXING',
+        browserFailed ? 'The app failed the browser check' : 'Tests or build failed',
+      );
       this.notify(
         task,
         'warning',
-        broken.length ? `${task.key} broke a CI/CD file` : `Tests failed on ${task.key}`,
+        broken.length
+          ? `${task.key} broke a CI/CD file`
+          : browserFailed
+            ? `${task.key} failed the browser check`
+            : `Tests failed on ${task.key}`,
         broken.length
           ? `${broken[0]!.path}: ${this.redact(broken[0]!.error ?? '')}`
-          : (agentFailures[0] ?? agentSummary),
+          : browserFailed
+            ? (browser.errors[0] ?? agentSummary)
+            : (agentFailures[0] ?? agentSummary),
       );
       return;
     }
@@ -754,6 +787,83 @@ export class Orchestrator {
       testsPassedAt: await gitops.revParse(task.worktreePath!, 'HEAD'),
     });
     await this.reviewTests(this.row(task.id), driver, project);
+  }
+
+  /**
+   * Start the app from the task's worktree, open it in a headless browser and keep a screenshot,
+   * plus one of how it looked before the task. Null when the check is off or there's no run
+   * command. A failure the app already had before the task isn't held against it.
+   */
+  private async checkInBrowser(
+    task: TaskRow,
+    project: ProjectRow,
+    base: string | undefined,
+    signal: AbortSignal,
+  ): Promise<BrowserCheckDto | null> {
+    const { commands } = project;
+    const command = commands.run?.trim() ?? '';
+    const run = this.d.browserCheck;
+    if (!run || !this.d.settings.get().pipeline.browserCheck) return null;
+    if (!command && !commands.services?.length) return null;
+
+    const worktree = task.worktreePath!;
+    const check = async (kind: ScreenshotKind, startTimeoutMs?: number) => {
+      const r = await run({
+        cwd: worktree,
+        command,
+        env: this.d.projectEnv?.(task.projectId, 'checks'),
+        screenshotPath: screenshotPath(this.d.home, task.projectId, task.id, kind),
+        signal,
+        startTimeoutMs,
+      }).catch((err: Error): BrowserCheckDto => {
+        // A problem with the check itself says nothing about the task.
+        this.d.log.warn({ err, taskId: task.id, kind }, 'browser check could not run');
+        return {
+          status: 'skipped',
+          reason: `The check couldn’t run: ${err.message}`,
+          at: Date.now(),
+        };
+      });
+      return r.status === 'skipped'
+        ? { ...r, reason: this.redact(r.reason) }
+        : {
+            ...r,
+            errors: r.errors.map((e) => this.redact(e)),
+            consoleErrors: r.consoleErrors.map((e) => this.redact(e)),
+          };
+    };
+
+    const notWeb = notAWebPage(commands, project.onboardingReport?.mobileProjects);
+    let result: BrowserCheckDto;
+    if (notWeb) result = { status: 'skipped', reason: notWeb, at: Date.now() };
+    else {
+      const known = await gitops.uncommittedPaths(worktree);
+      try {
+        result = await check('after');
+        if (signal.aborted) return null;
+        let before = this.row(task.id).pipelineState.browserBefore;
+        if (base && result.status !== 'skipped' && before?.commit !== base) {
+          before = await checkBefore(
+            worktree,
+            base,
+            () => check('before', 30_000),
+            (sourcesAt) => this.patchState(task.id, { sourcesAt }, false),
+          );
+          if (signal.aborted) return null;
+          this.patchState(task.id, { browserBefore: before }, false);
+        }
+        if (before && failedAlready(result, before))
+          result = {
+            status: 'skipped',
+            reason: `The app fails the same way without this task’s change: ${result.status === 'failed' ? result.errors[0] : ''}`,
+            at: Date.now(),
+          };
+      } finally {
+        await discardNewChanges(worktree, known);
+      }
+    }
+    this.patchState(task.id, { browserCheck: result });
+    return result;
   }
 
   /** The Reviewer checks the passing tests themselves: do they really test the task? */
@@ -815,6 +925,10 @@ export class Orchestrator {
       return;
     }
     const source = task.pipelineState.fixSource ?? 'review';
+    const pr = task.pipelineState.pr;
+    // The worktree was removed when the pull request was opened: bring it back.
+    if (pr && !existsSync(task.worktreePath!) && !(await this.reopenWorktree(task, project, pr)))
+      return;
     const out = await this.runRole(
       task,
       driver,
@@ -893,6 +1007,7 @@ export class Orchestrator {
   private async doFinalize(taskId: string): Promise<void> {
     const task = this.row(taskId);
     const project = this.project(task.projectId);
+    if (task.pipelineState.pr) return this.updatePullRequest(task, project, task.pipelineState.pr);
     const working = task.baseBranch ?? project.workingBranch ?? project.defaultBranch ?? 'main';
     const cfg = this.projectConfig(task.projectId);
     const done = (reason: string, patch: Partial<typeof tasks.$inferInsert> = {}) => {
@@ -901,7 +1016,8 @@ export class Orchestrator {
         .set({ ...patch, completedAt: Date.now() })
         .where(eq(tasks.id, taskId))
         .run();
-      this.patchState(taskId, { awaitingMergeReview: false });
+      // A task rebuilt after being reverted is delivered again: the old revert no longer applies.
+      this.patchState(taskId, { awaitingMergeReview: false, reverted: null });
       this.d.tasks.transition(taskId, 'DONE', reason, 'orchestrator');
     };
 
@@ -919,6 +1035,8 @@ export class Orchestrator {
           body,
         });
         await gitops.removeWorktree(project.localPath, task.worktreePath!);
+        // From here on the PullRequestFollower watches it (checks, reviews, merge).
+        this.patchState(taskId, { pr: newPullRequest(project.githubRepo, pr) }, false);
         done(`Pull request #${pr.number} opened`, { pullRequestUrl: pr.url });
         this.notify(task, 'success', `${task.key} done — PR #${pr.number} opened`, task.title);
       } catch (err) {
@@ -956,6 +1074,7 @@ export class Orchestrator {
             blockedBy: null,
             mergeCommit: outcome.commit,
             mergedInto: working,
+            reverted: null,
           });
           this.d.db
             .update(tasks)
@@ -1011,6 +1130,210 @@ export class Orchestrator {
       `${task.key} has merge conflicts`,
       `Created ${follow.key} to resolve them.`,
     );
+  }
+
+  // ─── Pull request follow-ups (see PullRequestFollower) ─────────────────────
+
+  patchPullRequest(taskId: string, patch: Partial<PullRequestState>): void {
+    const pr = this.row(taskId).pipelineState.pr;
+    if (!pr) return;
+    if (patch.error) patch = { ...patch, error: this.redact(patch.error) };
+    if (patch.ci)
+      patch = {
+        ...patch,
+        ci: {
+          ...patch.ci,
+          checks: patch.ci.checks.map((c) => ({
+            ...c,
+            details: c.details && this.redact(c.details),
+          })),
+        },
+      };
+    this.patchState(taskId, { pr: { ...pr, ...patch } });
+  }
+
+  /**
+   * Reopen a finished task because its pull request has failing checks or review comments. The
+   * feedback counts as handled once the round starts (or the task is handed to you at the cap).
+   * Returns why it can't start yet; the follower asks again on its next poll.
+   */
+  followUpPullRequest(
+    taskId: string,
+    f: { summary: string; text: string; shas: string[]; comments: string[] },
+  ): string | null {
+    const t = this.row(taskId);
+    const pr = t.pipelineState.pr;
+    if (!pr || t.status !== 'DONE') return null;
+    if (!this.d.settings.get().pipeline.followUpPullRequests)
+      return 'Following up on pull requests is turned off (Settings → Pipeline)';
+    const cfg = this.projectConfig(t.projectId);
+    if (cfg.paused) return 'Building is paused for this project';
+    const budget = this.budgetFor(t.projectId);
+    if (budget !== null && this.monthToDateCostUsd(t.projectId) >= budget)
+      return `The monthly budget of $${budget.toFixed(2)} is used up`;
+    const running = [...this.drivers.values()].filter((d) => d.projectId === t.projectId).length;
+    if (pr.rounds < cfg.maxFixLoops && running >= cfg.maxTasks)
+      return 'Waiting for another task to finish';
+
+    const summary = this.redact(f.summary);
+    const title = `PR #${pr.number}`;
+    const atCap = pr.rounds >= cfg.maxFixLoops;
+    this.d.db
+      .update(tasks)
+      .set({ fixLoopCount: 0, resumeToStatus: atCap ? 'FIXING' : null })
+      .where(eq(tasks.id, taskId))
+      .run();
+    this.patchState(
+      taskId,
+      {
+        fixSource: 'pull_request',
+        lastError: null,
+        pr: {
+          ...pr,
+          rounds: pr.rounds + (atCap ? 0 : 1),
+          feedback: summary,
+          feedbackText: this.redact(f.text),
+          waiting: null,
+          handledShas: [...pr.handledShas, ...f.shas].slice(-50),
+          handledComments: [...pr.handledComments, ...f.comments],
+        },
+      },
+      false,
+    );
+    if (atCap) {
+      const reason = `${title} still has ${summary} after ${pr.rounds} automatic follow-up${pr.rounds === 1 ? '' : 's'}. Retry to have the Fixer try again, or take it from here on GitHub.`;
+      this.d.tasks.transition(taskId, 'NEEDS_HUMAN', reason, 'orchestrator');
+      this.notify(t, 'error', `${t.key} needs you`, reason);
+      return null;
+    }
+    this.d.tasks.transition(taskId, 'FIXING', `${title}: ${summary}`, 'orchestrator');
+    this.notify(t, 'warning', `${t.key}: fixing ${title}`, summary);
+    this.schedule();
+    return null;
+  }
+
+  /** The pull request was merged or closed on GitHub. */
+  async pullRequestEnded(taskId: string, state: 'merged' | 'closed'): Promise<void> {
+    const t = this.row(taskId);
+    const pr = t.pipelineState.pr;
+    if (!pr || pr.state !== 'open') return;
+    this.patchPullRequest(taskId, { state, waiting: null, error: null });
+    this.d.bus.emit('project.git', { projectId: t.projectId, action: 'pull_request' }, [
+      Topics.project(t.projectId),
+    ]);
+    if (state === 'closed') {
+      this.notify(
+        t,
+        'warning',
+        `${t.key}: PR #${pr.number} closed`,
+        'It was closed on GitHub without being merged.',
+      );
+      return;
+    }
+    // Merged by you while the task was waiting for you: nothing is left to do. (A running
+    // follow-up finishes by itself and finds the pull request merged.)
+    if (t.status === 'NEEDS_HUMAN' || t.status === 'FAILED') {
+      if (t.worktreePath)
+        await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath);
+      this.finishPullRequest(taskId, `Pull request #${pr.number} merged`);
+    }
+    this.notify(
+      t,
+      'success',
+      `${t.key}: PR #${pr.number} merged`,
+      `Merged into ${t.baseBranch ?? 'its base branch'} on GitHub. Pull to get it on this machine.`,
+    );
+  }
+
+  /** Done again after a follow-up; `completedAt` stays the time the task was first finished. */
+  private finishPullRequest(taskId: string, reason: string) {
+    this.d.db.update(tasks).set({ resumeToStatus: null }).where(eq(tasks.id, taskId)).run();
+    this.patchState(taskId, { awaitingMergeReview: false, lastError: null }, false);
+    this.d.tasks.transition(taskId, 'DONE', reason, 'orchestrator');
+  }
+
+  /**
+   * The task branch in a worktree again, including commits others pushed to the pull request.
+   * Returns false when the task was handed to the user instead.
+   */
+  private async reopenWorktree(
+    task: TaskRow,
+    project: ProjectRow,
+    pr: PullRequestState,
+  ): Promise<boolean> {
+    const branch = task.branchName!;
+    const remote = await this.d.github.fetchBranch(project.localPath, pr.repo, branch);
+    const base = remote ?? task.baseBranch ?? project.workingBranch ?? 'main';
+    await gitops.ensureWorktree(project.localPath, task.worktreePath!, branch, base);
+    if (!remote || (await gitops.mergeInto(task.worktreePath!, remote))) return true;
+    this.d.db.update(tasks).set({ resumeToStatus: 'FIXING' }).where(eq(tasks.id, task.id)).run();
+    this.needsHuman(
+      task,
+      `${branch} has commits here and on GitHub that conflict. Merge them in ${task.worktreePath}, then retry.`,
+      {},
+    );
+    return false;
+  }
+
+  /** Push a finished follow-up to the pull request it belongs to (a normal push, never forced). */
+  private async updatePullRequest(task: TaskRow, project: ProjectRow, pr: PullRequestState) {
+    const title = `Pull request #${pr.number}`;
+    const branch = task.branchName!;
+    const path = task.worktreePath!;
+    // Approving again (the Retry button) runs this step again.
+    const stop = (reason: string) =>
+      this.needsHuman(task, reason, {
+        awaitingMergeReview: true,
+        lastError: { kind: 'MERGE', message: reason },
+      });
+    try {
+      const live = await this.d.github.pullRequest(pr.repo, pr.number);
+      if (live.state !== 'open') {
+        await this.pullRequestEnded(task.id, live.state);
+        await gitops.removeWorktree(project.localPath, path);
+        // A task waiting for the merge approval was already finished by pullRequestEnded.
+        if (this.row(task.id).status !== 'DONE')
+          this.finishPullRequest(
+            task.id,
+            `${title} was ${live.state} before this follow-up was pushed; its commits are on ${branch}`,
+          );
+        return;
+      }
+      const remote = await this.d.github.fetchBranch(project.localPath, pr.repo, branch);
+      if (remote && existsSync(path) && !(await gitops.mergeInto(path, remote)))
+        return stop(
+          `Someone pushed to ${branch} on GitHub, and it conflicts with this follow-up. Merge the two in ${path}, then approve.`,
+        );
+      const head = await gitops.revParse(project.localPath, `refs/heads/${branch}`);
+      const changed = head !== remote;
+      if (changed)
+        await this.d.github.push(project.localPath, pr.repo, branch, { fastForward: true });
+      await gitops.removeWorktree(project.localPath, path);
+      this.patchPullRequest(task.id, {
+        ...(changed ? { updates: pr.updates + 1, ci: null } : {}),
+        waiting: null,
+      });
+      this.finishPullRequest(
+        task.id,
+        changed ? `${title} updated` : `${title}: the follow-up made no changes`,
+      );
+      if (changed)
+        this.notify(
+          task,
+          'success',
+          `${task.key} done — PR #${pr.number} updated`,
+          pr.feedback ?? '',
+        );
+      else
+        this.notify(
+          task,
+          'warning',
+          `${task.key}: nothing to change on PR #${pr.number}`,
+          `The Fixer looked at ${pr.feedback ?? 'the feedback'} and changed nothing. Its answer is in the task’s activity.`,
+        );
+    } catch (err) {
+      stop(`Could not update pull request #${pr.number}: ${(err as Error).message}`);
+    }
   }
 
   // ─── User controls ─────────────────────────────────────────────────────────
@@ -1112,6 +1435,10 @@ export class Orchestrator {
   async restart(taskId: string): Promise<void> {
     const t = this.row(taskId);
     if (t.status !== 'CANCELLED') throw conflict(`${t.key} can only be restarted once cancelled`);
+    if (t.pipelineState.pr?.state === 'open')
+      throw conflict(
+        `${t.key} has an open pull request (#${t.pipelineState.pr.number}). Resume it, or close the pull request first`,
+      );
     const project = this.project(t.projectId);
     if (t.worktreePath) await gitops.removeWorktree(project.localPath, t.worktreePath);
     if (t.branchName) await gitops.deleteBranch(project.localPath, t.branchName);
@@ -1137,6 +1464,145 @@ export class Orchestrator {
     this.schedule();
   }
 
+  /**
+   * Undo a merged task on the branch it merged into, with a revert commit. Refused (nothing
+   * changed) when it would conflict with later work or your uncommitted files, or while tasks
+   * that depend on it are being built. With `reopen`, the task goes back to draft with a fresh
+   * pipeline; agents rebuild it once you approve it again.
+   */
+  async revert(taskId: string, raw: unknown): Promise<void> {
+    const { reopen } = RevertTaskInputSchema.parse(raw ?? {});
+    await this.withMergeLock(this.row(taskId).projectId, () => this.doRevert(taskId, reopen));
+    this.schedule();
+  }
+
+  private async doRevert(taskId: string, reopen: boolean): Promise<void> {
+    const t = this.row(taskId);
+    const { mergeCommit, mergedInto, reverted, conflictOf } = t.pipelineState;
+    if (reverted) throw conflict(`${t.key} is already reverted`);
+    if (t.status !== 'DONE' || !mergeCommit || !mergedInto)
+      throw conflict(
+        `${t.key} wasn’t merged here${t.pullRequestUrl ? ' (it went through a pull request — revert it on GitHub)' : ''}, so there’s nothing to revert`,
+      );
+    if (conflictOf)
+      throw conflict(
+        `${t.key} only resolved conflicts for ${this.row(conflictOf).key} — revert that task instead`,
+      );
+    const building = this.dependentsInProgress(taskId);
+    if (building.length)
+      throw conflict(
+        `${building.join(', ')} ${building.length > 1 ? 'are' : 'is'} being built on top of ${t.key}. Let ${building.length > 1 ? 'them' : 'it'} finish or cancel first, then revert.`,
+      );
+    const project = this.project(t.projectId);
+    const repo = project.localPath;
+    // Tasks merged by the same commit: the follow-up that resolved this one's conflicts.
+    const followUps = this.d.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.projectId, t.projectId))
+      .all()
+      .filter(
+        (x) => x.pipelineState.conflictOf === t.id && x.pipelineState.mergeCommit === mergeCommit,
+      );
+    let outcome: gitops.MergeOutcome;
+    try {
+      // A task that changed nothing merged nothing: its "merge" is someone else's commit.
+      const subject = await gitops.commitSubject(repo, mergeCommit);
+      if (![t, ...followUps].some((x) => subject.startsWith(`Merge ${x.key}:`)))
+        throw new Error(`${t.key} didn’t change any files`);
+      outcome = await gitops.revertMerge(
+        repo,
+        mergeCommit,
+        mergedInto,
+        this.redact(
+          `Revert ${t.key}: ${t.title}\n\nThis reverts merge ${mergeCommit}.\nReverted with AI Harness.`,
+        ),
+      );
+    } catch (err) {
+      throw conflict(`${t.key} can’t be reverted: ${this.redact((err as Error).message)}`);
+    }
+    if (outcome.status === 'conflict')
+      throw new AppError(
+        409,
+        'REVERT_CONFLICT',
+        `Later changes on ${mergedInto} build on ${t.key}${outcome.files.length ? ` (${gitops.listFiles(outcome.files)})` : ''}, so it can’t be reverted automatically. Nothing was changed.`,
+        { files: outcome.files },
+      );
+    if (outcome.status === 'dirty')
+      throw conflict(
+        `Your uncommitted changes to ${gitops.listFiles(outcome.files)} in ${outcome.path} overlap with ${t.key}. Commit or discard them, then revert.`,
+      );
+
+    const mark = { commit: outcome.commit, branch: mergedInto, mergeCommit, at: Date.now() };
+    for (const x of [t, ...followUps]) this.patchState(x.id, { reverted: mark });
+    // Agents shouldn't be told about work that is no longer in the code.
+    this.d.db
+      .delete(memoryEntries)
+      .where(
+        and(
+          eq(memoryEntries.taskId, taskId),
+          eq(memoryEntries.scope, 'task'),
+          eq(memoryEntries.source, 'documenter'),
+        ),
+      )
+      .run();
+    this.d.memory.changed(t.projectId);
+    if (reopen) await this.reopen(this.row(taskId), repo);
+    this.d.bus.emit('project.git', { projectId: t.projectId, action: 'revert' }, [
+      Topics.project(t.projectId),
+    ]);
+    this.notify(
+      t,
+      'success',
+      `${t.key} reverted`,
+      `Undone on ${mergedInto}.${reopen ? ' It’s a draft again: edit it, then approve it to rebuild.' : ''}`,
+    );
+    if (this.projectConfig(t.projectId).autoPush)
+      void this.publishWorking(t, mergedInto, `${t.key} is reverted locally.`);
+  }
+
+  /** Put a reverted task back to draft so it can be edited and built again from scratch. */
+  private async reopen(t: TaskRow, repo: string): Promise<void> {
+    // Rebuilding must start from the working branch as it is now. On the old branch the reverted
+    // commits count as already merged, so git would silently leave them out of the next merge.
+    if (t.worktreePath) await gitops.removeWorktree(repo, t.worktreePath);
+    let branchName: string | null = null;
+    if (t.branchName) {
+      await gitops.deleteBranch(repo, t.branchName);
+      // Still there (checked out somewhere): leave it alone and build on a new name.
+      const free = async (n: number): Promise<string> => {
+        const name = `${t.branchName}-${n}`;
+        return (await gitops.branchExists(repo, name)) ? free(n + 1) : name;
+      };
+      if (await gitops.branchExists(repo, t.branchName)) branchName = await free(2);
+    }
+    const s = t.pipelineState;
+    this.d.tasks.reopen(
+      t.id,
+      {
+        branchName,
+        worktreePath: null,
+        baseBranch: null,
+        fixLoopCount: 0,
+        resumeToStatus: null,
+        resumeAt: null,
+        completedAt: null,
+        pipelineState: {
+          reverted: s.reverted,
+          // What the tracker or sheet last said about this task still holds.
+          ...(s.pmsSeen ? { pmsSeen: s.pmsSeen } : {}),
+          ...(s.pmsConflict ? { pmsConflict: s.pmsConflict } : {}),
+          ...(s.pmsPendingSeen ? { pmsPendingSeen: s.pmsPendingSeen } : {}),
+        },
+      },
+      'Reverted and reopened by you',
+    );
+    // Queued tasks that need this one wait for it again (the scheduler says what for).
+    for (const d of this.dependentRows(t.id))
+      if (d.status === 'QUEUED')
+        this.d.tasks.transition(d.id, 'APPROVED', `${t.key} was reopened`, 'orchestrator');
+  }
+
   retry(taskId: string): void {
     const t = this.row(taskId);
     if (t.status !== 'FAILED' && t.status !== 'NEEDS_HUMAN')
@@ -1149,8 +1615,10 @@ export class Orchestrator {
     }
     const to: TaskStatus =
       t.resumeToStatus && ACTIVE_STATUSES.includes(t.resumeToStatus) ? t.resumeToStatus : 'QUEUED';
-    if (to === 'FIXING')
+    if (to === 'FIXING') {
       this.d.db.update(tasks).set({ fixLoopCount: 0 }).where(eq(tasks.id, taskId)).run();
+      this.patchPullRequest(taskId, { rounds: 0 });
+    }
     this.d.tasks.transition(taskId, to, 'Retried by you', 'user');
     this.d.db.update(tasks).set({ resumeToStatus: null }).where(eq(tasks.id, taskId)).run();
     this.patchState(taskId, { lastError: null });
@@ -1164,6 +1632,9 @@ export class Orchestrator {
       throw conflict(`${t.key} can only be fixed when it has failed or is waiting for you`);
     if (t.pipelineState.awaitingMergeReview)
       throw conflict(`${t.key} is waiting for your merge review — approve it or request changes`);
+    // Waiting on its pull request: the Fixer already has that feedback, so this is a retry.
+    if (t.pipelineState.fixSource === 'pull_request' && t.resumeToStatus === 'FIXING')
+      return this.retry(taskId);
     if (!t.worktreePath || !existsSync(t.worktreePath))
       throw conflict(`${t.key} has no code to fix yet — retry the step instead`);
     const note = [t.statusReason, t.pipelineState.lastError?.message]
@@ -1368,7 +1839,10 @@ export class Orchestrator {
   async diffOf(taskId: string): Promise<TaskDiffDto> {
     const task = this.row(taskId);
     const project = this.project(task.projectId);
-    const merge = task.pipelineState.mergeCommit;
+    // Reverted and reopened, not rebuilt yet: the change that was undone.
+    const merge =
+      task.pipelineState.mergeCommit ??
+      (task.worktreePath ? null : task.pipelineState.reverted?.mergeCommit);
     if (merge && (await gitops.revParse(project.localPath, merge)))
       return gitops.diff(project.localPath, `${merge}^1`, merge);
     return this.taskDiff(task, project);
@@ -1952,14 +2426,15 @@ export class Orchestrator {
     const deps = this.dependencyRows(task.id).map((d) => ({
       key: d.key,
       title: d.title,
-      summary:
-        this.d.db
-          .select({ c: documents.content })
-          .from(documents)
-          .where(and(eq(documents.taskId, d.id), eq(documents.kind, 'task_report')))
-          .get()
-          ?.c.split('\n')
-          .find((l) => l.trim() && !l.startsWith('#')) ?? null,
+      summary: d.pipelineState.reverted
+        ? 'This was merged and then reverted: its changes are not in the code.'
+        : (this.d.db
+            .select({ c: documents.content })
+            .from(documents)
+            .where(and(eq(documents.taskId, d.id), eq(documents.kind, 'task_report')))
+            .get()
+            ?.c.split('\n')
+            .find((l) => l.trim() && !l.startsWith('#')) ?? null),
     }));
     return {
       project: {
@@ -1986,6 +2461,8 @@ export class Orchestrator {
   }
 
   private fixInput(task: TaskRow, source: FixSource): FixInput {
+    if (source === 'pull_request')
+      return { source, failure: task.pipelineState.pr?.feedbackText ?? undefined };
     if (source === 'failure')
       return { source, failure: task.pipelineState.failureNote ?? undefined };
     if (source === 'tests' || source === 'test_quality') {
@@ -2012,6 +2489,8 @@ export class Orchestrator {
 
   private lastProblem(task: TaskRow): string {
     const source = task.pipelineState.fixSource;
+    if (source === 'pull_request')
+      return task.pipelineState.pr?.feedback ?? 'pull request feedback';
     if (source === 'tests' || source === 'test_quality')
       return this.latestTests(task.id)?.summary.slice(0, 300) ?? 'tests failing';
     return (
@@ -2156,6 +2635,7 @@ export class Orchestrator {
         : '',
       `## Review\n${revs.map((r, i) => `${i + 1}. ${r.reviewer === 'human' ? 'You' : r.scope === 'tests' ? 'Reviewer (tests)' : 'Reviewer'}: **${r.verdict === 'APPROVE' ? 'approved' : 'changes requested'}** — ${r.summary}`).join('\n') || 'No reviews.'}`,
       `## Verification Status (System-Verified)\n${[overallGateLine, systemChecksSection].filter(Boolean).join('\n')}${testerSelfReportSection ? `\n\n${testerSelfReportSection}` : ''}`,
+      task.pipelineState.browserCheck ? formatBrowserCheck(task.pipelineState.browserCheck) : '',
       `## System-Detected Prerequisites (Harness-Observed)\n${systemPrereqs.length ? systemPrereqs.map((p) => `- ${p}`).join('\n') : 'None detected.'}`,
       `## Token usage\n| Role | Runs | Tokens | Cost |\n|---|---|---|---|\n${[...byRole].map(([role, u]) => `| ${role} | ${u.runs} | ${u.tokens.toLocaleString()} | $${u.cost.toFixed(4)} |`).join('\n')}`,
       doc.manualSteps.length
@@ -2227,7 +2707,21 @@ export class Orchestrator {
           tags: [task.key],
         })
         .run();
-      for (const m of doc.memory)
+      // Already in project memory (e.g. documented again after a pull request follow-up): skip.
+      const known = new Set(
+        tx
+          .select({ kind: memoryEntries.kind, title: memoryEntries.title })
+          .from(memoryEntries)
+          .where(
+            and(eq(memoryEntries.projectId, task.projectId), eq(memoryEntries.scope, 'project')),
+          )
+          .all()
+          .map((r) => `${r.kind}:${r.title.trim().toLowerCase()}`),
+      );
+      for (const m of doc.memory) {
+        const key = `${m.kind}:${redact(m.title).trim().toLowerCase()}`;
+        if (known.has(key)) continue;
+        known.add(key);
         tx.insert(memoryEntries)
           .values({
             id: newId('mem'),
@@ -2240,6 +2734,7 @@ export class Orchestrator {
             tags: [task.key],
           })
           .run();
+      }
     });
   }
 
@@ -2258,6 +2753,32 @@ export class Orchestrator {
           .where(and(inArray(tasks.id, ids), sql`${tasks.status} <> 'CANCELLED'`))
           .all()
       : [];
+  }
+
+  private dependentRows(taskId: string): TaskRow[] {
+    return this.d.db
+      .select({ t: tasks })
+      .from(taskDependencies)
+      .innerJoin(tasks, eq(tasks.id, taskDependencies.taskId))
+      .where(eq(taskDependencies.dependsOnTaskId, taskId))
+      .all()
+      .map((r) => r.t);
+  }
+
+  /** Keys of tasks that (directly or not) depend on this one and have work on their own branch. */
+  private dependentsInProgress(taskId: string): string[] {
+    const keys: string[] = [];
+    const seen = new Set([taskId]);
+    const queue = [taskId];
+    for (let id = queue.shift(); id; id = queue.shift())
+      for (const d of this.dependentRows(id)) {
+        if (seen.has(d.id)) continue;
+        seen.add(d.id);
+        queue.push(d.id);
+        const settled = ['DONE', 'CANCELLED', 'DRAFT'].includes(d.status);
+        if (ACTIVE_STATUSES.includes(d.status) || (!settled && d.branchName)) keys.push(d.key);
+      }
+    return keys;
   }
 
   private engineFor(task: TaskRow, role: AgentRole): string {
@@ -2436,8 +2957,12 @@ export class Orchestrator {
     };
   }
 
-  /** Auto-push after a merge. Never fails the task: a failed push is reported and left to you. */
-  private async publishWorking(task: TaskRow, working: string): Promise<void> {
+  /** Auto-push after a merge or revert. Never fails the task: a failed push is reported and left to you. */
+  private async publishWorking(
+    task: TaskRow,
+    working: string,
+    state = `${task.key} is merged locally.`,
+  ): Promise<void> {
     if (!this.d.publish) return;
     try {
       await this.d.publish(task.projectId, working);
@@ -2445,12 +2970,7 @@ export class Orchestrator {
     } catch (err) {
       const message = this.redact((err as Error).message);
       this.d.log.warn({ message, taskId: task.id, branch: working }, 'auto-push failed');
-      this.notify(
-        task,
-        'warning',
-        `Couldn’t push ${working}`,
-        `${task.key} is merged locally. ${message}`,
-      );
+      this.notify(task, 'warning', `Couldn’t push ${working}`, `${state} ${message}`);
     }
   }
 
@@ -2490,6 +3010,24 @@ export class Orchestrator {
     if (!p) throw notFound('Project');
     return p;
   }
+}
+
+/** A pull request just opened: nothing is known about its checks and reviews yet. */
+function newPullRequest(repo: string, pr: { number: number; url: string }): PullRequestState {
+  return {
+    ...pr,
+    repo,
+    state: 'open',
+    ci: null,
+    review: 'none',
+    rounds: 0,
+    updates: 0,
+    feedback: null,
+    waiting: null,
+    error: null,
+    handledShas: [],
+    handledComments: [],
+  };
 }
 
 /** Where a fix goes next: back to the step that found the problem. */

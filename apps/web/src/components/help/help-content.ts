@@ -122,12 +122,13 @@ export const HELP_GROUPS: HelpGroup[] = [
           'On the Board, drag a card between Draft and Approved to approve or un-approve it.',
           'Not happy with the plan? Regenerate it with feedback such as “fewer, larger tasks”.',
           'Click a task to open it: its description, the pipeline steps, agent logs, cost, and Pause, Resume, Retry or Cancel.',
+          'For web apps, the task’s Review & tests tab shows screenshots of the app before and after the change.',
           'Type in the box at the bottom of an open task to guide its agent: a running step restarts with your message, otherwise the next run gets it.',
         ],
         tips: [
           'Pause building stops new tasks from starting in this project; running ones finish.',
           'Tasks that don’t depend on each other run in parallel, each in its own git worktree.',
-          'Tasks can also come from an issue tracker or a spreadsheet (see Integrations).',
+          'Tasks can also come from an issue tracker or a spreadsheet (see Integrations), or from a schedule (Overview → Schedules).',
         ],
       },
       {
@@ -143,10 +144,12 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Tester writes and runs tests (optionally checking they fail without the change).',
           'Fixer repairs what review or tests found, up to the “max fix loops” limit.',
           'Documenter updates docs, then the task is merged or opened as a pull request, depending on your settings.',
+          'An open pull request is followed: failing checks and review comments go back to the Fixer, and the same pull request is updated. You merge it on GitHub.',
         ],
         tips: [
           'Complexity routing sends small tasks through a lighter pipeline and a faster model, and hard ones through the full pipeline.',
           'Turn on “Require my review before merge” in Settings → Pipeline to approve each merge yourself.',
+          'Not happy with a finished task? Open it and click Revert: its changes are undone, and it can go back to draft to be edited and rebuilt.',
         ],
       },
       {
@@ -212,7 +215,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         icon: GitBranch,
         where: 'Inside a project → Git tab (Alt+7), or click the branch name in the header',
         summary:
-          'Branches, uncommitted changes, and where each task’s work went: merged, in a pull request, or still in progress.',
+          'Branches, uncommitted changes, and where each task’s work went: merged, reverted, in a pull request, or still in progress.',
         steps: [
           'See the working branch, its changes and recent commits.',
           'Push the working branch, merge a task branch, or open a pull request for it.',
@@ -267,6 +270,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         summary: 'The project’s settings and what the analysis found.',
         steps: [
           'Commands: install, run, build, test and lint. Run and the pipeline use them.',
+          'Schedules: repeat a task (for example updating dependencies every Monday), or run the build and tests every night and get a bug task when they fail.',
           'Cost: what the project has spent so far.',
           'Agent engines & models: which tool and model each role uses in this project.',
           'Pipeline settings, secrets and environment files, and links to issue trackers.',
@@ -345,8 +349,10 @@ export const HELP_GROUPS: HelpGroup[] = [
         summary: 'AI Harness tells you when something needs attention, wherever you are.',
         steps: [
           'A banner appears if the background service (daemon) is unreachable, a tool hits its usage limit, or work is paused.',
+          'If the daemon can’t start, the banner shows the error and where your database and its backup are.',
           'The dot at the bottom of the sidebar shows the live connection.',
           'Small pop-up messages (toasts) announce finished tasks, failures and deploys.',
+          'Desktop notifications (Settings → Notifications) reach you when you’re in another tab or app.',
         ],
       },
       {
@@ -361,7 +367,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Default engines & models: which tool and model each role uses.',
           'Reasoning effort and complexity routing: how hard agents think, and which tasks get the full pipeline.',
           'Monthly budget: a soft spend cap.',
-          'Pipeline: fix loops, review before merge, test checks, auto-approve plans, merge or pull request when done.',
+          'Pipeline: fix loops, review before merge, test checks, browser check with screenshots, auto-approve plans, merge or pull request when done, follow-ups on pull requests.',
           'Concurrency: how many tasks and runs go in parallel.',
           'Usage & sessions, Memory & workspace, Global preferences, Safety and System.',
         ],

@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { SheetSourcesSection } from '@/components/integrations/sheet-sources';
 import { CommandsCard } from './commands-card';
 import { ProjectCostCard } from './project-cost';
+import { SchedulesCard } from './schedules-card';
 import { TrackerLinksCard } from './tracker-links';
 
 const errMsg = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
@@ -390,7 +391,13 @@ function AnalysisCards({ project }: { project: ProjectDetail }) {
 }
 
 /** Project overview tab: onboarding analysis, commands and engine overrides. */
-export function ProjectOverview({ project: p }: { project: ProjectDetail }) {
+export function ProjectOverview({
+  project: p,
+  onOpenTask,
+}: {
+  project: ProjectDetail;
+  onOpenTask: (taskId: string) => void;
+}) {
   const analyze = useMutation({
     mutationFn: () => api.projects.analyze(p.id),
     onError: (e) => toast.error('Could not start analysis', { description: errMsg(e) }),
@@ -405,6 +412,7 @@ export function ProjectOverview({ project: p }: { project: ProjectDetail }) {
         </Section>
       )}
       <CommandsCard key={`cmd-${p.onboardedAt}`} project={p} />
+      <SchedulesCard project={p} onOpenTask={onOpenTask} />
       <ProjectCostCard projectId={p.id} />
       <AnalysisCards project={p} />
       <EnginesCard project={p} />

@@ -18,10 +18,13 @@ export interface GitTaskRefDto {
   mergeCommit: string | null;
   pullRequestUrl: string | null;
   /**
-   * merged: work is in `mergedInto` · pull_request: waiting in a PR ·
-   * in_progress: still on its own branch · cancelled: stopped, branch kept · done: finished without a merge.
+   * merged: work is in `mergedInto` · reverted: merged, then undone by `revertCommit` ·
+   * pull_request: waiting in a PR · in_progress: still on its own branch ·
+   * cancelled: stopped, branch kept · done: finished without a merge.
    */
-  state: 'merged' | 'pull_request' | 'in_progress' | 'cancelled' | 'done';
+  state: 'merged' | 'reverted' | 'pull_request' | 'in_progress' | 'cancelled' | 'done';
+  /** The commit that undid the merge (state `reverted`). */
+  revertCommit: string | null;
   completedAt: number | null;
   updatedAt: number;
 }

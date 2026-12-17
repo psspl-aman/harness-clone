@@ -10,6 +10,7 @@ import type { ChatMessageDto, PlanDto, PlannerState, TaskDto } from './planning'
 import type { PipelineStatusDto } from './pipeline';
 import type { ErrorDto, ProjectRunDto } from './runtime';
 import type { SheetSourceDto } from './sheets';
+import type { ScheduleDto } from './schedules';
 import type { DeploymentDto } from './deploy';
 import type { TelegramStatusDto } from './telegram';
 
@@ -59,6 +60,8 @@ export const EventPayloads = {
   'engine.removed': z.object({ engineId: z.string() }),
   'sheet.source': z.object({ source: z.custom<SheetSourceDto>() }),
   'sheet.removed': z.object({ projectId: z.string(), sourceId: z.string() }),
+  'schedule.updated': z.object({ schedule: z.custom<ScheduleDto>() }),
+  'schedule.removed': z.object({ projectId: z.string(), scheduleId: z.string() }),
   'project.command_suggestion': z.object({ suggestion: z.custom<CommandSuggestionDto>() }),
   /** Branches, commits or the checkout changed (refetch the Git tab). */
   'project.git': z.object({ projectId: z.string(), action: z.string() }),

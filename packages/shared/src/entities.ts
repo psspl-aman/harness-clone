@@ -50,3 +50,12 @@ export const ApiErrorSchema = z.object({
   }),
 });
 export type ApiError = z.infer<typeof ApiErrorSchema>;
+
+/** `details` of the STARTUP_FAILED error every request gets while the daemon can't start. */
+export interface StartupFailure {
+  message: string;
+  homeDir: string;
+  dbPath: string;
+  /** Copy of the database made before the failed update, if there is one. */
+  backup: string | null;
+}

@@ -20,13 +20,6 @@ describe.skipIf(process.platform === 'win32')('running React Native / Expo on a 
   const androidSdkRoot = process.env.ANDROID_SDK_ROOT;
   const home = process.env.HOME;
 
-  const until = async (fn: () => boolean | Promise<boolean>, ms = 10_000) => {
-    const end = Date.now() + ms;
-    while (!(await fn())) {
-      if (Date.now() > end) throw new Error('timed out');
-      await new Promise((r) => setTimeout(r, 30));
-    }
-  };
   const start = (device: Record<string, unknown>) =>
     t.app.inject({
       method: 'POST',

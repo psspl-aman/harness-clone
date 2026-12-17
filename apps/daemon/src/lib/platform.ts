@@ -12,6 +12,7 @@
  * the live process) so the behaviour is pure and testable on any host.
  */
 
+import { spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 type Env = Record<string, string | undefined>;
@@ -132,4 +133,38 @@ export function pathExts(
     .split(';')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+}
+
+/**
+ * Stop a child process and everything it started (dev servers fork workers), and wait until
+ * it's gone so its port is free again. POSIX: the child must have been spawned with
+ * `detached: true`, so it leads its own process group; the group is killed outright if it
+ * ignores SIGTERM for `graceMs`. Windows: `taskkill /T /F`. Safe to call more than once.
+ */
+export async function killProcessTree(child: ChildProcess, graceMs = 3_000): Promise<void> {
+  const { pid } = child;
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    if (child.exitCode === null && child.signalCode === null)
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  // Signals the whole group; false once no process is left in it.
+  const signal = (sig: NodeJS.Signals | 0): boolean => {
+    try {
+      process.kill(-pid, sig);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!signal('SIGTERM')) return;
+  const end = Date.now() + graceMs;
+  while (signal(0)) {
+    if (Date.now() > end) {
+      signal('SIGKILL');
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }

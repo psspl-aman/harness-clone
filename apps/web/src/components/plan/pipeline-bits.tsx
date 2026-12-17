@@ -89,7 +89,8 @@ export function TaskProgress({ task, compact = false }: { task: TaskDto; compact
             className="text-primary flex items-center gap-0.5 hover:underline"
             onClick={(e) => e.stopPropagation()}
           >
-            PR <ExternalLink className="size-2.5" />
+            PR{p.pr && p.pr.state !== 'open' ? ` ${p.pr.state}` : ''}{' '}
+            <ExternalLink className="size-2.5" />
           </a>
         )}
       </div>

@@ -37,7 +37,7 @@ const KEPT_PATH_RE = new RegExp(
 );
 
 export const isTestPath = (path: string) => TEST_PATH_RE.test(path);
-const isKeptPath = (path: string) => KEPT_PATH_RE.test(path);
+export const isKeptPath = (path: string) => KEPT_PATH_RE.test(path);
 
 export type TestsCatchChangeResult =
   /** Not run; `reason` says why (shown in the test log). */

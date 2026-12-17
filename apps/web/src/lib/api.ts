@@ -20,6 +20,9 @@ import type {
   SheetPreviewInput,
   SheetSourceDto,
   SheetSourceInput,
+  ScheduleDto,
+  ScheduleInput,
+  ScheduleUpdate,
   SheetSyncResultDto,
   AppSettings,
   CreateProjectInput,
@@ -34,6 +37,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
   RequirementDto,
+  StartupFailure,
   SystemInfo,
   UpdateProjectInput,
   CustomEngineConfig,
@@ -49,6 +53,7 @@ import type {
   PlannerState,
   ReferenceSuggestions,
   SendMessageInput,
+  ScreenshotKind,
   TaskDto,
   TaskStatusChangeDto,
   UpdatePlanInput,
@@ -120,6 +125,10 @@ export class ApiClientError extends Error {
   }
   get isUnreachable() {
     return this.code === 'DAEMON_UNREACHABLE';
+  }
+  /** Set when the daemon answers but couldn't start (a failed database update, for example). */
+  get startupFailure(): StartupFailure | null {
+    return this.code === 'STARTUP_FAILED' ? (this.details as StartupFailure) : null;
   }
 }
 
@@ -316,6 +325,12 @@ export const api = {
       id: string,
       action: 'pause' | 'resume' | 'cancel' | 'restart' | 'retry' | 'fix' | 'approve-merge',
     ) => request<TaskDto>('POST', `/api/tasks/${id}/${action}`),
+    /** Undo a merged task; `reopen` puts it back to draft so it can be built again. */
+    revert: (id: string, reopen: boolean) =>
+      request<TaskDto>('POST', `/api/tasks/${id}/revert`, { reopen }),
+    /** A browser-check screenshot; `v` busts the cache when a new check ran. */
+    screenshotUrl: (id: string, kind: ScreenshotKind, v: number) =>
+      `${DAEMON_URL}/api/tasks/${id}/screenshots/${kind}?v=${v}`,
     steer: (id: string, message: string) =>
       request<TaskDto>('POST', `/api/tasks/${id}/steer`, { message }),
     requestChanges: (id: string, comments: string) =>
@@ -563,6 +578,16 @@ export const api = {
     remove: (id: string) => request<void>('DELETE', `/api/sheets/${id}`),
     sync: (id: string) => request<SheetSyncResultDto>('POST', `/api/sheets/${id}/sync`),
   },
+  schedules: {
+    list: (projectId: string) =>
+      request<ScheduleDto[]>('GET', `/api/projects/${projectId}/schedules`),
+    create: (projectId: string, v: ScheduleInput) =>
+      request<ScheduleDto>('POST', `/api/projects/${projectId}/schedules`, v),
+    update: (id: string, v: ScheduleUpdate) =>
+      request<ScheduleDto>('PATCH', `/api/schedules/${id}`, v),
+    remove: (id: string) => request<void>('DELETE', `/api/schedules/${id}`),
+    run: (id: string) => request<ScheduleDto>('POST', `/api/schedules/${id}/run`),
+  },
   terminals: {
     list: (projectId: string) =>
       request<TerminalInfo[]>('GET', `/api/terminals?${new URLSearchParams({ projectId })}`),
@@ -635,6 +660,7 @@ export const qk = {
   pmsConnections: ['pms', 'connections'] as const,
   pmsMappings: (projectId: string) => ['pms', 'mappings', projectId] as const,
   sheets: ['sheets'] as const,
+  schedules: (projectId: string) => ['schedules', projectId] as const,
   commandSuggestion: (projectId: string) => ['projects', projectId, 'command-suggestion'] as const,
   projectCost: (projectId: string) => ['projects', projectId, 'cost'] as const,
   git: (projectId: string) => ['git', projectId] as const,

@@ -63,8 +63,10 @@ The daemon creates its data directory on first start. It applies database migrat
 
 - Everything lives in `~/.ai-harness` (or `AI_HARNESS_HOME`):
   - `ai-harness.db` (SQLite)
+  - `backups/`, a copy of the database from before each update (the newest 5 are kept). To go back to one, stop the daemon and copy it over `ai-harness.db`, deleting the `-wal` and `-shm` files next to it.
   - `secret.key`, which encrypts tokens and API keys. Keep it private, and back it up together with the database.
   - `worktrees/` for tasks in progress
+  - `artifacts/` for task screenshots
   - `workspaces/` for cloned repositories
 - Projects stay in the folders you chose. Removing a project from AI Harness never deletes its files.
 
@@ -73,6 +75,7 @@ The daemon creates its data directory on first start. It applies database migrat
 | Symptom                                         | What to do                                                                                                                              |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | "Daemon unreachable" banner                     | Start the daemon (`pnpm dev:daemon`) and check that port 4317 is free (`AI_HARNESS_PORT`).                                              |
+| "The AI Harness daemon couldn't start" banner   | It shows the error, and where your database and its backup are. Fix the problem and restart the daemon.                                 |
 | An engine shows _Not installed_                 | Install the CLI, or set its path under Agents & Accounts → Configure, then **Refresh**.                                                 |
 | An engine shows _Expired_                       | Log in again from Agents & Accounts. Tasks paused for login resume by themselves afterwards.                                            |
 | A task is _Paused · quota_                      | The engine's usage window ran out. The task resumes at the shown time, or set a fallback engine (Project → Overview → Pipeline).        |
@@ -173,11 +176,22 @@ Approved tasks are built automatically. Each one goes through these steps:
   - The Documenter edits docs and writes the task report.
   - Each role uses its engine from the task, the project, or the global defaults.
 - **Verification.** After the Tester reports, AI Harness runs the project's own **install**, **build** and **test** commands in the worktree (Overview → Commands). A failure there sends the task to the Fixer even if the Tester said everything passed.
+- **Browser check and screenshots.** For web apps with a **Run** command, AI Harness then starts the app from the task's worktree and opens it in a headless browser.
+  - A crash on start, an HTTP 5xx, an uncaught page error or a blank page goes to the Fixer. A failure the app already had before the task is not held against it.
+  - It takes a screenshot of the app **before** the task and one **after**. Both are in the task's **Review & tests** and **Report** tabs, and in the report in Docs and its exports.
+  - It uses Playwright's Chromium if installed, or else the Chrome or Edge on your machine. Without a browser the check is skipped, as it is for mobile apps and projects that run several servers.
+  - Screenshots are kept in `~/.ai-harness/artifacts/`, not in your repo. Turn the check off in **Settings → Pipeline**.
 - **Fix loop.** Requested changes go back to review after the fix, and failing tests go back to testing. After _Max fix loops_ attempts (Settings → Pipeline) the task stops in **Needs you** with a summary; **Retry this step** gives it another round.
 - **Merge.**
   - **Into your branch:** if the working branch is checked out it must be clean, and the merge is a normal `--no-ff` merge there. If it isn't checked out, the merge is done without touching any checkout. If your checkout has uncommitted changes, AI Harness waits for you.
   - **Conflicts:** a follow-up **conflict-resolution task** is created automatically. It merges the working branch into the task branch and resolves the conflicts.
   - **Pull requests:** with **Open a GitHub PR** (Settings → Pipeline) on a GitHub project, the branch is pushed and a PR is opened instead. Dependent tasks build on top of unmerged dependency branches.
+  - **Pull request follow-ups:** AI Harness checks each PR it opened about once a minute and shows its state, checks and review in the task drawer.
+    - **Failing checks or review comments** reopen the task: the Fixer gets the failing checks' output and the comments, the change goes through review, tests and docs again, and the same PR is updated with a normal push. Commits others pushed to the PR branch are merged in first.
+    - **Whose comments count:** only those by the repository's owners, members and collaborators (yours included). Bots and everyone else are ignored, and so are comments whose author has approved since. General conversation comments aren't read, only reviews and comments on the code.
+    - **Limits:** at most _Max fix loops_ automatic rounds per PR, then the task stops in **Needs you** (**Retry this step** allows that many again). Nothing starts while the project is paused, over its monthly budget, or at its parallel-task limit; the drawer says what it's waiting for.
+    - **Merging is yours:** AI Harness never merges, closes or comments on a PR. It marks the task's PR merged or closed once you do.
+    - Turn the automatic rounds off with **Settings → Pipeline → Follow up on pull requests**. PRs opened before this feature existed, or by hand from the Git tab, aren't followed.
 - **Scheduling.**
   - Tasks start once their dependencies are done, in priority order.
   - The number running at once is capped per project (_Parallel tasks per project_) and per engine.
@@ -188,10 +202,15 @@ Approved tasks are built automatically. Each one goes through these steps:
   - switch a role's engine at any time
   - **message the agent** (it restarts its current step with your note, resuming its session where the engine supports that)
   - with _Require my review before merge_ on, **Approve & merge** or **Request changes**
+- **Undo a merged task.** **Revert** in a finished task's drawer adds a commit that undoes the task on the branch it merged into; the history stays.
+  - **Reopen the task** (on by default) puts it back to draft with its past runs and report kept. Edit it, then approve it: agents rebuild it on a fresh branch. Nothing starts before you approve.
+  - Nothing is changed, and you're told why, when later work changed the same lines, your uncommitted files overlap, or a task that depends on it is still being built. Tasks waiting for it wait again.
+  - With **Push after each merge** on, the revert is pushed too. Work that went through a pull request is reverted on GitHub instead.
 - **Failures.**
   - An engine usage limit pauses the task (_Paused · quota_) with the reset time.
   - An expired login pauses it (_Paused · login_).
   - Other failures are retried once, then the task is marked _Failed_. From a failed task, **Fix with agent** hands the error to the Fixer on the task's branch (then review and tests run again), or **Retry this step** reruns it.
+- **Desktop notifications.** Turn them on in **Settings → Notifications** (per browser) to hear about it when you're in another tab or app: a task needs you or fails, an agent waits for your approval, a login expires, or a task or deploy finishes. Click one to open the project. The AI Harness tab has to stay open.
 - **Records.** Every task keeps its runs (prompt, streamed events, tokens, cost), diff, reviews, test runs with logs, and a generated **report**. The Documenter also adds facts to project memory.
 
 ## Usage and quotas
@@ -246,13 +265,28 @@ Keep your task list in a spreadsheet and AI Harness works through it.
 3. **Start working automatically** (on by default) approves new rows straight away, so agents build them highest priority first with no waiting for you. Turn it off to review each task first. **Let the Planner detail each task** adds acceptance criteria and subtasks before building, keeping your title and priority.
 4. **New rows are picked up** every few minutes (or press **Sync**). Editing a row updates its task while it's still a draft. If a task is already being built, the change is shown on the task to apply or dismiss.
 
+## Schedules
+
+Work that repeats, set up per project in **Overview → Schedules**:
+
+- **Create a task** from a saved title, description, type and priority (for example _Update dependencies_ every Monday). It lands as a draft, or is approved straight away with **Approve automatically**.
+- **Run the build and tests** with the project's own commands (Overview → Commands). If the build or tests fail, AI Harness creates a bug task with the output (secrets masked). A failed _install_ is only reported, because it usually means a network or machine problem.
+
+Pick the days and a time, or use a **Quick add** preset. **Run now** runs one at any time, and the switch turns it off without deleting it.
+
+- Times are local to the computer running AI Harness and keep their clock time when daylight saving changes.
+- If AI Harness was off at the scheduled time, the schedule runs once when it starts again, however many times it missed.
+- While building is paused, or the project is archived, schedules wait and then run once when you resume or restore it.
+- A schedule doesn't create another task while its last one is still open.
+- Checks run on the last commit of the working branch in a temporary git worktree, so your folder and uncommitted changes aren't touched. They run one at a time.
+
 ## Git: branches and the work on each
 
 Open a project's **Git** tab (or click the branch name under the project title).
 
 - **Status:** the branch the project folder is on, uncommitted changes, the remote and how far you are ahead or behind it, with **Fetch**, **Pull** and **Push**. **Agents branch from and merge into** picks the working branch for new tasks.
 - **Branches:** every local branch (remote ones with the **Remote** switch) with its last commit, how many commits it is ahead of or behind the working branch, and badges for _current_, _working_, _merged_, _agent_ (an agent is working in it) and the tasks on it. Select a branch to see its commits (linked to their tasks), its tasks and the diff against any other branch. The **⋯** menu switches to it, merges it, makes it the working branch, pushes it, opens a GitHub pull request, starts a new branch from it or deletes it. A merge that would conflict changes nothing and tells you which files conflict.
-- **Work by branch:** for each branch, the tasks whose work was merged into it (with the merge commit), is waiting in a pull request, or is still in progress on its own branch.
+- **Work by branch:** for each branch, the tasks whose work was merged into it (with the merge commit), was reverted (with the revert commit), is waiting in a pull request, or is still in progress on its own branch.
 - **Changes:** uncommitted files with a box to commit them. Secret files (.env, keys) are never committed.
 
 If the folder isn't a git repository (or has no commits yet), the tab offers to initialise it or make the first commit, since agents need a commit to branch from.

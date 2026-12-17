@@ -236,6 +236,26 @@ describe('sheet sources', () => {
     });
     expect(apply.statusCode).toBe(200);
     expect(await sync(src.id)).toMatchObject({ conflicts: 1, unchanged: 3 });
+
+    // A task you reverted and reopened follows the sheet, but only you can start it again.
+    const sorting = byTitle('Add sorting')!;
+    t.ctx.tasks.unapprove(sorting.id);
+    t.ctx.tasks.updateImported(
+      sorting.id,
+      {},
+      {
+        reverted: { commit: 'c1', branch: 'main', mergeCommit: 'm1', at: Date.now() },
+      },
+    );
+    write([
+      ['ID', 'Title', 'Description', 'Priority', 'Status'],
+      ['T-5', 'Add sorting', 'By price', '2', ''],
+    ]);
+    expect(await sync(src.id)).toMatchObject({ updated: 1, started: 0 });
+    expect(t.ctx.tasks.get(sorting.id)).toMatchObject({
+      status: 'DRAFT',
+      description: expect.stringContaining('By price'),
+    });
   });
 
   it('without auto-start, rows wait as drafts that follow sheet edits', async () => {
