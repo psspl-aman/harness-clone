@@ -788,6 +788,31 @@ export class TaskService {
     return dto;
   }
 
+  /** A task created by one of the project's schedules: lands as a draft. */
+  createScheduled(
+    projectId: string,
+    v: Pick<TaskDto, 'title' | 'description' | 'type' | 'priority' | 'acceptanceCriteria'>,
+  ): TaskDto {
+    const plan = this.latestPlan(projectId);
+    let id = '';
+    this.db.transaction((tx) => {
+      id = this.insertTask(tx as unknown as Db, projectId, {
+        ...v,
+        planId: plan?.id ?? null,
+        requirementId: null,
+        complexity: 'm',
+        affectedAreas: [],
+        roleEngines: {},
+        orderIndex: this.maxOrder(projectId) + 1,
+        origin: 'schedule',
+      });
+    });
+    if (plan) this.syncPlanApproval(plan.id);
+    const dto = this.get(id);
+    this.emitTask(dto);
+    return dto;
+  }
+
   /** Raw row lookup for a PMS ticket (null if never imported). */
   findImported(connectionId: string, externalId: string): TaskRow | null {
     return (
@@ -903,14 +928,16 @@ export class TaskService {
                 ? 'Created to fix a detected error'
                 : v.origin === 'pms'
                   ? 'Imported from the issue tracker'
-                  : 'Created by you',
+                  : v.origin === 'schedule'
+                    ? 'Created by a schedule'
+                    : 'Created by you',
         actor:
           v.origin === 'planner'
             ? 'planner'
             : v.origin === 'conflict' || v.origin === 'error'
               ? 'orchestrator'
-              : v.origin === 'pms'
-                ? 'pms'
+              : v.origin === 'pms' || v.origin === 'schedule'
+                ? v.origin
                 : 'user',
       })
       .run();

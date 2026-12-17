@@ -10,6 +10,7 @@ import type {
   PlanBoardDto,
   PmsMappingDto,
   SheetSourceDto,
+  ScheduleDto,
   SafetyApprovalDto,
 } from '@ai-harness/shared';
 import { useQueryClient } from '@tanstack/react-query';
@@ -241,6 +242,20 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           case 'sheet.removed':
             queryClient.setQueryData<SheetSourceDto[]>(qk.sheets, (l) =>
               l?.filter((y) => y.id !== e.payload.sourceId),
+            );
+            break;
+          case 'schedule.updated': {
+            const s = e.payload.schedule;
+            queryClient.setQueryData<ScheduleDto[]>(qk.schedules(s.projectId), (l) =>
+              l?.some((y) => y.id === s.id)
+                ? l.map((y) => (y.id === s.id ? s : y))
+                : l && [...l, s],
+            );
+            break;
+          }
+          case 'schedule.removed':
+            queryClient.setQueryData<ScheduleDto[]>(qk.schedules(e.payload.projectId), (l) =>
+              l?.filter((y) => y.id !== e.payload.scheduleId),
             );
             break;
           case 'project.command_suggestion':

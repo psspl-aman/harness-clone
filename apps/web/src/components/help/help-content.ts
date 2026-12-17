@@ -127,7 +127,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         tips: [
           'Pause building stops new tasks from starting in this project; running ones finish.',
           'Tasks that don’t depend on each other run in parallel, each in its own git worktree.',
-          'Tasks can also come from an issue tracker or a spreadsheet (see Integrations).',
+          'Tasks can also come from an issue tracker or a spreadsheet (see Integrations), or from a schedule (Overview → Schedules).',
         ],
       },
       {
@@ -267,6 +267,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         summary: 'The project’s settings and what the analysis found.',
         steps: [
           'Commands: install, run, build, test and lint. Run and the pipeline use them.',
+          'Schedules: repeat a task (for example updating dependencies every Monday), or run the build and tests every night and get a bug task when they fail.',
           'Cost: what the project has spent so far.',
           'Agent engines & models: which tool and model each role uses in this project.',
           'Pipeline settings, secrets and environment files, and links to issue trackers.',

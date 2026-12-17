@@ -170,6 +170,21 @@ export async function removeWorktree(repo: string, path: string): Promise<void> 
   await git(repo, ['worktree', 'prune'], { allowFail: true });
 }
 
+/** A throwaway checkout of `ref` with no branch of its own. Replaces anything left at `path`. */
+export async function addDetachedWorktree(repo: string, path: string, ref: string): Promise<void> {
+  await discardWorktree(repo, path);
+  mkdirSync(dirname(path), { recursive: true });
+  await git(repo, ['worktree', 'add', '--detach', path, ref]);
+}
+
+/** Remove a throwaway worktree even when git can't (e.g. a half-created one). */
+export async function discardWorktree(repo: string, path: string): Promise<void> {
+  await removeWorktree(repo, path);
+  if (!existsSync(path)) return;
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await git(repo, ['worktree', 'prune'], { allowFail: true });
+}
+
 export async function deleteBranch(repo: string, branch: string): Promise<void> {
   await git(repo, ['branch', '-D', branch], { allowFail: true });
 }

@@ -21,6 +21,7 @@ import type { FileService } from './services/files';
 import type { McpService } from './services/mcp/mcp-service';
 import type { PmsService } from './services/pms/pms-service';
 import type { SheetService } from './services/sheets/sheet-service';
+import type { ScheduleService } from './services/schedules/schedule-service';
 import type { CommandAdvisor } from './services/onboarding/command-advisor';
 import type { AttachmentStore } from './services/attachments';
 import type { MemoryService } from './services/memory';
@@ -60,6 +61,7 @@ export interface AppContext {
   mcp: McpService;
   pms: PmsService;
   sheets: SheetService;
+  schedules: ScheduleService;
   commandAdvisor: CommandAdvisor;
   memory: MemoryService;
   docs: DocsService;

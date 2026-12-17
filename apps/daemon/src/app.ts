@@ -25,6 +25,7 @@ import { DocsService } from './services/docs';
 import { registerMemoryDocsRoutes } from './routes/memory-docs';
 import { PmsService } from './services/pms/pms-service';
 import { SheetService } from './services/sheets/sheet-service';
+import { ScheduleService } from './services/schedules/schedule-service';
 import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
 import { Orchestrator } from './services/orchestrator/orchestrator';
@@ -53,6 +54,7 @@ import { registerGithubRoutes } from './routes/github';
 import { registerProjectRoutes } from './routes/projects';
 import { registerGitRoutes } from './routes/git';
 import { GitManager } from './services/git-manager';
+import { registerScheduleRoutes } from './routes/schedules';
 import { registerSettingsRoutes } from './routes/settings';
 import { registerSystemRoutes } from './routes/system';
 import { FsService } from './services/fs';
@@ -71,6 +73,8 @@ export interface BuildOptions {
   orchestrator?: { autoStart?: boolean };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
+  /** Look for due schedules on a timer, and the clock they use (tests drive both). */
+  schedules?: { autoStart?: boolean; now?: () => number };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
   /** Auto deploy polling, and how pipeline runs are followed (tests shorten the waits). */
   deploy?: {
@@ -309,6 +313,18 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     autoPoll: opts.sheets?.autoPoll ?? process.env.NODE_ENV !== 'test',
   });
   sheets.attach();
+  const schedules = new ScheduleService({
+    db: dbHandle.db,
+    bus,
+    tasks: taskService,
+    home: config.home,
+    projectEnv: projectSecrets.envFor,
+    redact: redactor,
+    log: app.log,
+    autoStart: opts.schedules?.autoStart ?? process.env.NODE_ENV !== 'test',
+    now: opts.schedules?.now,
+  });
+  schedules.attach();
   const commandAdvisor = new CommandAdvisor({
     db: dbHandle.db,
     bus,
@@ -387,6 +403,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     mcp,
     pms,
     sheets,
+    schedules,
     commandAdvisor,
     memory,
     git: gitManager,
@@ -426,17 +443,20 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
   registerSafetyRoutes(app, ctx);
   registerAgentMcpRoutes(app, ctx);
   registerProjectSecretRoutes(app, ctx);
+  registerScheduleRoutes(app, ctx);
 
   app.addHook('onReady', async () => {
     attachments.sweepStaging();
     projects.resumeInterruptedOnboarding();
     orchestrator.start();
     mcp.start();
+    schedules.start();
     if (opts.telegram?.autoStart ?? process.env.NODE_ENV !== 'test') void telegram.start();
   });
 
   app.addHook('onClose', async () => {
     sheets.stop();
+    await schedules.stop();
     commandAdvisor.stop();
     await pms.stop();
     await orchestrator.stop();

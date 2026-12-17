@@ -333,7 +333,7 @@ export default function ProjectWorkspace() {
             {tab === 'plan' && (
               <PlanTab projectId={id} openTaskId={openTask} onOpenTask={setOpenTask} />
             )}
-            {tab === 'overview' && <ProjectOverview project={p} />}
+            {tab === 'overview' && <ProjectOverview project={p} onOpenTask={openTaskInPlan} />}
             {tab === 'preview' && (
               <PreviewTab
                 projectId={id}

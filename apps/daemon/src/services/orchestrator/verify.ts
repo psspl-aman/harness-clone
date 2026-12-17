@@ -1,5 +1,6 @@
 import type { CheckResultDto } from '@ai-harness/shared';
 import { execa } from 'execa';
+import { spawnSync } from 'node:child_process';
 import type { Redactor } from '../../safety/redact';
 
 export interface VerifyStep {
@@ -22,6 +23,22 @@ export interface CheckOptions {
   redact?: Redactor;
 }
 
+const isWindows = process.platform === 'win32';
+
+/**
+ * Stop a command and everything it started. Stopping only the shell would leave the real
+ * command (`npm test` → node → workers) running and holding the output open, so the check
+ * would never finish. POSIX: the command leads its own process group (`detached`).
+ */
+function killTree(pid: number, signal: NodeJS.Signals): void {
+  try {
+    if (isWindows) spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
+    else process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
+
 /** Run one project command through a shell, capturing the tail of its output. */
 export async function runCheck(
   cwd: string,
@@ -30,15 +47,36 @@ export async function runCheck(
   opts: CheckOptions = {},
 ): Promise<VerifyStep> {
   const started = Date.now();
-  const r = await execa(command, {
+  const child = execa(command, {
     cwd,
     shell: true,
     reject: false,
     all: true,
-    timeout: opts.timeoutMs ?? 15 * 60_000,
-    cancelSignal: opts.signal,
+    detached: !isWindows,
     env: { ...opts.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
     stdin: 'ignore',
+  });
+  let timedOut = false;
+  let force: NodeJS.Timeout | undefined;
+  const stop = () => {
+    const { pid } = child;
+    if (!pid) return;
+    killTree(pid, 'SIGTERM');
+    force ??= setTimeout(() => killTree(pid, 'SIGKILL'), 5_000);
+  };
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      stop();
+    },
+    opts.timeoutMs ?? 15 * 60_000,
+  );
+  if (opts.signal?.aborted) stop();
+  else opts.signal?.addEventListener('abort', stop, { once: true });
+  const r = await child.finally(() => {
+    clearTimeout(timer);
+    clearTimeout(force);
+    opts.signal?.removeEventListener('abort', stop);
   });
   const raw = String(r.all ?? '');
   const output = opts.redact ? opts.redact(raw) : raw;
@@ -48,7 +86,7 @@ export async function runCheck(
     exitCode: r.exitCode ?? null,
     durationMs: Date.now() - started,
     output: output.length > TAIL ? `…${output.slice(-TAIL)}` : output,
-    timedOut: !!r.timedOut,
+    timedOut,
   };
 }
 

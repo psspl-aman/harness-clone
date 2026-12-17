@@ -224,6 +224,18 @@ Columns are matched by header name (Title/Task/Name, Description/Details, Priori
 
 `TaskDto.external` is set for imported tasks: `connectionId`, `provider` (`sheet` for spreadsheet rows), `id`, `url`, `updatedAt` and `conflict`. Live events: `mcp.updated`, `mcp.removed`, `pms.connections_changed`, `pms.mapping` and `pms.mapping_removed`.
 
+## Schedules
+
+| Method | Path                          | Description                                                                                                                                                                                                        |
+| ------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/projects/:id/schedules` | The project's schedules (`ScheduleDto[]`)                                                                                                                                                                          |
+| POST   | `/api/projects/:id/schedules` | Create: `name`, `kind` (`task` \| `checks`), `days` (0 = Sunday … 6), `time` (local `HH:MM`), `enabled?`, `autoApprove?`, and for `task` the `task` to create (`title`, `description?`, `type?`, `priority?`). 201 |
+| PATCH  | `/api/schedules/:id`          | Update any of those except `kind`                                                                                                                                                                                  |
+| DELETE | `/api/schedules/:id`          | Delete (created tasks stay; a run in progress is stopped)                                                                                                                                                          |
+| POST   | `/api/schedules/:id/run`      | Run now. 202; 409 if it's already running or the project is archived                                                                                                                                               |
+
+`lastResult.status` is `created`, `passed`, `failed`, `skipped` (its last task is still open) or `error`. Live events: `schedule.updated` and `schedule.removed`.
+
 ## Git (branches and the work on each)
 
 | Method | Path                                    | Description                                                                                                                                                                                       |

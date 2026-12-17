@@ -55,6 +55,9 @@ import type {
   SheetField,
   SheetKind,
   SheetSyncResultDto,
+  ScheduleKind,
+  ScheduleResultDto,
+  ScheduleTask,
   TaskStatus,
   TaskType,
 } from '@ai-harness/shared';
@@ -281,7 +284,7 @@ export const tasks = sqliteTable(
     baseBranch: text('base_branch'),
     pullRequestUrl: text('pull_request_url'),
     origin: text('origin')
-      .$type<'planner' | 'manual' | 'pms' | 'error' | 'conflict'>()
+      .$type<'planner' | 'manual' | 'pms' | 'error' | 'conflict' | 'schedule'>()
       .notNull()
       .default('planner'),
     /** For fix tasks created from a detected error. */
@@ -716,6 +719,34 @@ export const sheetSources = sqliteTable(
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex('sheet_sources_uq').on(t.projectId, t.location, t.sheet)],
+);
+
+// ─── Scheduled tasks ─────────────────────────────────────────────────────────
+
+export const schedules = sqliteTable(
+  'schedules',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    kind: text('kind').$type<ScheduleKind>().notNull(),
+    /** Weekdays (0 = Sunday) and local HH:MM it runs at. */
+    days: json<number[]>('days').notNull(),
+    time: text('time').notNull(),
+    enabled: bool('enabled').notNull().default(true),
+    autoApprove: bool('auto_approve').notNull().default(false),
+    /** The task to create (kind `task`). */
+    task: json<ScheduleTask>('task'),
+    /** The next slot; null while disabled. Moved on before a run starts, so a slot runs once. */
+    nextRunAt: integer('next_run_at'),
+    lastResult: json<ScheduleResultDto>('last_result'),
+    lastTaskId: text('last_task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('schedules_project_idx').on(t.projectId)],
 );
 
 // ─── Memory & docs ───────────────────────────────────────────────────────────

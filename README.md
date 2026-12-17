@@ -246,6 +246,21 @@ Keep your task list in a spreadsheet and AI Harness works through it.
 3. **Start working automatically** (on by default) approves new rows straight away, so agents build them highest priority first with no waiting for you. Turn it off to review each task first. **Let the Planner detail each task** adds acceptance criteria and subtasks before building, keeping your title and priority.
 4. **New rows are picked up** every few minutes (or press **Sync**). Editing a row updates its task while it's still a draft. If a task is already being built, the change is shown on the task to apply or dismiss.
 
+## Schedules
+
+Work that repeats, set up per project in **Overview → Schedules**:
+
+- **Create a task** from a saved title, description, type and priority (for example _Update dependencies_ every Monday). It lands as a draft, or is approved straight away with **Approve automatically**.
+- **Run the build and tests** with the project's own commands (Overview → Commands). If the build or tests fail, AI Harness creates a bug task with the output (secrets masked). A failed _install_ is only reported, because it usually means a network or machine problem.
+
+Pick the days and a time, or use a **Quick add** preset. **Run now** runs one at any time, and the switch turns it off without deleting it.
+
+- Times are local to the computer running AI Harness and keep their clock time when daylight saving changes.
+- If AI Harness was off at the scheduled time, the schedule runs once when it starts again, however many times it missed.
+- While building is paused, or the project is archived, schedules wait and then run once when you resume or restore it.
+- A schedule doesn't create another task while its last one is still open.
+- Checks run on the last commit of the working branch in a temporary git worktree, so your folder and uncommitted changes aren't touched. They run one at a time.
+
 ## Git: branches and the work on each
 
 Open a project's **Git** tab (or click the branch name under the project title).

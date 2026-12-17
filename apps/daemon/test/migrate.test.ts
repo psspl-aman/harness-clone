@@ -64,6 +64,7 @@ describe('migrations by hash', () => {
     expect(columns(db, 'test_results')).toContain('check_results');
     expect(columns(db, 'test_results')).toContain('tester_passed');
     expect(columns(db, 'deployments')).toContain('pipeline_run');
+    expect(tables(db)).toContain('schedules');
   });
 
   it('runs a migration merged in later even though newer ones already ran', () => {

@@ -20,6 +20,9 @@ import type {
   SheetPreviewInput,
   SheetSourceDto,
   SheetSourceInput,
+  ScheduleDto,
+  ScheduleInput,
+  ScheduleUpdate,
   SheetSyncResultDto,
   AppSettings,
   CreateProjectInput,
@@ -563,6 +566,16 @@ export const api = {
     remove: (id: string) => request<void>('DELETE', `/api/sheets/${id}`),
     sync: (id: string) => request<SheetSyncResultDto>('POST', `/api/sheets/${id}/sync`),
   },
+  schedules: {
+    list: (projectId: string) =>
+      request<ScheduleDto[]>('GET', `/api/projects/${projectId}/schedules`),
+    create: (projectId: string, v: ScheduleInput) =>
+      request<ScheduleDto>('POST', `/api/projects/${projectId}/schedules`, v),
+    update: (id: string, v: ScheduleUpdate) =>
+      request<ScheduleDto>('PATCH', `/api/schedules/${id}`, v),
+    remove: (id: string) => request<void>('DELETE', `/api/schedules/${id}`),
+    run: (id: string) => request<ScheduleDto>('POST', `/api/schedules/${id}/run`),
+  },
   terminals: {
     list: (projectId: string) =>
       request<TerminalInfo[]>('GET', `/api/terminals?${new URLSearchParams({ projectId })}`),
@@ -635,6 +648,7 @@ export const qk = {
   pmsConnections: ['pms', 'connections'] as const,
   pmsMappings: (projectId: string) => ['pms', 'mappings', projectId] as const,
   sheets: ['sheets'] as const,
+  schedules: (projectId: string) => ['schedules', projectId] as const,
   commandSuggestion: (projectId: string) => ['projects', projectId, 'command-suggestion'] as const,
   projectCost: (projectId: string) => ['projects', projectId, 'cost'] as const,
   git: (projectId: string) => ['git', projectId] as const,
