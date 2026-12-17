@@ -347,6 +347,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'A banner appears if the background service (daemon) is unreachable, a tool hits its usage limit, or work is paused.',
           'The dot at the bottom of the sidebar shows the live connection.',
           'Small pop-up messages (toasts) announce finished tasks, failures and deploys.',
+          'Desktop notifications (Settings → Notifications) reach you when you’re in another tab or app.',
         ],
       },
       {

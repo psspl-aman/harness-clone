@@ -173,6 +173,50 @@ test.beforeAll(async ({ request }) => {
   });
 });
 
+test('desktop notifications: alerts when a background task finishes, and opens its project', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Alerts');
+  type W = Window & { shown: { title: string }[]; last?: { onclick?: () => void } };
+  await page.addInitScript(() => {
+    const w = window as unknown as W & { Notification: unknown };
+    w.shown = [];
+    w.Notification = class {
+      static permission = 'granted';
+      onclick?: () => void;
+      constructor(title: string) {
+        w.shown.push({ title });
+        w.last = this;
+      }
+      close() {}
+    };
+    Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+    localStorage.setItem(
+      'ai-harness-ui',
+      JSON.stringify({
+        state: {
+          desktopNotify: { enabled: true, kinds: ['attention', 'approval', 'finished'] },
+        },
+        version: 0,
+      }),
+    );
+  });
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  await page.getByRole('link', { name: 'Settings' }).first().click();
+  await expect(page).toHaveURL(/\/settings/);
+
+  const titles = () => page.evaluate(() => (window as unknown as W).shown.map((n) => n.title));
+  await expect.poll(titles, { timeout: 60_000 }).toHaveLength(2);
+  for (const title of await titles()) expect(title).toMatch(/^\w+-\d done$/);
+  await page.evaluate(() => (window as unknown as W).last?.onclick?.());
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}`));
+});
+
 test('approve a plan and watch agents build and merge it', async ({ page, request }) => {
   const project = await newProject(request, 'Greetings');
   await page.goto(`/projects/${project.id}`);

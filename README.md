@@ -192,6 +192,7 @@ Approved tasks are built automatically. Each one goes through these steps:
   - An engine usage limit pauses the task (_Paused · quota_) with the reset time.
   - An expired login pauses it (_Paused · login_).
   - Other failures are retried once, then the task is marked _Failed_. From a failed task, **Fix with agent** hands the error to the Fixer on the task's branch (then review and tests run again), or **Retry this step** reruns it.
+- **Desktop notifications.** Turn them on in **Settings → Notifications** (per browser) to hear about it when you're in another tab or app: a task needs you or fails, an agent waits for your approval, a login expires, or a task or deploy finishes. Click one to open the project. The AI Harness tab has to stay open.
 - **Records.** Every task keeps its runs (prompt, streamed events, tokens, cost), diff, reviews, test runs with logs, and a generated **report**. The Documenter also adds facts to project memory.
 
 ## Usage and quotas
