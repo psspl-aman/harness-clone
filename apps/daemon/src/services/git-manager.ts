@@ -802,7 +802,9 @@ export class GitManager {
       .filter((t) => t.branchName || t.pipelineState.mergedInto || t.pullRequestUrl)
       .map((t) => {
         const st = t.status as TaskStatus;
-        const mergedInto = t.pipelineState.mergedInto ?? null;
+        const mergedInto =
+          t.pipelineState.mergedInto ??
+          (t.pipelineState.pr?.state === 'merged' ? t.baseBranch : null);
         const state: GitTaskRefDto['state'] = mergedInto
           ? 'merged'
           : t.pullRequestUrl

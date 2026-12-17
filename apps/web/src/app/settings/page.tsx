@@ -244,6 +244,13 @@ export default function SettingsPage() {
               onChange={(v) => set('pipeline', { mergeStrategy: v })}
             />
             <SwitchField
+              id="followUpPullRequests"
+              label="Follow up on pull requests"
+              hint="For projects that open GitHub PRs: when checks fail or a repository owner, member or collaborator leaves review comments, the Fixer handles it and updates the same PR. Up to “Max fix loops” rounds, then it asks you. Off: only the PR’s state is shown."
+              checked={draft.pipeline.followUpPullRequests}
+              onChange={(v) => set('pipeline', { followUpPullRequests: v })}
+            />
+            <SwitchField
               id="autoPushWorkingBranch"
               label="Push after each merge"
               hint="When a task merges into the working branch, push that branch to its remote so the work isn’t only on this machine. A normal push — it never overwrites the remote."

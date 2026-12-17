@@ -18,13 +18,16 @@ const PIPELINE: Record<TaskStatus, readonly TaskStatus[]> = {
   FIXING: ['IN_REVIEW', 'IN_TESTING'],
   // BLOCKED: merge conflict handed to a conflict-resolution task.
   DOCUMENTING: ['DONE', 'BLOCKED'],
-  DONE: [],
+  // Only for tasks whose pull request is still open: failing checks or review comments on it
+  // reopen the task (NEEDS_HUMAN: it used up its automatic follow-up rounds).
+  DONE: ['FIXING', 'NEEDS_HUMAN'],
   PAUSED_QUOTA: [],
   PAUSED_AUTH: [],
   PAUSED_MANUAL: [],
   // DONE: you approved the merge ("require my review before merge").
   NEEDS_HUMAN: ['QUEUED', 'FIXING', 'CANCELLED', 'DONE', 'BLOCKED'],
-  FAILED: ['QUEUED', 'CANCELLED', 'FIXING'],
+  // DONE: its pull request was merged on GitHub anyway.
+  FAILED: ['QUEUED', 'CANCELLED', 'FIXING', 'DONE'],
   // DRAFT/APPROVED: restored, restarted, or resumed before it had started.
   CANCELLED: ['DRAFT', 'APPROVED'],
 };

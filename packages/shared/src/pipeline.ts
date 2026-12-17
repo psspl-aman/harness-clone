@@ -8,6 +8,7 @@ import { MEMORY_KINDS } from './enums';
 /**
  * What a fix addresses. `test_quality`: the tests still pass with the change reverted;
  * `test_review`: the Reviewer asked for better tests. Both return to testing.
+ * `pull_request`: failing checks or review comments on the task's open pull request.
  */
 export const FIX_SOURCES = [
   'review',
@@ -16,12 +17,63 @@ export const FIX_SOURCES = [
   'test_review',
   'human',
   'failure',
+  'pull_request',
 ] as const;
 export type FixSource = (typeof FIX_SOURCES)[number];
 
 /** What a review looked at: the change itself, or (after testing) the tests for it. */
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
+
+/** One CI check on a commit (a GitHub check run or commit status). */
+export interface CiCheckDto {
+  name: string;
+  /** success, failure, neutral, skipped, cancelled, timed_out, action_required… or pending. */
+  conclusion: string;
+  url: string | null;
+  /** Why it failed: the check's output summary and annotations (failed checks only). */
+  details: string | null;
+}
+
+/** The checks of one commit on GitHub, summed up. */
+export interface CiResultDto {
+  /** `none`: no checks have shown up (the branch has no CI, or it hasn't started yet). */
+  status: 'pending' | 'passed' | 'failed' | 'none';
+  sha: string;
+  checks: CiCheckDto[];
+  at: number;
+}
+
+/** The pull request AI Harness opened for a task, followed until it's merged or closed. */
+export interface PullRequestDto {
+  number: number;
+  url: string;
+  state: 'open' | 'merged' | 'closed';
+  /** Checks on the pull request's latest commit; null until they were read. */
+  ci: CiResultDto | null;
+  /** Where the trusted reviewers (owners, members, collaborators) stand. */
+  review: 'none' | 'approved' | 'changes_requested';
+  /** Automatic follow-up rounds used so far (capped by Max fix loops). */
+  rounds: number;
+  /** Times the pull request was updated with a follow-up. */
+  updates: number;
+  /** What the latest follow-up is about, e.g. "2 review comments". */
+  feedback: string | null;
+  /** There is something to fix, but the follow-up can't start yet (or is turned off). */
+  waiting: string | null;
+  /** The last problem reading it from GitHub. */
+  error: string | null;
+}
+
+/** `PullRequestDto` plus what following it needs to remember. */
+export interface PullRequestState extends PullRequestDto {
+  repo: string;
+  /** Feedback for the Fixer: failing check output and quoted review comments. */
+  feedbackText?: string | null;
+  /** Commits whose failing checks, and review comments, that were already acted on. */
+  handledShas: string[];
+  handledComments: string[];
+}
 
 export interface PipelineState {
   /** Commit the task branch started from (diff base). */
@@ -60,6 +112,8 @@ export interface PipelineState {
   quotaProbe?: number;
   /** Automatic resumes after an auth pause; capped so a broken credential can't loop. */
   authResumes?: number;
+  /** The pull request opened for this task. Absent on ones opened before follow-ups existed. */
+  pr?: PullRequestState | null;
   /** Set when resuming after a pause: continue the interrupted role's session. */
   resumeHint?: { role: AgentRole; sessionId: string | null; summary: string } | null;
   /** The PMS ticket changed while the task was in progress. */
@@ -79,6 +133,8 @@ export interface TaskPipelineDto {
   awaitingMergeReview: boolean;
   blockedReason: string | null;
   pullRequestUrl: string | null;
+  /** The followed pull request; null without one (or when it predates follow-ups). */
+  pr: PullRequestDto | null;
   resumeAt: number | null;
   tokens: number;
   costUsd: number;

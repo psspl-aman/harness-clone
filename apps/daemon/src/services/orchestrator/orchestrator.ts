@@ -19,6 +19,7 @@ import {
   type PermissionProfile,
   type PipelineState,
   type PipelineStatusDto,
+  type PullRequestState,
   type ReviewDto,
   type ReviewOutput,
   type ReviewScope,
@@ -815,6 +816,10 @@ export class Orchestrator {
       return;
     }
     const source = task.pipelineState.fixSource ?? 'review';
+    const pr = task.pipelineState.pr;
+    // The worktree was removed when the pull request was opened: bring it back.
+    if (pr && !existsSync(task.worktreePath!) && !(await this.reopenWorktree(task, project, pr)))
+      return;
     const out = await this.runRole(
       task,
       driver,
@@ -893,6 +898,7 @@ export class Orchestrator {
   private async doFinalize(taskId: string): Promise<void> {
     const task = this.row(taskId);
     const project = this.project(task.projectId);
+    if (task.pipelineState.pr) return this.updatePullRequest(task, project, task.pipelineState.pr);
     const working = task.baseBranch ?? project.workingBranch ?? project.defaultBranch ?? 'main';
     const cfg = this.projectConfig(task.projectId);
     const done = (reason: string, patch: Partial<typeof tasks.$inferInsert> = {}) => {
@@ -919,6 +925,8 @@ export class Orchestrator {
           body,
         });
         await gitops.removeWorktree(project.localPath, task.worktreePath!);
+        // From here on the PullRequestFollower watches it (checks, reviews, merge).
+        this.patchState(taskId, { pr: newPullRequest(project.githubRepo, pr) }, false);
         done(`Pull request #${pr.number} opened`, { pullRequestUrl: pr.url });
         this.notify(task, 'success', `${task.key} done — PR #${pr.number} opened`, task.title);
       } catch (err) {
@@ -1011,6 +1019,210 @@ export class Orchestrator {
       `${task.key} has merge conflicts`,
       `Created ${follow.key} to resolve them.`,
     );
+  }
+
+  // ─── Pull request follow-ups (see PullRequestFollower) ─────────────────────
+
+  patchPullRequest(taskId: string, patch: Partial<PullRequestState>): void {
+    const pr = this.row(taskId).pipelineState.pr;
+    if (!pr) return;
+    if (patch.error) patch = { ...patch, error: this.redact(patch.error) };
+    if (patch.ci)
+      patch = {
+        ...patch,
+        ci: {
+          ...patch.ci,
+          checks: patch.ci.checks.map((c) => ({
+            ...c,
+            details: c.details && this.redact(c.details),
+          })),
+        },
+      };
+    this.patchState(taskId, { pr: { ...pr, ...patch } });
+  }
+
+  /**
+   * Reopen a finished task because its pull request has failing checks or review comments. The
+   * feedback counts as handled once the round starts (or the task is handed to you at the cap).
+   * Returns why it can't start yet; the follower asks again on its next poll.
+   */
+  followUpPullRequest(
+    taskId: string,
+    f: { summary: string; text: string; shas: string[]; comments: string[] },
+  ): string | null {
+    const t = this.row(taskId);
+    const pr = t.pipelineState.pr;
+    if (!pr || t.status !== 'DONE') return null;
+    if (!this.d.settings.get().pipeline.followUpPullRequests)
+      return 'Following up on pull requests is turned off (Settings → Pipeline)';
+    const cfg = this.projectConfig(t.projectId);
+    if (cfg.paused) return 'Building is paused for this project';
+    const budget = this.budgetFor(t.projectId);
+    if (budget !== null && this.monthToDateCostUsd(t.projectId) >= budget)
+      return `The monthly budget of $${budget.toFixed(2)} is used up`;
+    const running = [...this.drivers.values()].filter((d) => d.projectId === t.projectId).length;
+    if (pr.rounds < cfg.maxFixLoops && running >= cfg.maxTasks)
+      return 'Waiting for another task to finish';
+
+    const summary = this.redact(f.summary);
+    const title = `PR #${pr.number}`;
+    const atCap = pr.rounds >= cfg.maxFixLoops;
+    this.d.db
+      .update(tasks)
+      .set({ fixLoopCount: 0, resumeToStatus: atCap ? 'FIXING' : null })
+      .where(eq(tasks.id, taskId))
+      .run();
+    this.patchState(
+      taskId,
+      {
+        fixSource: 'pull_request',
+        lastError: null,
+        pr: {
+          ...pr,
+          rounds: pr.rounds + (atCap ? 0 : 1),
+          feedback: summary,
+          feedbackText: this.redact(f.text),
+          waiting: null,
+          handledShas: [...pr.handledShas, ...f.shas].slice(-50),
+          handledComments: [...pr.handledComments, ...f.comments],
+        },
+      },
+      false,
+    );
+    if (atCap) {
+      const reason = `${title} still has ${summary} after ${pr.rounds} automatic follow-up${pr.rounds === 1 ? '' : 's'}. Retry to have the Fixer try again, or take it from here on GitHub.`;
+      this.d.tasks.transition(taskId, 'NEEDS_HUMAN', reason, 'orchestrator');
+      this.notify(t, 'error', `${t.key} needs you`, reason);
+      return null;
+    }
+    this.d.tasks.transition(taskId, 'FIXING', `${title}: ${summary}`, 'orchestrator');
+    this.notify(t, 'warning', `${t.key}: fixing ${title}`, summary);
+    this.schedule();
+    return null;
+  }
+
+  /** The pull request was merged or closed on GitHub. */
+  async pullRequestEnded(taskId: string, state: 'merged' | 'closed'): Promise<void> {
+    const t = this.row(taskId);
+    const pr = t.pipelineState.pr;
+    if (!pr || pr.state !== 'open') return;
+    this.patchPullRequest(taskId, { state, waiting: null, error: null });
+    this.d.bus.emit('project.git', { projectId: t.projectId, action: 'pull_request' }, [
+      Topics.project(t.projectId),
+    ]);
+    if (state === 'closed') {
+      this.notify(
+        t,
+        'warning',
+        `${t.key}: PR #${pr.number} closed`,
+        'It was closed on GitHub without being merged.',
+      );
+      return;
+    }
+    // Merged by you while the task was waiting for you: nothing is left to do. (A running
+    // follow-up finishes by itself and finds the pull request merged.)
+    if (t.status === 'NEEDS_HUMAN' || t.status === 'FAILED') {
+      if (t.worktreePath)
+        await gitops.removeWorktree(this.project(t.projectId).localPath, t.worktreePath);
+      this.finishPullRequest(taskId, `Pull request #${pr.number} merged`);
+    }
+    this.notify(
+      t,
+      'success',
+      `${t.key}: PR #${pr.number} merged`,
+      `Merged into ${t.baseBranch ?? 'its base branch'} on GitHub. Pull to get it on this machine.`,
+    );
+  }
+
+  /** Done again after a follow-up; `completedAt` stays the time the task was first finished. */
+  private finishPullRequest(taskId: string, reason: string) {
+    this.d.db.update(tasks).set({ resumeToStatus: null }).where(eq(tasks.id, taskId)).run();
+    this.patchState(taskId, { awaitingMergeReview: false, lastError: null }, false);
+    this.d.tasks.transition(taskId, 'DONE', reason, 'orchestrator');
+  }
+
+  /**
+   * The task branch in a worktree again, including commits others pushed to the pull request.
+   * Returns false when the task was handed to the user instead.
+   */
+  private async reopenWorktree(
+    task: TaskRow,
+    project: ProjectRow,
+    pr: PullRequestState,
+  ): Promise<boolean> {
+    const branch = task.branchName!;
+    const remote = await this.d.github.fetchBranch(project.localPath, pr.repo, branch);
+    const base = remote ?? task.baseBranch ?? project.workingBranch ?? 'main';
+    await gitops.ensureWorktree(project.localPath, task.worktreePath!, branch, base);
+    if (!remote || (await gitops.mergeInto(task.worktreePath!, remote))) return true;
+    this.d.db.update(tasks).set({ resumeToStatus: 'FIXING' }).where(eq(tasks.id, task.id)).run();
+    this.needsHuman(
+      task,
+      `${branch} has commits here and on GitHub that conflict. Merge them in ${task.worktreePath}, then retry.`,
+      {},
+    );
+    return false;
+  }
+
+  /** Push a finished follow-up to the pull request it belongs to (a normal push, never forced). */
+  private async updatePullRequest(task: TaskRow, project: ProjectRow, pr: PullRequestState) {
+    const title = `Pull request #${pr.number}`;
+    const branch = task.branchName!;
+    const path = task.worktreePath!;
+    // Approving again (the Retry button) runs this step again.
+    const stop = (reason: string) =>
+      this.needsHuman(task, reason, {
+        awaitingMergeReview: true,
+        lastError: { kind: 'MERGE', message: reason },
+      });
+    try {
+      const live = await this.d.github.pullRequest(pr.repo, pr.number);
+      if (live.state !== 'open') {
+        await this.pullRequestEnded(task.id, live.state);
+        await gitops.removeWorktree(project.localPath, path);
+        // A task waiting for the merge approval was already finished by pullRequestEnded.
+        if (this.row(task.id).status !== 'DONE')
+          this.finishPullRequest(
+            task.id,
+            `${title} was ${live.state} before this follow-up was pushed; its commits are on ${branch}`,
+          );
+        return;
+      }
+      const remote = await this.d.github.fetchBranch(project.localPath, pr.repo, branch);
+      if (remote && existsSync(path) && !(await gitops.mergeInto(path, remote)))
+        return stop(
+          `Someone pushed to ${branch} on GitHub, and it conflicts with this follow-up. Merge the two in ${path}, then approve.`,
+        );
+      const head = await gitops.revParse(project.localPath, `refs/heads/${branch}`);
+      const changed = head !== remote;
+      if (changed)
+        await this.d.github.push(project.localPath, pr.repo, branch, { fastForward: true });
+      await gitops.removeWorktree(project.localPath, path);
+      this.patchPullRequest(task.id, {
+        ...(changed ? { updates: pr.updates + 1, ci: null } : {}),
+        waiting: null,
+      });
+      this.finishPullRequest(
+        task.id,
+        changed ? `${title} updated` : `${title}: the follow-up made no changes`,
+      );
+      if (changed)
+        this.notify(
+          task,
+          'success',
+          `${task.key} done — PR #${pr.number} updated`,
+          pr.feedback ?? '',
+        );
+      else
+        this.notify(
+          task,
+          'warning',
+          `${task.key}: nothing to change on PR #${pr.number}`,
+          `The Fixer looked at ${pr.feedback ?? 'the feedback'} and changed nothing. Its answer is in the task’s activity.`,
+        );
+    } catch (err) {
+      stop(`Could not update pull request #${pr.number}: ${(err as Error).message}`);
+    }
   }
 
   // ─── User controls ─────────────────────────────────────────────────────────
@@ -1112,6 +1324,10 @@ export class Orchestrator {
   async restart(taskId: string): Promise<void> {
     const t = this.row(taskId);
     if (t.status !== 'CANCELLED') throw conflict(`${t.key} can only be restarted once cancelled`);
+    if (t.pipelineState.pr?.state === 'open')
+      throw conflict(
+        `${t.key} has an open pull request (#${t.pipelineState.pr.number}). Resume it, or close the pull request first`,
+      );
     const project = this.project(t.projectId);
     if (t.worktreePath) await gitops.removeWorktree(project.localPath, t.worktreePath);
     if (t.branchName) await gitops.deleteBranch(project.localPath, t.branchName);
@@ -1149,8 +1365,10 @@ export class Orchestrator {
     }
     const to: TaskStatus =
       t.resumeToStatus && ACTIVE_STATUSES.includes(t.resumeToStatus) ? t.resumeToStatus : 'QUEUED';
-    if (to === 'FIXING')
+    if (to === 'FIXING') {
       this.d.db.update(tasks).set({ fixLoopCount: 0 }).where(eq(tasks.id, taskId)).run();
+      this.patchPullRequest(taskId, { rounds: 0 });
+    }
     this.d.tasks.transition(taskId, to, 'Retried by you', 'user');
     this.d.db.update(tasks).set({ resumeToStatus: null }).where(eq(tasks.id, taskId)).run();
     this.patchState(taskId, { lastError: null });
@@ -1164,6 +1382,9 @@ export class Orchestrator {
       throw conflict(`${t.key} can only be fixed when it has failed or is waiting for you`);
     if (t.pipelineState.awaitingMergeReview)
       throw conflict(`${t.key} is waiting for your merge review — approve it or request changes`);
+    // Waiting on its pull request: the Fixer already has that feedback, so this is a retry.
+    if (t.pipelineState.fixSource === 'pull_request' && t.resumeToStatus === 'FIXING')
+      return this.retry(taskId);
     if (!t.worktreePath || !existsSync(t.worktreePath))
       throw conflict(`${t.key} has no code to fix yet — retry the step instead`);
     const note = [t.statusReason, t.pipelineState.lastError?.message]
@@ -1986,6 +2207,8 @@ export class Orchestrator {
   }
 
   private fixInput(task: TaskRow, source: FixSource): FixInput {
+    if (source === 'pull_request')
+      return { source, failure: task.pipelineState.pr?.feedbackText ?? undefined };
     if (source === 'failure')
       return { source, failure: task.pipelineState.failureNote ?? undefined };
     if (source === 'tests' || source === 'test_quality') {
@@ -2012,6 +2235,8 @@ export class Orchestrator {
 
   private lastProblem(task: TaskRow): string {
     const source = task.pipelineState.fixSource;
+    if (source === 'pull_request')
+      return task.pipelineState.pr?.feedback ?? 'pull request feedback';
     if (source === 'tests' || source === 'test_quality')
       return this.latestTests(task.id)?.summary.slice(0, 300) ?? 'tests failing';
     return (
@@ -2227,7 +2452,21 @@ export class Orchestrator {
           tags: [task.key],
         })
         .run();
-      for (const m of doc.memory)
+      // Already in project memory (e.g. documented again after a pull request follow-up): skip.
+      const known = new Set(
+        tx
+          .select({ kind: memoryEntries.kind, title: memoryEntries.title })
+          .from(memoryEntries)
+          .where(
+            and(eq(memoryEntries.projectId, task.projectId), eq(memoryEntries.scope, 'project')),
+          )
+          .all()
+          .map((r) => `${r.kind}:${r.title.trim().toLowerCase()}`),
+      );
+      for (const m of doc.memory) {
+        const key = `${m.kind}:${redact(m.title).trim().toLowerCase()}`;
+        if (known.has(key)) continue;
+        known.add(key);
         tx.insert(memoryEntries)
           .values({
             id: newId('mem'),
@@ -2240,6 +2479,7 @@ export class Orchestrator {
             tags: [task.key],
           })
           .run();
+      }
     });
   }
 
@@ -2490,6 +2730,24 @@ export class Orchestrator {
     if (!p) throw notFound('Project');
     return p;
   }
+}
+
+/** A pull request just opened: nothing is known about its checks and reviews yet. */
+function newPullRequest(repo: string, pr: { number: number; url: string }): PullRequestState {
+  return {
+    ...pr,
+    repo,
+    state: 'open',
+    ci: null,
+    review: 'none',
+    rounds: 0,
+    updates: 0,
+    feedback: null,
+    waiting: null,
+    error: null,
+    handledShas: [],
+    handledComments: [],
+  };
 }
 
 /** Where a fix goes next: back to the step that found the problem. */

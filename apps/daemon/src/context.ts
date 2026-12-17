@@ -14,6 +14,7 @@ import type { PlannerService } from './services/planner/service';
 import type { RunRecorder } from './services/runs';
 import type { TaskService } from './services/tasks';
 import type { Orchestrator } from './services/orchestrator/orchestrator';
+import type { PullRequestFollower } from './services/orchestrator/pr-follow-up';
 import type { UsageService } from './services/usage';
 import type { ErrorService } from './services/errors/error-service';
 import type { RunService } from './services/run-service';
@@ -50,6 +51,7 @@ export interface AppContext {
   attachments: AttachmentStore;
   runs: RunRecorder;
   orchestrator: Orchestrator;
+  pullRequests: PullRequestFollower;
   usage: UsageService;
   errors: ErrorService;
   runner: RunService;

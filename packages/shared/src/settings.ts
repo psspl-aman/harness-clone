@@ -164,6 +164,11 @@ export const AppSettingsSchema = z.object({
      * isn't left only on this machine. A normal push: it never overwrites the remote.
      */
     autoPushWorkingBranch: z.boolean(),
+    /**
+     * Pull-request mode: when checks fail or a reviewer leaves comments on a task's open pull
+     * request, the Fixer handles it and the same pull request is updated. Off: only show its state.
+     */
+    followUpPullRequests: z.boolean(),
   }),
   health: z.object({
     engineCheckIntervalSec: z.number().int().min(15).max(3600),
@@ -224,6 +229,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     checkTestsFailWithoutChange: true,
     reviewTests: true,
     autoPushWorkingBranch: false,
+    followUpPullRequests: true,
   },
   health: { engineCheckIntervalSec: 120 },
   quota: { probeInitialBackoffSec: 300, probeMaxBackoffSec: 3 * 3600, fallbackEnabled: false },

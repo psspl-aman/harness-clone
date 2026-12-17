@@ -569,7 +569,10 @@ export class PmsService {
     }
     const body =
       to === 'DONE'
-        ? this.doneComment(t)
+        ? // Following up on an open pull request finishes the task again: one comment is enough.
+          t.pipeline.pr?.feedback
+          ? null
+          : this.doneComment(t)
         : to === 'FAILED'
           ? `AI Harness couldn't finish ${t.key}: ${t.statusReason ?? 'unknown error'}. It needs a look in AI Harness.`
           : null;

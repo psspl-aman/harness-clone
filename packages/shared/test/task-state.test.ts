@@ -29,11 +29,12 @@ describe('task state machine', () => {
     expect(canTransition('FIXING', 'IN_TESTING')).toBe(true);
   });
 
-  it('rejects skipping steps and leaving DONE', () => {
+  it('rejects skipping steps, and leaving DONE except to follow up on its pull request', () => {
     expect(canTransition('DRAFT', 'IN_DEVELOPMENT')).toBe(false);
     // Review/Test can't be skipped in the full pipeline.
     expect(canTransition('IN_DEVELOPMENT', 'IN_TESTING')).toBe(false);
-    for (const s of TASK_STATUSES) expect(canTransition('DONE', s)).toBe(false);
+    for (const s of TASK_STATUSES)
+      expect(canTransition('DONE', s)).toBe(s === 'FIXING' || s === 'NEEDS_HUMAN');
     expect(() => assertTransition('DRAFT', 'DONE')).toThrow(InvalidTransitionError);
   });
 
@@ -97,7 +98,8 @@ describe('task state machine', () => {
     expect(canTransition('FAILED', 'IN_REVIEW', 'IN_REVIEW')).toBe(true);
     expect(canTransition('NEEDS_HUMAN', 'IN_TESTING', 'IN_TESTING')).toBe(true);
     expect(canTransition('FAILED', 'IN_REVIEW')).toBe(false);
-    expect(canTransition('FAILED', 'DONE', 'DONE')).toBe(false);
+    expect(canTransition('FAILED', 'BLOCKED', 'BLOCKED')).toBe(false); // not a pipeline step
+    expect(canTransition('FAILED', 'DONE')).toBe(true); // its pull request was merged anyway
     expect(canTransition('IN_REVIEW', 'BLOCKED')).toBe(false);
   });
 

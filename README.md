@@ -178,6 +178,12 @@ Approved tasks are built automatically. Each one goes through these steps:
   - **Into your branch:** if the working branch is checked out it must be clean, and the merge is a normal `--no-ff` merge there. If it isn't checked out, the merge is done without touching any checkout. If your checkout has uncommitted changes, AI Harness waits for you.
   - **Conflicts:** a follow-up **conflict-resolution task** is created automatically. It merges the working branch into the task branch and resolves the conflicts.
   - **Pull requests:** with **Open a GitHub PR** (Settings → Pipeline) on a GitHub project, the branch is pushed and a PR is opened instead. Dependent tasks build on top of unmerged dependency branches.
+  - **Pull request follow-ups:** AI Harness checks each PR it opened about once a minute and shows its state, checks and review in the task drawer.
+    - **Failing checks or review comments** reopen the task: the Fixer gets the failing checks' output and the comments, the change goes through review, tests and docs again, and the same PR is updated with a normal push. Commits others pushed to the PR branch are merged in first.
+    - **Whose comments count:** only those by the repository's owners, members and collaborators (yours included). Bots and everyone else are ignored, and so are comments whose author has approved since. General conversation comments aren't read, only reviews and comments on the code.
+    - **Limits:** at most _Max fix loops_ automatic rounds per PR, then the task stops in **Needs you** (**Retry this step** allows that many again). Nothing starts while the project is paused, over its monthly budget, or at its parallel-task limit; the drawer says what it's waiting for.
+    - **Merging is yours:** AI Harness never merges, closes or comments on a PR. It marks the task's PR merged or closed once you do.
+    - Turn the automatic rounds off with **Settings → Pipeline → Follow up on pull requests**. PRs opened before this feature existed, or by hand from the Git tab, aren't followed.
 - **Scheduling.**
   - Tasks start once their dependencies are done, in priority order.
   - The number running at once is capped per project (_Parallel tasks per project_) and per engine.

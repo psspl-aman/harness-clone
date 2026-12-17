@@ -24,6 +24,7 @@ import {
   type ActivityItemDto,
   type PmsProvider,
   type PausedTaskDto,
+  type PullRequestDto,
 } from '@ai-harness/shared';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
@@ -55,6 +56,20 @@ const EDITABLE: readonly TaskStatus[] = [
   'CANCELLED',
 ];
 const DELETABLE: readonly TaskStatus[] = ['DRAFT', 'APPROVED', 'BLOCKED', 'CANCELLED'];
+
+/** What the UI needs of a followed pull request, without the bookkeeping. */
+const toPullRequestDto = (pr: PullRequestDto): PullRequestDto => ({
+  number: pr.number,
+  url: pr.url,
+  state: pr.state,
+  ci: pr.ci,
+  review: pr.review,
+  rounds: pr.rounds,
+  updates: pr.updates,
+  feedback: pr.feedback,
+  waiting: pr.waiting,
+  error: pr.error,
+});
 
 /** "todo-app" → "TA", "storefront" → "STO". */
 export function keyPrefix(slug: string): string {
@@ -1199,6 +1214,7 @@ export class TaskService {
               : r.statusReason
             : null,
         pullRequestUrl: r.pullRequestUrl,
+        pr: r.pipelineState.pr ? toPullRequestDto(r.pipelineState.pr) : null,
         resumeAt: r.resumeAt,
         tokens: Number(usage.get(r.id)?.tokens ?? 0),
         costUsd: Number(usage.get(r.id)?.cost ?? 0),

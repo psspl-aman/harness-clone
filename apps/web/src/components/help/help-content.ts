@@ -143,6 +143,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Tester writes and runs tests (optionally checking they fail without the change).',
           'Fixer repairs what review or tests found, up to the “max fix loops” limit.',
           'Documenter updates docs, then the task is merged or opened as a pull request, depending on your settings.',
+          'An open pull request is followed: failing checks and review comments go back to the Fixer, and the same pull request is updated. You merge it on GitHub.',
         ],
         tips: [
           'Complexity routing sends small tasks through a lighter pipeline and a faster model, and hard ones through the full pipeline.',
@@ -361,7 +362,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Default engines & models: which tool and model each role uses.',
           'Reasoning effort and complexity routing: how hard agents think, and which tasks get the full pipeline.',
           'Monthly budget: a soft spend cap.',
-          'Pipeline: fix loops, review before merge, test checks, auto-approve plans, merge or pull request when done.',
+          'Pipeline: fix loops, review before merge, test checks, auto-approve plans, merge or pull request when done, follow-ups on pull requests.',
           'Concurrency: how many tasks and runs go in parallel.',
           'Usage & sessions, Memory & workspace, Global preferences, Safety and System.',
         ],

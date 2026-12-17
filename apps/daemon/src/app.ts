@@ -29,6 +29,7 @@ import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
 import { Orchestrator } from './services/orchestrator/orchestrator';
 import * as gitops from './services/orchestrator/git-ops';
+import { PullRequestFollower } from './services/orchestrator/pr-follow-up';
 import { PlannerService } from './services/planner/service';
 import type { TicketReference } from './services/planner/tickets';
 import { RunRecorder } from './services/runs';
@@ -69,6 +70,8 @@ export interface BuildOptions {
   github?: GithubServiceOptions;
   engines?: { autoRefresh?: boolean; extraPath?: string[] };
   orchestrator?: { autoStart?: boolean };
+  /** Following the pull requests tasks opened. */
+  pullRequests?: { autoPoll?: boolean; pollMs?: number };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
@@ -228,6 +231,14 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
   });
+  const pullRequests = new PullRequestFollower({
+    db: dbHandle.db,
+    github,
+    actions: orchestrator,
+    log: app.log,
+    autoPoll: opts.pullRequests?.autoPoll ?? process.env.NODE_ENV !== 'test',
+    pollMs: opts.pullRequests?.pollMs,
+  });
   const gitManager: GitManager = new GitManager({
     db: dbHandle.db,
     bus,
@@ -375,6 +386,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     planner,
     runs,
     orchestrator,
+    pullRequests,
     usage: new UsageService(dbHandle.db, engineRegistry, () => settings.get().pricing),
     errors: errorService,
     runner,
@@ -431,6 +443,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     attachments.sweepStaging();
     projects.resumeInterruptedOnboarding();
     orchestrator.start();
+    pullRequests.start();
     mcp.start();
     if (opts.telegram?.autoStart ?? process.env.NODE_ENV !== 'test') void telegram.start();
   });
@@ -439,6 +452,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     sheets.stop();
     commandAdvisor.stop();
     await pms.stop();
+    await pullRequests.stop();
     await orchestrator.stop();
     await mcp.stop();
     handoff.stop();

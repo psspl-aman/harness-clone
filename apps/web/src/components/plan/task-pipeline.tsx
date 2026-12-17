@@ -39,6 +39,7 @@ import { eventLine, ROLE_VERB } from '@/lib/agent-events';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { PullRequestCard } from './pull-request-card';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
@@ -148,6 +149,7 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
 
   return (
     <div className="space-y-3">
+      {task.pipeline.pr && <PullRequestCard pr={task.pipeline.pr} />}
       {task.pipeline.awaitingMergeReview && s === 'NEEDS_HUMAN' ? (
         <Banner tone="info" icon={<GitMerge className="text-primary size-4" />}>
           <p className="font-medium">{task.statusReason ?? 'Ready to merge'}</p>

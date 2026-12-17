@@ -236,6 +236,73 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await expect(page.getByTestId('code-changes')).toContainText('gre-1.txt');
 });
 
+test('the drawer shows a followed pull request: state, checks, review and follow-up', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Followed');
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Done')).toHaveCount(2, { timeout: 60_000 });
+
+  // The test never talks to GitHub, so the pull request is added to the daemon's answer.
+  let pr: Record<string, unknown> = {
+    number: 12,
+    url: 'https://github.com/octo/shop/pull/12',
+    state: 'open',
+    ci: {
+      status: 'failed',
+      sha: 'abc1234',
+      at: Date.now(),
+      checks: [
+        { name: 'lint', conclusion: 'success', url: null, details: null },
+        {
+          name: 'test (ubuntu)',
+          conclusion: 'failure',
+          url: 'https://github.com/octo/shop/actions/runs/5',
+          details: 'expected 2, got 1',
+        },
+      ],
+    },
+    review: 'changes_requested',
+    rounds: 1,
+    updates: 1,
+    feedback: '2 review comments',
+    waiting: 'Building is paused for this project',
+    error: null,
+  };
+  await page.route(`**/api/projects/${project.id}/board`, async (route) => {
+    const res = await route.fetch();
+    const board = await res.json();
+    Object.assign(board.tasks[0].pipeline, { pr, pullRequestUrl: pr.url });
+    await route.fulfill({ response: res, json: board });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const card = page.getByRole('dialog').getByTestId('pull-request');
+  await expect(card.getByRole('link', { name: 'Pull request #12' })).toHaveAttribute(
+    'href',
+    'https://github.com/octo/shop/pull/12',
+  );
+  await expect(card).toContainText('Open');
+  await expect(card).toContainText('1 of 2 checks failed · Changes requested');
+  await expect(card).toContainText('Latest follow-up: 2 review comments · updated 1 time');
+  await expect(card).toContainText('Follow-up not started: Building is paused for this project');
+  await card.getByText('2 checks', { exact: true }).click();
+  await expect(card.getByText('expected 2, got 1')).toBeVisible();
+
+  pr = { ...pr, state: 'merged', waiting: null };
+  await page.reload();
+  await expect(list.getByRole('link', { name: 'PR merged' })).toBeVisible();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  await expect(card).toContainText('Merged');
+  await expect(card).not.toContainText('checks failed');
+});
+
 test('review before merge: request changes, then approve the merge', async ({ page, request }) => {
   await request.patch(`${E2E.daemonUrl}/api/settings`, {
     data: { pipeline: { requireHumanReviewBeforeMerge: true } },

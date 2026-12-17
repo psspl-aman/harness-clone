@@ -93,6 +93,17 @@ export async function mergeBranchesInto(worktree: string, branches: string[]): P
   }
 }
 
+/** Merge `commit` into the worktree's branch (fast-forward when possible). False on conflicts. */
+export async function mergeInto(worktree: string, commit: string): Promise<boolean> {
+  if (await isAncestor(worktree, commit, 'HEAD')) return true;
+  const r = await git(worktree, [...(await identityArgs(worktree)), 'merge', '--no-edit', commit], {
+    allowFail: true,
+  });
+  if (r.code === 0) return true;
+  await git(worktree, ['merge', '--abort'], { allowFail: true });
+  return false;
+}
+
 /**
  * Secret-looking files in the working tree that `commitAll` keeps out of git: untracked
  * and not covered by .gitignore. Derived from the worktree, so it survives restarts.

@@ -60,6 +60,24 @@ test('settings save persists and validates', async ({ page, request }) => {
   await expect(page.getByLabel('Max fix loops per task')).toHaveValue('5');
 });
 
+test('settings: following up on pull requests is on by default and can be turned off', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/settings');
+  const follow = page.getByRole('switch', { name: 'Follow up on pull requests' });
+  await expect(follow).toBeChecked();
+  for (const on of [false, true]) {
+    await follow.click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Unsaved changes')).toBeHidden();
+    await page.reload();
+    await expect(follow).toBeChecked({ checked: on });
+    const saved = await (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
+    expect(saved.pipeline.followUpPullRequests).toBe(on);
+  }
+});
+
 test('changes made elsewhere stream into the open page', async ({ page, request }) => {
   await page.goto('/settings');
   await expect(page.getByRole('status', { name: 'Daemon connection: Live' })).toBeVisible();
