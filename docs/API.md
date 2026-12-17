@@ -147,6 +147,7 @@ Live output arrives as transient `terminal.output` events (`{ terminalId, data }
 | GET    | `/api/tasks/:id/tests`                                 | Test results, including AI Harness's own check logs                                                       |
 | GET    | `/api/tasks/:id/diff`                                  | `{ files: [{ path, status, additions, deletions }], patch }`. For merged tasks, the merge commit's change |
 | GET    | `/api/tasks/:id/report`                                | The task report (markdown)                                                                                |
+| GET    | `/api/tasks/:id/screenshots/:kind`                     | The `before` or `after` screenshot from the browser check (JPEG; 404 when there is none)                  |
 
 `POST /api/tasks/:id/fix` sends a FAILED or NEEDS_HUMAN task that has a branch to the Fixer, with its failure as the brief, then through review and tests (409 otherwise). `TaskDto.openErrors` counts the open errors recorded against the task.
 

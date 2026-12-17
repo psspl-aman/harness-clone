@@ -330,6 +330,13 @@ export async function changedPaths(dir: string, from: string, to = 'HEAD'): Prom
   return files;
 }
 
+/** Every file in a commit. */
+export async function listTree(dir: string, commit: string): Promise<string[]> {
+  return (await git(dir, ['ls-tree', '-r', '-z', '--name-only', commit])).out
+    .split('\0')
+    .filter(Boolean);
+}
+
 /** True when tracked files have no uncommitted changes (untracked files are ignored). */
 export async function isClean(dir: string): Promise<boolean> {
   const r = await git(dir, ['status', '--porcelain', '--untracked-files=no']);

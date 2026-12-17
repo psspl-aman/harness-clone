@@ -122,6 +122,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'On the Board, drag a card between Draft and Approved to approve or un-approve it.',
           'Not happy with the plan? Regenerate it with feedback such as “fewer, larger tasks”.',
           'Click a task to open it: its description, the pipeline steps, agent logs, cost, and Pause, Resume, Retry or Cancel.',
+          'For web apps, the task’s Review & tests tab shows screenshots of the app before and after the change.',
           'Type in the box at the bottom of an open task to guide its agent: a running step restarts with your message, otherwise the next run gets it.',
         ],
         tips: [
@@ -361,7 +362,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Default engines & models: which tool and model each role uses.',
           'Reasoning effort and complexity routing: how hard agents think, and which tasks get the full pipeline.',
           'Monthly budget: a soft spend cap.',
-          'Pipeline: fix loops, review before merge, test checks, auto-approve plans, merge or pull request when done.',
+          'Pipeline: fix loops, review before merge, test checks, browser check with screenshots, auto-approve plans, merge or pull request when done.',
           'Concurrency: how many tasks and runs go in parallel.',
           'Usage & sessions, Memory & workspace, Global preferences, Safety and System.',
         ],

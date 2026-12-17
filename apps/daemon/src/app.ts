@@ -27,7 +27,9 @@ import { PmsService } from './services/pms/pms-service';
 import { SheetService } from './services/sheets/sheet-service';
 import { CommandAdvisor } from './services/onboarding/command-advisor';
 import { UsageService } from './services/usage';
+import { createBrowserChecker, type BrowserChecker } from './services/orchestrator/browser-check';
 import { Orchestrator } from './services/orchestrator/orchestrator';
+import { screenshotDir } from './services/screenshots';
 import * as gitops from './services/orchestrator/git-ops';
 import { PlannerService } from './services/planner/service';
 import type { TicketReference } from './services/planner/tickets';
@@ -36,6 +38,7 @@ import { TaskService } from './services/tasks';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureHome, type DaemonConfig } from './config';
 import type { AppContext } from './context';
@@ -68,7 +71,11 @@ import { WsGateway } from './ws/gateway';
 export interface BuildOptions {
   github?: GithubServiceOptions;
   engines?: { autoRefresh?: boolean; extraPath?: string[] };
-  orchestrator?: { autoStart?: boolean };
+  orchestrator?: {
+    autoStart?: boolean;
+    /** Replaces the headless-browser check after tests (tests pass a fake). */
+    browserCheck?: BrowserChecker;
+  };
   pms?: { autoPoll?: boolean };
   sheets?: { autoPoll?: boolean };
   /** How often auto deploy looks for new commits (0 = only on git/task events). */
@@ -226,6 +233,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     redact: redactor,
     // Late-bound: the git manager is built below and itself uses the orchestrator's merge lock.
     publish: (projectId, branch): Promise<void> => gitManager.publish(projectId, branch),
+    browserCheck: opts.orchestrator?.browserCheck ?? createBrowserChecker(),
     autoStart: opts.orchestrator?.autoStart ?? process.env.NODE_ENV !== 'test',
   });
   const gitManager: GitManager = new GitManager({
@@ -317,6 +325,10 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     settings,
     log: app.log,
   });
+  bus.subscribe((e) => {
+    if (e.type === 'project.deleted')
+      rmSync(screenshotDir(config.home, e.payload.projectId), { recursive: true, force: true });
+  });
   // Work interrupted by a restart can't be resumed mid-stream: mark it failed.
   runs.failOrphans();
   planner.failOrphans();
@@ -382,7 +394,7 @@ export async function buildApp(config: DaemonConfig, opts: BuildOptions = {}): P
     deploys,
     telegram,
     files,
-    docs: new DocsService(dbHandle.db, files),
+    docs: new DocsService(dbHandle.db, files, config.home),
     safety,
     mcp,
     pms,

@@ -39,6 +39,7 @@ import { eventLine, ROLE_VERB } from '@/lib/agent-events';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { BrowserCheckCard, Screenshots } from './browser-check-card';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
@@ -569,7 +570,8 @@ function Changes({ taskId }: { taskId: string }) {
   return <DiffView diff={diff.data} />;
 }
 
-function Report({ taskId }: { taskId: string }) {
+function Report({ task }: { task: TaskDto }) {
+  const taskId = task.id;
   const report = useQuery({
     queryKey: qk.taskDetail(taskId, 'report'),
     queryFn: () => api.pipeline.report(taskId),
@@ -581,7 +583,12 @@ function Report({ taskId }: { taskId: string }) {
         The Documenter writes the report once tests pass.
       </p>
     );
-  return <Markdown>{report.data.content}</Markdown>;
+  return (
+    <div className="space-y-4">
+      <Screenshots task={task} />
+      <Markdown>{report.data.content}</Markdown>
+    </div>
+  );
 }
 
 export type PipelineTab = 'details' | 'activity' | 'changes' | 'checks' | 'report';
@@ -636,8 +643,13 @@ export function PipelinePanel({
       <Stepper task={task} history={history} />
       {tab === 'activity' && <Activity taskId={task.id} />}
       {tab === 'changes' && <Changes taskId={task.id} />}
-      {tab === 'checks' && <ReviewsAndTests taskId={task.id} />}
-      {tab === 'report' && <Report taskId={task.id} />}
+      {tab === 'checks' && (
+        <>
+          <BrowserCheckCard task={task} />
+          <ReviewsAndTests taskId={task.id} />
+        </>
+      )}
+      {tab === 'report' && <Report task={task} />}
     </div>
   );
 }

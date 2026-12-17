@@ -1,4 +1,4 @@
-import type { DocDto, DocKind, DocSummaryDto } from '@ai-harness/shared';
+import type { DocDto, DocKind, DocSummaryDto, PipelineState } from '@ai-harness/shared';
 import { and, desc, eq } from 'drizzle-orm';
 import { execa } from 'execa';
 import { stat } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { documents, projects, tasks } from '../db/schema';
 import { badRequest, notFound } from '../http/errors';
 import { isProjectDataPath } from '../lib/project-data-dir';
 import type { FileService } from './files';
+import { embedScreenshots } from './screenshots';
 
 const FILE_PREFIX = 'file:';
 const MAX_FILES = 150;
@@ -32,6 +33,7 @@ export class DocsService {
   constructor(
     private readonly db: Db,
     private readonly files: FileService,
+    private readonly home: string,
   ) {}
 
   async list(projectId: string): Promise<DocSummaryDto[]> {
@@ -124,7 +126,7 @@ export class DocsService {
       };
     }
     const row = this.db
-      .select({ d: documents, key: tasks.key })
+      .select({ d: documents, key: tasks.key, state: tasks.pipelineState })
       .from(documents)
       .leftJoin(tasks, eq(tasks.id, documents.taskId))
       .where(and(eq(documents.id, id), eq(documents.projectId, projectId)))
@@ -139,8 +141,20 @@ export class DocsService {
       taskKey: row.key,
       updatedAt: row.d.updatedAt,
       size: row.d.content.length,
-      content: row.d.content,
+      content: this.withScreenshots(row.d.content, projectId, row.d.taskId, row.state),
     };
+  }
+
+  /** A report's text with its task's screenshots in it (other docs are returned as they are). */
+  private withScreenshots(
+    content: string,
+    projectId: string,
+    taskId: string | null,
+    pipelineState: PipelineState | null,
+  ): string {
+    return taskId && pipelineState
+      ? embedScreenshots(content, this.home, { id: taskId, projectId, pipelineState })
+      : content;
   }
 
   /** Every doc in one Markdown file: project docs first, then task reports (oldest first). */

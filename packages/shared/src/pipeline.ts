@@ -23,6 +23,41 @@ export type FixSource = (typeof FIX_SOURCES)[number];
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
 
+/** Outcome of opening the app in a headless browser after the tests pass. */
+export type BrowserCheckDto =
+  | {
+      status: 'passed' | 'failed';
+      /** The page that was opened; empty when the app exited before serving one. */
+      url: string;
+      /** HTTP status of the page, when it answered. */
+      httpStatus: number | null;
+      /** Uncaught page errors, failed loads and blank pages: these fail the check. */
+      errors: string[];
+      /** Console errors: reported, but don't fail the check on their own. */
+      consoleErrors: string[];
+      /** An "after" screenshot was saved. */
+      screenshot: boolean;
+      at: number;
+    }
+  | {
+      /** Not judged: no browser, no web page to open, or the app never came up. */
+      status: 'skipped';
+      reason: string;
+      at: number;
+    };
+
+/** The app as it was before the task (at its base commit), to compare with the "after". */
+export interface BrowserBeforeDto {
+  /** A "before" screenshot was saved. */
+  screenshot: boolean;
+  /** Why there is none. */
+  reason: string | null;
+  at: number;
+}
+
+export const SCREENSHOT_KINDS = ['before', 'after'] as const;
+export type ScreenshotKind = (typeof SCREENSHOT_KINDS)[number];
+
 export interface PipelineState {
   /** Commit the task branch started from (diff base). */
   baseCommit?: string;
@@ -60,6 +95,15 @@ export interface PipelineState {
   quotaProbe?: number;
   /** Automatic resumes after an auth pause; capped so a broken credential can't loop. */
   authResumes?: number;
+  /** Latest browser check of the running app. */
+  browserCheck?: BrowserCheckDto | null;
+  /** The same check at the task's base commit: done once per `commit`. */
+  browserBefore?: (BrowserBeforeDto & { commit: string; errors: string[] }) | null;
+  /**
+   * Set while the worktree temporarily holds the source files of this commit for the "before"
+   * screenshot. Still set after a crash, so the task's own files are put back first.
+   */
+  sourcesAt?: string | null;
   /** Set when resuming after a pause: continue the interrupted role's session. */
   resumeHint?: { role: AgentRole; sessionId: string | null; summary: string } | null;
   /** The PMS ticket changed while the task was in progress. */
@@ -83,6 +127,8 @@ export interface TaskPipelineDto {
   tokens: number;
   costUsd: number;
   lastError: string | null;
+  browserCheck: BrowserCheckDto | null;
+  browserBefore: BrowserBeforeDto | null;
 }
 
 // ─── Structured role outputs ─────────────────────────────────────────────────

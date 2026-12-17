@@ -13,6 +13,7 @@ import {
   type CheckResultDto,
   type Effort,
   type AgentRunResultDto,
+  type BrowserCheckDto,
   type CheckpointDto,
   type DocOutput,
   type FixSource,
@@ -23,6 +24,7 @@ import {
   type ReviewOutput,
   type ReviewScope,
   type RoutingRule,
+  type ScreenshotKind,
   type RunSummaryDto,
   type TaskDiffDto,
   type TaskReportDto,
@@ -57,9 +59,12 @@ import { newId } from '../../lib/id';
 import type { GithubService } from '../github';
 import { extractJson } from '../planner/parse';
 import type { RunRecorder } from '../runs';
+import { screenshotPath } from '../screenshots';
 import type { MemoryService } from '../memory';
 import type { SettingsService } from '../settings';
 import type { TaskService } from '../tasks';
+import { checkBefore, discardNewChanges, failedAlready, restoreSources } from './before-check';
+import { formatBrowserCheck, notAWebPage, type BrowserChecker } from './browser-check';
 import * as gitops from './git-ops';
 import {
   conflictPrompt,
@@ -135,6 +140,8 @@ export interface OrchestratorDeps {
    * working branch after a merge when auto-push is on; without it, auto-push is skipped.
    */
   publish?: (projectId: string, branch: string) => Promise<void>;
+  /** Opens the running app in a headless browser after tests pass; without it, skipped. */
+  browserCheck?: BrowserChecker;
   /** Run the scheduler automatically (off in tests, which call tick()). */
   autoStart?: boolean;
   tickMs?: number;
@@ -619,6 +626,11 @@ export class Orchestrator {
     const project = this.project(task.projectId);
     const cfg = this.projectConfig(task.projectId);
     const reviewTests = cfg.reviewTests && !NO_TEST_REVIEW_TYPES.has(task.type);
+    // The daemon died while the old sources were swapped in for the "before" screenshot.
+    if (task.pipelineState.sourcesAt) {
+      await restoreSources(task.worktreePath!, task.pipelineState.sourcesAt);
+      this.patchState(task.id, { sourcesAt: null }, false);
+    }
     // Resuming after a restart or pause during the test review: the tests already passed
     // every check at this exact commit, so go straight back to reviewing them.
     const head = await gitops.revParse(task.worktreePath!, 'HEAD');
@@ -646,8 +658,14 @@ export class Orchestrator {
     // The project's CI/CD YAML must still parse: a task that breaks it goes back for a fix.
     const broken = brokenPipelines(project.localPath, task.worktreePath!);
     const ranChecks = checks.steps.length > 0;
-    const passed =
+    const checksPassed =
       agent.passed && agent.buildPassed !== false && (!ranChecks || checks.ok) && !broken.length;
+    const browser = checksPassed
+      ? await this.checkInBrowser(task, project, d.base ?? task.pipelineState.baseCommit, signal)
+      : null;
+    if (signal.aborted) return;
+    const browserFailed = browser?.status === 'failed';
+    const passed = checksPassed && !browserFailed;
     // Only worth asking whether the tests catch the change once they pass at all.
     const failBefore: TestsCatchChangeResult | null =
       passed && cfg.checkTestsFailWithoutChange
@@ -679,6 +697,7 @@ export class Orchestrator {
       .map((r) => r.name);
     const log = [
       `## AI Harness checks\n${formatCheckSummary(checkResults)}${ranChecks ? `\n\n${formatChecks(sanitizedSteps)}` : ''}`,
+      browser ? formatBrowserCheck(browser) : '',
       failBefore ? this.redact(formatTestsCatchChange(failBefore)) : '',
       broken.length
         ? this.redact(
@@ -695,9 +714,11 @@ export class Orchestrator {
       ? `${agentSummary}\n\nThis change breaks ${broken.map((p) => p.path).join(', ')} (invalid YAML): ${this.redact(broken[0]!.error ?? '')}.`
       : ranChecks && !checks.ok && agent.passed
         ? `${agentSummary}\n\nAI Harness's own checks failed: \`${sanitizedSteps.at(-1)!.command}\` exited ${sanitizedSteps.at(-1)!.exitCode}.`
-        : missed
-          ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
-          : agentSummary;
+        : browserFailed
+          ? `${agentSummary}\n\nThe browser check failed: ${browser.errors[0] ?? 'the page has errors'}`
+          : missed
+            ? `${agentSummary}\n\nThe tests also pass without this task's change, so they don't test it.`
+            : agentSummary;
     const summary =
       passed && !missed && unexecutedRequired.length > 0
         ? `${summaryBase}\n\nIndependent checks NOT EXECUTED: ${unexecutedRequired.join(', ')} (relying on Tester self-report).`
@@ -724,14 +745,24 @@ export class Orchestrator {
     this.patchState(task.id, { lastTestResultId: id });
     if (!passed) {
       this.patchState(task.id, { fixSource: 'tests' });
-      this.advance(task.id, 'FIXING', 'Tests or build failed');
+      this.advance(
+        task.id,
+        'FIXING',
+        browserFailed ? 'The app failed the browser check' : 'Tests or build failed',
+      );
       this.notify(
         task,
         'warning',
-        broken.length ? `${task.key} broke a CI/CD file` : `Tests failed on ${task.key}`,
+        broken.length
+          ? `${task.key} broke a CI/CD file`
+          : browserFailed
+            ? `${task.key} failed the browser check`
+            : `Tests failed on ${task.key}`,
         broken.length
           ? `${broken[0]!.path}: ${this.redact(broken[0]!.error ?? '')}`
-          : (agentFailures[0] ?? agentSummary),
+          : browserFailed
+            ? (browser.errors[0] ?? agentSummary)
+            : (agentFailures[0] ?? agentSummary),
       );
       return;
     }
@@ -754,6 +785,83 @@ export class Orchestrator {
       testsPassedAt: await gitops.revParse(task.worktreePath!, 'HEAD'),
     });
     await this.reviewTests(this.row(task.id), driver, project);
+  }
+
+  /**
+   * Start the app from the task's worktree, open it in a headless browser and keep a screenshot,
+   * plus one of how it looked before the task. Null when the check is off or there's no run
+   * command. A failure the app already had before the task isn't held against it.
+   */
+  private async checkInBrowser(
+    task: TaskRow,
+    project: ProjectRow,
+    base: string | undefined,
+    signal: AbortSignal,
+  ): Promise<BrowserCheckDto | null> {
+    const { commands } = project;
+    const command = commands.run?.trim() ?? '';
+    const run = this.d.browserCheck;
+    if (!run || !this.d.settings.get().pipeline.browserCheck) return null;
+    if (!command && !commands.services?.length) return null;
+
+    const worktree = task.worktreePath!;
+    const check = async (kind: ScreenshotKind, startTimeoutMs?: number) => {
+      const r = await run({
+        cwd: worktree,
+        command,
+        env: this.d.projectEnv?.(task.projectId, 'checks'),
+        screenshotPath: screenshotPath(this.d.home, task.projectId, task.id, kind),
+        signal,
+        startTimeoutMs,
+      }).catch((err: Error): BrowserCheckDto => {
+        // A problem with the check itself says nothing about the task.
+        this.d.log.warn({ err, taskId: task.id, kind }, 'browser check could not run');
+        return {
+          status: 'skipped',
+          reason: `The check couldn’t run: ${err.message}`,
+          at: Date.now(),
+        };
+      });
+      return r.status === 'skipped'
+        ? { ...r, reason: this.redact(r.reason) }
+        : {
+            ...r,
+            errors: r.errors.map((e) => this.redact(e)),
+            consoleErrors: r.consoleErrors.map((e) => this.redact(e)),
+          };
+    };
+
+    const notWeb = notAWebPage(commands, project.onboardingReport?.mobileProjects);
+    let result: BrowserCheckDto;
+    if (notWeb) result = { status: 'skipped', reason: notWeb, at: Date.now() };
+    else {
+      const known = await gitops.uncommittedPaths(worktree);
+      try {
+        result = await check('after');
+        if (signal.aborted) return null;
+        let before = this.row(task.id).pipelineState.browserBefore;
+        if (base && result.status !== 'skipped' && before?.commit !== base) {
+          before = await checkBefore(
+            worktree,
+            base,
+            () => check('before', 30_000),
+            (sourcesAt) => this.patchState(task.id, { sourcesAt }, false),
+          );
+          if (signal.aborted) return null;
+          this.patchState(task.id, { browserBefore: before }, false);
+        }
+        if (before && failedAlready(result, before))
+          result = {
+            status: 'skipped',
+            reason: `The app fails the same way without this task’s change: ${result.status === 'failed' ? result.errors[0] : ''}`,
+            at: Date.now(),
+          };
+      } finally {
+        await discardNewChanges(worktree, known);
+      }
+    }
+    this.patchState(task.id, { browserCheck: result });
+    return result;
   }
 
   /** The Reviewer checks the passing tests themselves: do they really test the task? */
@@ -2156,6 +2264,7 @@ export class Orchestrator {
         : '',
       `## Review\n${revs.map((r, i) => `${i + 1}. ${r.reviewer === 'human' ? 'You' : r.scope === 'tests' ? 'Reviewer (tests)' : 'Reviewer'}: **${r.verdict === 'APPROVE' ? 'approved' : 'changes requested'}** — ${r.summary}`).join('\n') || 'No reviews.'}`,
       `## Verification Status (System-Verified)\n${[overallGateLine, systemChecksSection].filter(Boolean).join('\n')}${testerSelfReportSection ? `\n\n${testerSelfReportSection}` : ''}`,
+      task.pipelineState.browserCheck ? formatBrowserCheck(task.pipelineState.browserCheck) : '',
       `## System-Detected Prerequisites (Harness-Observed)\n${systemPrereqs.length ? systemPrereqs.map((p) => `- ${p}`).join('\n') : 'None detected.'}`,
       `## Token usage\n| Role | Runs | Tokens | Cost |\n|---|---|---|---|\n${[...byRole].map(([role, u]) => `| ${role} | ${u.runs} | ${u.tokens.toLocaleString()} | $${u.cost.toFixed(4)} |`).join('\n')}`,
       doc.manualSteps.length

@@ -1203,6 +1203,14 @@ export class TaskService {
         tokens: Number(usage.get(r.id)?.tokens ?? 0),
         costUsd: Number(usage.get(r.id)?.cost ?? 0),
         lastError: r.pipelineState.lastError?.message ?? null,
+        browserCheck: r.pipelineState.browserCheck ?? null,
+        browserBefore: r.pipelineState.browserBefore
+          ? {
+              screenshot: r.pipelineState.browserBefore.screenshot,
+              reason: r.pipelineState.browserBefore.reason,
+              at: r.pipelineState.browserBefore.at,
+            }
+          : null,
       },
       timing: (() => {
         const u = usage.get(r.id);

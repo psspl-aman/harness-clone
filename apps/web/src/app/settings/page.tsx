@@ -227,6 +227,13 @@ export default function SettingsPage() {
               onChange={(v) => set('pipeline', { reviewTests: v })}
             />
             <SwitchField
+              id="browserCheck"
+              label="Check the app in a browser"
+              hint="After the tests pass, AI Harness starts the app from the task’s branch, opens it in a headless browser and takes before and after screenshots. Load errors go to the Fixer. Needs a Run command that serves a web page; usually adds 10–60 seconds per task and uses no AI tokens."
+              checked={draft.pipeline.browserCheck}
+              onChange={(v) => set('pipeline', { browserCheck: v })}
+            />
+            <SwitchField
               id="autoApprovePlans"
               label="Approve plans automatically"
               hint="Tasks the Planner drafts start building right away, without waiting for you to review them. Agents still review and test every change."

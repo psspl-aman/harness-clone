@@ -65,6 +65,7 @@ The daemon creates its data directory on first start. It applies database migrat
   - `ai-harness.db` (SQLite)
   - `secret.key`, which encrypts tokens and API keys. Keep it private, and back it up together with the database.
   - `worktrees/` for tasks in progress
+  - `artifacts/` for task screenshots
   - `workspaces/` for cloned repositories
 - Projects stay in the folders you chose. Removing a project from AI Harness never deletes its files.
 
@@ -173,6 +174,11 @@ Approved tasks are built automatically. Each one goes through these steps:
   - The Documenter edits docs and writes the task report.
   - Each role uses its engine from the task, the project, or the global defaults.
 - **Verification.** After the Tester reports, AI Harness runs the project's own **install**, **build** and **test** commands in the worktree (Overview → Commands). A failure there sends the task to the Fixer even if the Tester said everything passed.
+- **Browser check and screenshots.** For web apps with a **Run** command, AI Harness then starts the app from the task's worktree and opens it in a headless browser.
+  - A crash on start, an HTTP 5xx, an uncaught page error or a blank page goes to the Fixer. A failure the app already had before the task is not held against it.
+  - It takes a screenshot of the app **before** the task and one **after**. Both are in the task's **Review & tests** and **Report** tabs, and in the report in Docs and its exports.
+  - It uses Playwright's Chromium if installed, or else the Chrome or Edge on your machine. Without a browser the check is skipped, as it is for mobile apps and projects that run several servers.
+  - Screenshots are kept in `~/.ai-harness/artifacts/`, not in your repo. Turn the check off in **Settings → Pipeline**.
 - **Fix loop.** Requested changes go back to review after the fix, and failing tests go back to testing. After _Max fix loops_ attempts (Settings → Pipeline) the task stops in **Needs you** with a summary; **Retry this step** gives it another round.
 - **Merge.**
   - **Into your branch:** if the working branch is checked out it must be clean, and the merge is a normal `--no-ff` merge there. If it isn't checked out, the merge is done without touching any checkout. If your checkout has uncommitted changes, AI Harness waits for you.

@@ -74,3 +74,23 @@ test('theme toggle switches to dark mode', async ({ page }) => {
   await page.getByRole('menuitemradio', { name: 'Dark' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
 });
+
+test('settings: the browser check is on by default and can be turned off', async ({
+  page,
+  request,
+}) => {
+  const check = page.getByRole('switch', { name: 'Check the app in a browser' });
+  const save = async () => {
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Settings saved').first()).toBeVisible();
+    return (await request.get(`${E2E.daemonUrl}/api/settings`)).json();
+  };
+  await page.goto('/settings');
+  await expect(check).toBeChecked();
+  await check.click();
+  expect(await save()).toMatchObject({ pipeline: { browserCheck: false } });
+  await page.reload();
+  await expect(check).not.toBeChecked();
+  await check.click(); // back on for later tests
+  await expect.poll(async () => (await save()).pipeline.browserCheck).toBe(true);
+});

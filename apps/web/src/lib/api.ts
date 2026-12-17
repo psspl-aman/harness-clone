@@ -49,6 +49,7 @@ import type {
   PlannerState,
   ReferenceSuggestions,
   SendMessageInput,
+  ScreenshotKind,
   TaskDto,
   TaskStatusChangeDto,
   UpdatePlanInput,
@@ -316,6 +317,9 @@ export const api = {
       id: string,
       action: 'pause' | 'resume' | 'cancel' | 'restart' | 'retry' | 'fix' | 'approve-merge',
     ) => request<TaskDto>('POST', `/api/tasks/${id}/${action}`),
+    /** A browser-check screenshot; `v` busts the cache when a new check ran. */
+    screenshotUrl: (id: string, kind: ScreenshotKind, v: number) =>
+      `${DAEMON_URL}/api/tasks/${id}/screenshots/${kind}?v=${v}`,
     steer: (id: string, message: string) =>
       request<TaskDto>('POST', `/api/tasks/${id}/steer`, { message }),
     requestChanges: (id: string, comments: string) =>

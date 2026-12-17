@@ -266,6 +266,79 @@ test('review before merge: request changes, then approve the merge', async ({ pa
   });
 });
 
+test('browser check: page errors go to the Fixer, and before/after screenshots are kept', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(200_000);
+  const project = await newProject(request, 'Browser');
+  // The app lists the greeting files; its page throws while a task's file isn't fixed yet.
+  writeFileSync(
+    join(project.localPath, 'server.js'),
+    `const fs = require('fs');
+require('http').createServer((q, r) => {
+  const files = fs.readdirSync('.').filter((f) => f.endsWith('.txt'));
+  const broken = files.some((f) => fs.readFileSync(f, 'utf8').startsWith('Hello from'));
+  r.setHeader('content-type', 'text/html');
+  r.end('<body style="font:24px sans-serif;background:' + (files.length ? '#dcfce7' : '#fee2e2') + '"><h1>Greetings</h1>' +
+    (files.length ? '<ul><li>' + files.join('<li>') + '</ul>' : '<p>No greetings yet</p>') +
+    (broken ? '<script>throw new Error("greeting is broken")</script>' : ''));
+}).listen(process.env.PORT, () => console.log('Local: http://localhost:' + process.env.PORT + '/'));
+`,
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: project.localPath, encoding: 'utf8' });
+  git('add', 'server.js');
+  git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'Add app');
+  await request.patch(`${E2E.daemonUrl}/api/projects/${project.id}`, {
+    data: { commands: { test: 'ls *.txt', run: 'node server.js' } },
+  });
+
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Approve all \(2\)/ }).click();
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await expect(list.getByText('Done')).toHaveCount(2, { timeout: 150_000 });
+
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog');
+  await d.getByRole('tab', { name: 'Review & tests' }).click();
+  const check = d.getByTestId('browser-check');
+  await expect(check).toContainText('The app loaded without errors');
+  await expect(check).toContainText(/http:\/\/localhost:\d+\/ · HTTP 200/);
+  const loaded = async (name: RegExp, scope = check) => {
+    const img = scope.getByRole('img', { name });
+    await img.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() => img.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth))
+      .toBe(1280);
+  };
+  await loaded(/^The app before BRO-1$/);
+  await loaded(/^The app after BRO-1$/);
+  // The first check failed and the Fixer got the page error: its test run says so.
+  await expect(
+    d.getByText(/The browser check failed: Uncaught error: greeting is broken/),
+  ).toBeVisible();
+
+  await d.getByRole('tab', { name: 'Report' }).click();
+  await loaded(/^The app before BRO-1$/, d.getByTestId('screenshots'));
+  await expect(d.getByRole('heading', { name: 'Browser check' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Docs shows the report with both pictures in it, and so does the export.
+  await page.getByRole('tab', { name: 'Docs' }).click();
+  await page.getByRole('button', { name: /BRO-1: Hello file/ }).click();
+  const doc = page.getByTestId('doc-content');
+  await loaded(/^Before this task$/, doc);
+  await loaded(/^After this task$/, doc);
+  const all = await request.get(`${E2E.daemonUrl}/api/projects/${project.id}/docs/export`);
+  expect((await all.text()).match(/data:image\/jpeg;base64/g)).toHaveLength(4);
+  // Running the app left nothing behind in the repo.
+  expect(git('status', '--porcelain')).toBe('');
+});
+
 test('git tab: carry agent work to a new working branch, merge it back and push it', async ({
   page,
   request,
