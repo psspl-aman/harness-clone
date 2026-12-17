@@ -345,6 +345,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         summary: 'AI Harness tells you when something needs attention, wherever you are.',
         steps: [
           'A banner appears if the background service (daemon) is unreachable, a tool hits its usage limit, or work is paused.',
+          'If the daemon can’t start, the banner shows the error and where your database and its backup are.',
           'The dot at the bottom of the sidebar shows the live connection.',
           'Small pop-up messages (toasts) announce finished tasks, failures and deploys.',
         ],

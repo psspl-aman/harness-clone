@@ -63,6 +63,7 @@ The daemon creates its data directory on first start. It applies database migrat
 
 - Everything lives in `~/.ai-harness` (or `AI_HARNESS_HOME`):
   - `ai-harness.db` (SQLite)
+  - `backups/`, a copy of the database from before each update (the newest 5 are kept). To go back to one, stop the daemon and copy it over `ai-harness.db`, deleting the `-wal` and `-shm` files next to it.
   - `secret.key`, which encrypts tokens and API keys. Keep it private, and back it up together with the database.
   - `worktrees/` for tasks in progress
   - `workspaces/` for cloned repositories
@@ -73,6 +74,7 @@ The daemon creates its data directory on first start. It applies database migrat
 | Symptom                                         | What to do                                                                                                                              |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | "Daemon unreachable" banner                     | Start the daemon (`pnpm dev:daemon`) and check that port 4317 is free (`AI_HARNESS_PORT`).                                              |
+| "The AI Harness daemon couldn't start" banner   | It shows the error, and where your database and its backup are. Fix the problem and restart the daemon.                                 |
 | An engine shows _Not installed_                 | Install the CLI, or set its path under Agents & Accounts → Configure, then **Refresh**.                                                 |
 | An engine shows _Expired_                       | Log in again from Agents & Accounts. Tasks paused for login resume by themselves afterwards.                                            |
 | A task is _Paused · quota_                      | The engine's usage window ran out. The task resumes at the shown time, or set a fallback engine (Project → Overview → Pipeline).        |

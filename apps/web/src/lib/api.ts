@@ -34,6 +34,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
   RequirementDto,
+  StartupFailure,
   SystemInfo,
   UpdateProjectInput,
   CustomEngineConfig,
@@ -120,6 +121,10 @@ export class ApiClientError extends Error {
   }
   get isUnreachable() {
     return this.code === 'DAEMON_UNREACHABLE';
+  }
+  /** Set when the daemon answers but couldn't start (a failed database update, for example). */
+  get startupFailure(): StartupFailure | null {
+    return this.code === 'STARTUP_FAILED' ? (this.details as StartupFailure) : null;
   }
 }
 
