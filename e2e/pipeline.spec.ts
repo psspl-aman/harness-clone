@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { E2E } from '../playwright.config';
 
@@ -234,6 +234,73 @@ test('approve a plan and watch agents build and merge it', async ({ page, reques
   await page.getByRole('tab', { name: 'Changes' }).click();
   await page.getByRole('button', { name: /GRE-1/ }).click();
   await expect(page.getByTestId('code-changes')).toContainText('gre-1.txt');
+});
+
+test('undo a merged task: revert and reopen it, rebuild it, then revert it for good', async ({
+  page,
+  request,
+}) => {
+  const project = await newProject(request, 'Undo');
+  const subject = () =>
+    execFileSync('git', ['log', '-1', '--format=%s', 'main'], {
+      cwd: project.localPath,
+      encoding: 'utf8',
+    }).trim();
+  await page.goto(`/projects/${project.id}`);
+  await page.getByLabel('Message the Planner').fill('Two greeting files');
+  await page.getByRole('button', { name: 'Send (⌘↵)' }).click();
+  await expect(page.getByText('Plan v1')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  const d = page.getByRole('dialog', { name: /^Hello file/ });
+  await d.getByRole('button', { name: 'Approve' }).click();
+
+  // Reopening is the default.
+  const revert = d.getByRole('button', { name: 'Revert', exact: true });
+  await expect(revert).toBeVisible({ timeout: 60_000 });
+  const file = join(project.localPath, 'und-1.txt');
+  expect(existsSync(file)).toBe(true);
+  await revert.click();
+  const confirm = page.getByRole('dialog', { name: 'Revert UND-1: Hello file?' });
+  const reopen = confirm.getByRole('checkbox', { name: /Reopen the task/ });
+  await expect(reopen).toBeChecked();
+  await confirm.getByRole('button', { name: 'Revert task' }).click();
+  await expect(page.getByText('UND-1 reverted').first()).toBeVisible();
+  await expect(d.getByTestId('task-reverted')).toContainText(
+    /Reverted on main .* edit it, then approve it to build it again/,
+  );
+  expect(subject()).toBe('Revert UND-1: Hello file');
+  expect(existsSync(file)).toBe(false);
+
+  // The Git tab shows where it stands.
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: 'Git', exact: true }).click();
+  await page.getByRole('tab', { name: /^Work by branch/ }).click();
+  const line = page
+    .getByTestId('git-work-group')
+    .getByRole('listitem')
+    .filter({ hasText: 'UND-1' });
+  await expect(line).toContainText('Reverted');
+  await expect(line.getByTitle('Revert commit')).toBeVisible();
+
+  // Edit it, approve it: agents build it from scratch and it merges again.
+  await page.getByRole('tab', { name: 'Plan & Tasks' }).click();
+  await page.getByRole('button', { name: /Hello file/ }).click();
+  await d.getByLabel('Title').fill('Hello file, take two');
+  await d.getByLabel('Title').blur();
+  await d.getByRole('button', { name: 'Approve' }).click();
+  await expect(revert).toBeVisible({ timeout: 60_000 });
+  await expect(d.getByTestId('task-reverted')).toBeHidden();
+  expect(subject()).toBe('Merge UND-1: Hello file, take two');
+  expect(existsSync(file)).toBe(true);
+
+  // Without reopening it stays done, marked as reverted.
+  await revert.click();
+  const again = page.getByRole('dialog', { name: /Revert UND-1/ });
+  await again.getByRole('checkbox', { name: /Reopen the task/ }).click();
+  await again.getByRole('button', { name: 'Revert task' }).click();
+  await expect(d.getByTestId('task-reverted')).toContainText('Reverted on main');
+  await expect(d.getByRole('button', { name: 'Approve' })).toBeHidden();
+  expect(existsSync(file)).toBe(false);
 });
 
 test('review before merge: request changes, then approve the merge', async ({ page, request }) => {

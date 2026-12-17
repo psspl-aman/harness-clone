@@ -230,10 +230,12 @@ export class TaskService {
       for (const d of drafts) {
         tx.update(plans).set({ status: 'SUPERSEDED' }).where(eq(plans.id, d.id)).run();
         const dropped = tx
-          .select({ id: tasks.id })
+          .select({ id: tasks.id, state: tasks.pipelineState })
           .from(tasks)
           .where(and(eq(tasks.planId, d.id), eq(tasks.status, 'DRAFT')))
-          .all();
+          .all()
+          // Reopened after a revert: it has a history and wasn't just planned, so keep it.
+          .filter((t) => !t.state.reverted);
         if (dropped.length)
           tx.delete(tasks)
             .where(
@@ -668,7 +670,20 @@ export class TaskService {
   }
 
   unapprove(taskId: string): TaskDto {
+    const { key, status } = this.row(taskId);
+    if (status === 'DONE') throw conflict(`${key} is done — revert it to reopen it`);
     const dto = this.transition(taskId, 'DRAFT', 'Moved back to draft', 'user');
+    if (dto.planId) this.reopenPlan(dto.planId);
+    return dto;
+  }
+
+  /** DONE → DRAFT with the given pipeline fields, and its checklist to do again (after a revert). */
+  reopen(taskId: string, fields: Partial<typeof tasks.$inferInsert>, reason: string): TaskDto {
+    this.db.transaction((tx) => {
+      tx.update(tasks).set(fields).where(eq(tasks.id, taskId)).run();
+      tx.update(subtasks).set({ done: false }).where(eq(subtasks.taskId, taskId)).run();
+    });
+    const dto = this.transition(taskId, 'DRAFT', reason, 'user');
     if (dto.planId) this.reopenPlan(dto.planId);
     return dto;
   }
@@ -1203,6 +1218,13 @@ export class TaskService {
         tokens: Number(usage.get(r.id)?.tokens ?? 0),
         costUsd: Number(usage.get(r.id)?.cost ?? 0),
         lastError: r.pipelineState.lastError?.message ?? null,
+        reverted: r.pipelineState.reverted ?? null,
+        revertible:
+          r.status === 'DONE' &&
+          !!r.pipelineState.mergeCommit &&
+          !!r.pipelineState.mergedInto &&
+          !r.pipelineState.reverted &&
+          !r.pipelineState.conflictOf,
       },
       timing: (() => {
         const u = usage.get(r.id);

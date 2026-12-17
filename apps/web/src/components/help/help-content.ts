@@ -147,6 +147,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         tips: [
           'Complexity routing sends small tasks through a lighter pipeline and a faster model, and hard ones through the full pipeline.',
           'Turn on “Require my review before merge” in Settings → Pipeline to approve each merge yourself.',
+          'Not happy with a finished task? Open it and click Revert: its changes are undone, and it can go back to draft to be edited and rebuilt.',
         ],
       },
       {
@@ -212,7 +213,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         icon: GitBranch,
         where: 'Inside a project → Git tab (Alt+7), or click the branch name in the header',
         summary:
-          'Branches, uncommitted changes, and where each task’s work went: merged, in a pull request, or still in progress.',
+          'Branches, uncommitted changes, and where each task’s work went: merged, reverted, in a pull request, or still in progress.',
         steps: [
           'See the working branch, its changes and recent commits.',
           'Push the working branch, merge a task branch, or open a pull request for it.',

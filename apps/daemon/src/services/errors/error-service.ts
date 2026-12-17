@@ -64,7 +64,7 @@ export class ErrorService {
       if (e.type === 'terminal.output') this.scanner(e.payload.terminalId)?.push(e.payload.data);
       if (e.type === 'terminal.exit') this.onExit(e.payload.terminalId, e.payload.exitCode);
       if (e.type === 'task.status_changed')
-        this.onTaskStatus(e.payload.taskId, e.payload.to, e.payload.reason);
+        this.onTaskStatus(e.payload.taskId, e.payload.from, e.payload.to, e.payload.reason);
     });
   }
 
@@ -270,7 +270,7 @@ export class ErrorService {
     );
   }
 
-  private onTaskStatus(taskId: string, to: string, reason: string | null) {
+  private onTaskStatus(taskId: string, from: string | null, to: string, reason: string | null) {
     const t = this.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
     if (!t) return;
     if (to === 'FAILED') {
@@ -299,6 +299,15 @@ export class ErrorService {
     if (t.origin === 'error' && t.sourceErrorId) {
       if (to === 'DONE') this.setStatus(t.sourceErrorId, 'resolved');
       if (to === 'CANCELLED') this.setStatus(t.sourceErrorId, 'open');
+      // Its fix was reverted and reopened: this task will fix it again.
+      if (from === 'DONE') {
+        this.db
+          .update(errors)
+          .set({ status: 'fixing', fixTaskId: taskId })
+          .where(eq(errors.id, t.sourceErrorId))
+          .run();
+        this.emit(t.sourceErrorId);
+      }
     }
     // A failed task that is retried and finishes resolves its own failure entry.
     if (to === 'DONE') {

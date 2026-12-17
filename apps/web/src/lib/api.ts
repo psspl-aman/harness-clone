@@ -316,6 +316,9 @@ export const api = {
       id: string,
       action: 'pause' | 'resume' | 'cancel' | 'restart' | 'retry' | 'fix' | 'approve-merge',
     ) => request<TaskDto>('POST', `/api/tasks/${id}/${action}`),
+    /** Undo a merged task; `reopen` puts it back to draft so it can be built again. */
+    revert: (id: string, reopen: boolean) =>
+      request<TaskDto>('POST', `/api/tasks/${id}/revert`, { reopen }),
     steer: (id: string, message: string) =>
       request<TaskDto>('POST', `/api/tasks/${id}/steer`, { message }),
     requestChanges: (id: string, comments: string) =>

@@ -257,16 +257,8 @@ export async function mergeIntoWorking(
 
   const checkout = await checkoutOf(repo, working);
   if (checkout) {
-    const local = await uncommittedPaths(checkout);
-    if (local.length) {
-      const changes = new Set(
-        (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', merged.tree])).out
-          .split('\0')
-          .filter(Boolean),
-      );
-      const overlap = local.filter((f) => changes.has(f));
-      if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
-    }
+    const overlap = await overlapWithLocal(checkout, merged.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
     const r = await git(
       checkout,
       [...(await identityArgs(checkout)), 'merge', '--no-ff', '--no-edit', '-m', message, branch],
@@ -298,6 +290,65 @@ export async function mergeIntoWorking(
     ])
   ).out.trim();
   await git(repo, ['update-ref', `refs/heads/${working}`, commit, old]);
+  return { status: 'merged', commit };
+}
+
+/** Uncommitted files in `checkout` that moving HEAD to `tree` would change. */
+async function overlapWithLocal(checkout: string, tree: string): Promise<string[]> {
+  const local = await uncommittedPaths(checkout);
+  if (!local.length) return [];
+  const changes = new Set(
+    (await git(checkout, ['diff', '--name-only', '-z', 'HEAD', tree])).out
+      .split('\0')
+      .filter(Boolean),
+  );
+  return local.filter((f) => changes.has(f));
+}
+
+/** First line of a commit's message. */
+export async function commitSubject(repo: string, commit: string): Promise<string> {
+  return (await git(repo, ['log', '-1', '--format=%s', commit])).out.trim();
+}
+
+/**
+ * Undo a merge commit on the working branch with a new revert commit. Computed with
+ * `git merge-tree` first, so a conflict never touches anything. When the branch is checked
+ * out it moves by fast-forward, so your unrelated uncommitted (and staged) work stays as it is.
+ * If the changes are already gone (e.g. you reverted by hand), no commit is added.
+ */
+export async function revertMerge(
+  repo: string,
+  mergeCommit: string,
+  working: string,
+  message: string,
+): Promise<MergeOutcome> {
+  const head = await revParse(repo, `refs/heads/${working}`);
+  if (!head) throw new Error(`Branch ${working} not found`);
+  if (!(await isAncestor(repo, mergeCommit, head)))
+    throw new Error(`${working} no longer contains merge ${mergeCommit.slice(0, 7)}`);
+  const identity = await identityArgs(repo);
+  const commitTree = async (tree: string, parent: string, msg: string) =>
+    (await git(repo, [...identity, 'commit-tree', tree, '-p', parent, '-m', msg])).out.trim();
+  // Revert = merge a commit that sits right after the merge and has the tree from before it.
+  const before = await commitTree(`${mergeCommit}^1^{tree}`, mergeCommit, message);
+  const result = await mergeTree(repo, working, before);
+  if (result.status === 'conflict') return result;
+  const headTree = (await git(repo, ['rev-parse', `${head}^{tree}`])).out.trim();
+  if (result.tree === headTree) return { status: 'merged', commit: head };
+
+  const checkout = await checkoutOf(repo, working);
+  if (checkout) {
+    const overlap = await overlapWithLocal(checkout, result.tree);
+    if (overlap.length) return { status: 'dirty', path: checkout, files: overlap };
+  }
+  const commit = await commitTree(result.tree, head, message);
+  if (checkout) {
+    const r = await git(checkout, ['merge', '--ff-only', '--quiet', commit], { allowFail: true });
+    if (r.code !== 0)
+      throw new Error(`Could not update ${working}: ${(r.err || r.out).trim().split('\n').at(-1)}`);
+  } else {
+    await git(repo, ['update-ref', `refs/heads/${working}`, commit, head]);
+  }
   return { status: 'merged', commit };
 }
 

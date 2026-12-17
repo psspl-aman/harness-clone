@@ -605,6 +605,18 @@ describe('PMS sync', () => {
     const m = (await t.app.inject({ url: `/api/projects/${projectId}/pms` })).json()[0];
     expect(m).toMatchObject({ lastError: null, syncing: false, lastResult: { updated: 1 } });
     expect(m.lastSyncedAt).toBeGreaterThan(0);
+
+    // Unless it was reopened after a revert: then the ticket is closed because it had been done.
+    t.ctx.tasks.updateImported(
+      byExt('WEB-1').id,
+      {},
+      {
+        reverted: { commit: 'c1', branch: 'main', mergeCommit: 'm1', at: Date.now() },
+      },
+    );
+    setState((s) => (s.issues[0]!.status = { name: 'Done' }));
+    expect((await sync(mapping.id)).json()).toMatchObject({ updated: 0 });
+    expect(byExt('WEB-1').status).toBe('DRAFT');
   });
 
   it('flags tickets changed while in progress and resolves the conflict', async () => {

@@ -3,6 +3,7 @@ import {
   DocOutputSchema,
   RequestChangesInputSchema,
   ReviewOutputSchema,
+  RevertTaskInputSchema,
   resolveRouting,
   ROLE_LABELS,
   routingRuleFor,
@@ -901,7 +902,8 @@ export class Orchestrator {
         .set({ ...patch, completedAt: Date.now() })
         .where(eq(tasks.id, taskId))
         .run();
-      this.patchState(taskId, { awaitingMergeReview: false });
+      // A task rebuilt after being reverted is delivered again: the old revert no longer applies.
+      this.patchState(taskId, { awaitingMergeReview: false, reverted: null });
       this.d.tasks.transition(taskId, 'DONE', reason, 'orchestrator');
     };
 
@@ -956,6 +958,7 @@ export class Orchestrator {
             blockedBy: null,
             mergeCommit: outcome.commit,
             mergedInto: working,
+            reverted: null,
           });
           this.d.db
             .update(tasks)
@@ -1135,6 +1138,145 @@ export class Orchestrator {
       .run();
     this.d.tasks.transition(taskId, 'APPROVED', 'Restarted by you', 'user');
     this.schedule();
+  }
+
+  /**
+   * Undo a merged task on the branch it merged into, with a revert commit. Refused (nothing
+   * changed) when it would conflict with later work or your uncommitted files, or while tasks
+   * that depend on it are being built. With `reopen`, the task goes back to draft with a fresh
+   * pipeline; agents rebuild it once you approve it again.
+   */
+  async revert(taskId: string, raw: unknown): Promise<void> {
+    const { reopen } = RevertTaskInputSchema.parse(raw ?? {});
+    await this.withMergeLock(this.row(taskId).projectId, () => this.doRevert(taskId, reopen));
+    this.schedule();
+  }
+
+  private async doRevert(taskId: string, reopen: boolean): Promise<void> {
+    const t = this.row(taskId);
+    const { mergeCommit, mergedInto, reverted, conflictOf } = t.pipelineState;
+    if (reverted) throw conflict(`${t.key} is already reverted`);
+    if (t.status !== 'DONE' || !mergeCommit || !mergedInto)
+      throw conflict(
+        `${t.key} wasn’t merged here${t.pullRequestUrl ? ' (it went through a pull request — revert it on GitHub)' : ''}, so there’s nothing to revert`,
+      );
+    if (conflictOf)
+      throw conflict(
+        `${t.key} only resolved conflicts for ${this.row(conflictOf).key} — revert that task instead`,
+      );
+    const building = this.dependentsInProgress(taskId);
+    if (building.length)
+      throw conflict(
+        `${building.join(', ')} ${building.length > 1 ? 'are' : 'is'} being built on top of ${t.key}. Let ${building.length > 1 ? 'them' : 'it'} finish or cancel first, then revert.`,
+      );
+    const project = this.project(t.projectId);
+    const repo = project.localPath;
+    // Tasks merged by the same commit: the follow-up that resolved this one's conflicts.
+    const followUps = this.d.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.projectId, t.projectId))
+      .all()
+      .filter(
+        (x) => x.pipelineState.conflictOf === t.id && x.pipelineState.mergeCommit === mergeCommit,
+      );
+    let outcome: gitops.MergeOutcome;
+    try {
+      // A task that changed nothing merged nothing: its "merge" is someone else's commit.
+      const subject = await gitops.commitSubject(repo, mergeCommit);
+      if (![t, ...followUps].some((x) => subject.startsWith(`Merge ${x.key}:`)))
+        throw new Error(`${t.key} didn’t change any files`);
+      outcome = await gitops.revertMerge(
+        repo,
+        mergeCommit,
+        mergedInto,
+        this.redact(
+          `Revert ${t.key}: ${t.title}\n\nThis reverts merge ${mergeCommit}.\nReverted with AI Harness.`,
+        ),
+      );
+    } catch (err) {
+      throw conflict(`${t.key} can’t be reverted: ${this.redact((err as Error).message)}`);
+    }
+    if (outcome.status === 'conflict')
+      throw new AppError(
+        409,
+        'REVERT_CONFLICT',
+        `Later changes on ${mergedInto} build on ${t.key}${outcome.files.length ? ` (${gitops.listFiles(outcome.files)})` : ''}, so it can’t be reverted automatically. Nothing was changed.`,
+        { files: outcome.files },
+      );
+    if (outcome.status === 'dirty')
+      throw conflict(
+        `Your uncommitted changes to ${gitops.listFiles(outcome.files)} in ${outcome.path} overlap with ${t.key}. Commit or discard them, then revert.`,
+      );
+
+    const mark = { commit: outcome.commit, branch: mergedInto, mergeCommit, at: Date.now() };
+    for (const x of [t, ...followUps]) this.patchState(x.id, { reverted: mark });
+    // Agents shouldn't be told about work that is no longer in the code.
+    this.d.db
+      .delete(memoryEntries)
+      .where(
+        and(
+          eq(memoryEntries.taskId, taskId),
+          eq(memoryEntries.scope, 'task'),
+          eq(memoryEntries.source, 'documenter'),
+        ),
+      )
+      .run();
+    this.d.memory.changed(t.projectId);
+    if (reopen) await this.reopen(this.row(taskId), repo);
+    this.d.bus.emit('project.git', { projectId: t.projectId, action: 'revert' }, [
+      Topics.project(t.projectId),
+    ]);
+    this.notify(
+      t,
+      'success',
+      `${t.key} reverted`,
+      `Undone on ${mergedInto}.${reopen ? ' It’s a draft again: edit it, then approve it to rebuild.' : ''}`,
+    );
+    if (this.projectConfig(t.projectId).autoPush)
+      void this.publishWorking(t, mergedInto, `${t.key} is reverted locally.`);
+  }
+
+  /** Put a reverted task back to draft so it can be edited and built again from scratch. */
+  private async reopen(t: TaskRow, repo: string): Promise<void> {
+    // Rebuilding must start from the working branch as it is now. On the old branch the reverted
+    // commits count as already merged, so git would silently leave them out of the next merge.
+    if (t.worktreePath) await gitops.removeWorktree(repo, t.worktreePath);
+    let branchName: string | null = null;
+    if (t.branchName) {
+      await gitops.deleteBranch(repo, t.branchName);
+      // Still there (checked out somewhere): leave it alone and build on a new name.
+      const free = async (n: number): Promise<string> => {
+        const name = `${t.branchName}-${n}`;
+        return (await gitops.branchExists(repo, name)) ? free(n + 1) : name;
+      };
+      if (await gitops.branchExists(repo, t.branchName)) branchName = await free(2);
+    }
+    const s = t.pipelineState;
+    this.d.tasks.reopen(
+      t.id,
+      {
+        branchName,
+        worktreePath: null,
+        baseBranch: null,
+        fixLoopCount: 0,
+        resumeToStatus: null,
+        resumeAt: null,
+        completedAt: null,
+        pipelineState: {
+          reverted: s.reverted,
+          // What the tracker or sheet last said about this task still holds.
+          ...(s.pmsSeen ? { pmsSeen: s.pmsSeen } : {}),
+          ...(s.pmsConflict ? { pmsConflict: s.pmsConflict } : {}),
+          ...(s.pmsPendingSeen ? { pmsPendingSeen: s.pmsPendingSeen } : {}),
+        },
+      },
+      'Reverted and reopened by you',
+    );
+    // Queued tasks that need this one wait for it again (the scheduler says what for).
+    for (const d of this.dependentRows(t.id))
+      if (d.status === 'QUEUED')
+        this.d.tasks.transition(d.id, 'APPROVED', `${t.key} was reopened`, 'orchestrator');
   }
 
   retry(taskId: string): void {
@@ -1368,7 +1510,10 @@ export class Orchestrator {
   async diffOf(taskId: string): Promise<TaskDiffDto> {
     const task = this.row(taskId);
     const project = this.project(task.projectId);
-    const merge = task.pipelineState.mergeCommit;
+    // Reverted and reopened, not rebuilt yet: the change that was undone.
+    const merge =
+      task.pipelineState.mergeCommit ??
+      (task.worktreePath ? null : task.pipelineState.reverted?.mergeCommit);
     if (merge && (await gitops.revParse(project.localPath, merge)))
       return gitops.diff(project.localPath, `${merge}^1`, merge);
     return this.taskDiff(task, project);
@@ -1952,14 +2097,15 @@ export class Orchestrator {
     const deps = this.dependencyRows(task.id).map((d) => ({
       key: d.key,
       title: d.title,
-      summary:
-        this.d.db
-          .select({ c: documents.content })
-          .from(documents)
-          .where(and(eq(documents.taskId, d.id), eq(documents.kind, 'task_report')))
-          .get()
-          ?.c.split('\n')
-          .find((l) => l.trim() && !l.startsWith('#')) ?? null,
+      summary: d.pipelineState.reverted
+        ? 'This was merged and then reverted: its changes are not in the code.'
+        : (this.d.db
+            .select({ c: documents.content })
+            .from(documents)
+            .where(and(eq(documents.taskId, d.id), eq(documents.kind, 'task_report')))
+            .get()
+            ?.c.split('\n')
+            .find((l) => l.trim() && !l.startsWith('#')) ?? null),
     }));
     return {
       project: {
@@ -2260,6 +2406,32 @@ export class Orchestrator {
       : [];
   }
 
+  private dependentRows(taskId: string): TaskRow[] {
+    return this.d.db
+      .select({ t: tasks })
+      .from(taskDependencies)
+      .innerJoin(tasks, eq(tasks.id, taskDependencies.taskId))
+      .where(eq(taskDependencies.dependsOnTaskId, taskId))
+      .all()
+      .map((r) => r.t);
+  }
+
+  /** Keys of tasks that (directly or not) depend on this one and have work on their own branch. */
+  private dependentsInProgress(taskId: string): string[] {
+    const keys: string[] = [];
+    const seen = new Set([taskId]);
+    const queue = [taskId];
+    for (let id = queue.shift(); id; id = queue.shift())
+      for (const d of this.dependentRows(id)) {
+        if (seen.has(d.id)) continue;
+        seen.add(d.id);
+        queue.push(d.id);
+        const settled = ['DONE', 'CANCELLED', 'DRAFT'].includes(d.status);
+        if (ACTIVE_STATUSES.includes(d.status) || (!settled && d.branchName)) keys.push(d.key);
+      }
+    return keys;
+  }
+
   private engineFor(task: TaskRow, role: AgentRole): string {
     const ps = this.d.db
       .select({ r: projectSettings.roleEngines })
@@ -2436,8 +2608,12 @@ export class Orchestrator {
     };
   }
 
-  /** Auto-push after a merge. Never fails the task: a failed push is reported and left to you. */
-  private async publishWorking(task: TaskRow, working: string): Promise<void> {
+  /** Auto-push after a merge or revert. Never fails the task: a failed push is reported and left to you. */
+  private async publishWorking(
+    task: TaskRow,
+    working: string,
+    state = `${task.key} is merged locally.`,
+  ): Promise<void> {
     if (!this.d.publish) return;
     try {
       await this.d.publish(task.projectId, working);
@@ -2445,12 +2621,7 @@ export class Orchestrator {
     } catch (err) {
       const message = this.redact((err as Error).message);
       this.d.log.warn({ message, taskId: task.id, branch: working }, 'auto-push failed');
-      this.notify(
-        task,
-        'warning',
-        `Couldn’t push ${working}`,
-        `${task.key} is merged locally. ${message}`,
-      );
+      this.notify(task, 'warning', `Couldn’t push ${working}`, `${state} ${message}`);
     }
   }
 

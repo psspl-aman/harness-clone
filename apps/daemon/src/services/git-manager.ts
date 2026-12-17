@@ -300,7 +300,11 @@ export class GitManager {
     const rows = this.taskRows(projectId);
     const byKey = new Map(rows.map((t) => [t.key, t]));
     const byMerge = new Map(
-      rows.filter((t) => t.pipelineState.mergeCommit).map((t) => [t.pipelineState.mergeCommit!, t]),
+      rows.flatMap((t) =>
+        [t.pipelineState.mergeCommit, t.pipelineState.reverted?.mergeCommit]
+          .filter((c) => !!c)
+          .map((c) => [c!, t] as const),
+      ),
     );
     const commits: GitCommitDto[] = log.out
       .split('\n')
@@ -799,12 +803,22 @@ export class GitManager {
 
   private taskRefs(projectId: string, working: string | null): GitTaskRefDto[] {
     return this.taskRows(projectId)
-      .filter((t) => t.branchName || t.pipelineState.mergedInto || t.pullRequestUrl)
+      .filter(
+        (t) =>
+          t.branchName ||
+          t.pipelineState.mergedInto ||
+          t.pipelineState.reverted ||
+          t.pullRequestUrl,
+      )
       .map((t) => {
         const st = t.status as TaskStatus;
-        const mergedInto = t.pipelineState.mergedInto ?? null;
+        // Once a reverted task is being rebuilt it has a branch again: that's where its work is.
+        const reverted = t.branchName && st !== 'DONE' ? null : (t.pipelineState.reverted ?? null);
+        const mergedInto = t.pipelineState.mergedInto ?? reverted?.branch ?? null;
         const state: GitTaskRefDto['state'] = mergedInto
-          ? 'merged'
+          ? reverted
+            ? 'reverted'
+            : 'merged'
           : t.pullRequestUrl
             ? 'pull_request'
             : st === 'CANCELLED'
@@ -820,7 +834,8 @@ export class GitManager {
           branchName: t.branchName,
           baseBranch: t.baseBranch ?? (state === 'in_progress' ? working : null),
           mergedInto,
-          mergeCommit: t.pipelineState.mergeCommit ?? null,
+          mergeCommit: t.pipelineState.mergeCommit ?? reverted?.mergeCommit ?? null,
+          revertCommit: reverted?.commit ?? null,
           pullRequestUrl: t.pullRequestUrl,
           state,
           completedAt: t.completedAt,

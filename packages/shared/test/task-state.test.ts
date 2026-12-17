@@ -29,11 +29,11 @@ describe('task state machine', () => {
     expect(canTransition('FIXING', 'IN_TESTING')).toBe(true);
   });
 
-  it('rejects skipping steps and leaving DONE', () => {
+  it('rejects skipping steps and leaving DONE, except to reopen it after a revert', () => {
     expect(canTransition('DRAFT', 'IN_DEVELOPMENT')).toBe(false);
     // Review/Test can't be skipped in the full pipeline.
     expect(canTransition('IN_DEVELOPMENT', 'IN_TESTING')).toBe(false);
-    for (const s of TASK_STATUSES) expect(canTransition('DONE', s)).toBe(false);
+    for (const s of TASK_STATUSES) expect(canTransition('DONE', s)).toBe(s === 'DRAFT');
     expect(() => assertTransition('DRAFT', 'DONE')).toThrow(InvalidTransitionError);
   });
 

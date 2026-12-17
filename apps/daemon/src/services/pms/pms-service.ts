@@ -421,6 +421,15 @@ export class PmsService {
       return void r.unchanged++;
     }
     if (existing.status === 'DRAFT') {
+      // Reopened after a revert: the ticket is still closed from when the task was finished.
+      if (closed && existing.pipelineState.reverted) {
+        this.d.tasks.updateImported(
+          existing.id,
+          { externalUpdatedAt: issue.updatedAt },
+          { pmsSeen: hash },
+        );
+        return void r.unchanged++;
+      }
       if (closed) {
         this.d.tasks.updateImported(
           existing.id,

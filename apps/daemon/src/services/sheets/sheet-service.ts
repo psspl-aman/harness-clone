@@ -322,7 +322,9 @@ export class SheetService {
     let n = 0;
     for (const { taskId } of items) {
       try {
-        if (this.d.tasks.get(taskId).status !== 'DRAFT') continue;
+        const t = this.d.tasks.get(taskId);
+        // A task you reverted and reopened waits for your own approval.
+        if (t.status !== 'DRAFT' || t.pipeline.reverted) continue;
         this.d.tasks.approve(taskId, {
           reason: `Approved automatically (sheet “${src.name}”)`,
           actor: 'sheet',

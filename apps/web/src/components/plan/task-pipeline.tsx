@@ -39,6 +39,7 @@ import { eventLine, ROLE_VERB } from '@/lib/agent-events';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { clockTime, countdown, timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { RevertTask } from './revert-task';
 
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
@@ -239,7 +240,8 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
         </Banner>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <RevertTask task={task} />
         {running && (
           <Button
             size="sm"
@@ -268,7 +270,7 @@ export function PipelineControls({ task, onShowLogs }: { task: TaskDto; onShowLo
         )}
       </div>
 
-      {s !== 'DONE' && s !== 'CANCELLED' && (
+      {!['DRAFT', 'APPROVED', 'DONE', 'CANCELLED'].includes(s) && (
         <form
           className="flex gap-2"
           onSubmit={(e) => {

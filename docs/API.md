@@ -142,6 +142,7 @@ Live output arrives as transient `terminal.output` events (`{ terminalId, data }
 | POST   | `/api/tasks/:id/steer`                                 | `{ message }`. Delivered to the running agent (restarts its step), or to the next run                     |
 | POST   | `/api/tasks/:id/approve-merge`                         | Merges a task waiting for your review (also retries a merge that was blocked by uncommitted changes)      |
 | POST   | `/api/tasks/:id/request-changes`                       | `{ comments }`. Sends the task back to the Fixer with your comments                                       |
+| POST   | `/api/tasks/:id/revert`                                | `{ reopen? }`. Undoes a merged task with a revert commit; `reopen` puts it back to draft. 409 if refused  |
 | GET    | `/api/tasks/:id/runs`                                  | Run summaries: role, engine, model, status, tokens, cost, files changed, timing                           |
 | GET    | `/api/tasks/:id/reviews`                               | Agent and human reviews, with comments                                                                    |
 | GET    | `/api/tasks/:id/tests`                                 | Test results, including AI Harness's own check logs                                                       |

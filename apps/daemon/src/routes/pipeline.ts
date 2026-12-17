@@ -25,6 +25,7 @@ export function registerPipelineRoutes(app: FastifyInstance, ctx: AppContext): v
   action('steer', (t, b) => o.steer(t, b));
   action('approve-merge', (t) => o.approveMerge(t));
   action('request-changes', (t, b) => o.requestChanges(t, b));
+  action('revert', (t, b) => o.revert(t, b));
 
   app.get('/api/tasks/:id/runs', async (req) => o.runsOf(id(req)));
   app.get('/api/tasks/:id/reviews', async (req) => o.reviewsOf(id(req)));

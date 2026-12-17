@@ -23,6 +23,22 @@ export type FixSource = (typeof FIX_SOURCES)[number];
 export const REVIEW_SCOPES = ['code', 'tests'] as const;
 export type ReviewScope = (typeof REVIEW_SCOPES)[number];
 
+/** How a task's merge was undone. */
+export interface RevertedDto {
+  /** The revert commit. */
+  commit: string;
+  branch: string;
+  /** The merge that was undone. */
+  mergeCommit: string;
+  at: number;
+}
+
+export const RevertTaskInputSchema = z.object({
+  /** Put the task back to draft afterwards, to edit and build it again. */
+  reopen: z.boolean().default(false),
+});
+export type RevertTaskInput = z.input<typeof RevertTaskInputSchema>;
+
 export interface PipelineState {
   /** Commit the task branch started from (diff base). */
   baseCommit?: string;
@@ -55,6 +71,8 @@ export interface PipelineState {
   conflictFiles?: string[];
   mergeCommit?: string | null;
   mergedInto?: string | null;
+  /** Set when the task's merge was reverted; cleared once a rebuilt version is delivered. */
+  reverted?: RevertedDto | null;
   lastError?: { kind: EngineErrorKind | 'MERGE' | 'VERIFY'; message: string } | null;
   /** Consecutive quota pauses without a known reset time (drives backoff). */
   quotaProbe?: number;
@@ -83,6 +101,10 @@ export interface TaskPipelineDto {
   tokens: number;
   costUsd: number;
   lastError: string | null;
+  /** The task's merge was undone (it may be reopened and on its way to a new version). */
+  reverted: RevertedDto | null;
+  /** Merged here, so it can be reverted. */
+  revertible: boolean;
 }
 
 // ─── Structured role outputs ─────────────────────────────────────────────────

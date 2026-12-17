@@ -18,7 +18,8 @@ const PIPELINE: Record<TaskStatus, readonly TaskStatus[]> = {
   FIXING: ['IN_REVIEW', 'IN_TESTING'],
   // BLOCKED: merge conflict handed to a conflict-resolution task.
   DOCUMENTING: ['DONE', 'BLOCKED'],
-  DONE: [],
+  // DRAFT: its merge was reverted and you reopened it.
+  DONE: ['DRAFT'],
   PAUSED_QUOTA: [],
   PAUSED_AUTH: [],
   PAUSED_MANUAL: [],

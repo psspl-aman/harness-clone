@@ -291,7 +291,12 @@ export function TaskDrawer({
   });
 
   const editable = !!task && EDITABLE.includes(task.status);
-  const inPipeline = !!task && task.status !== 'DRAFT' && task.status !== 'APPROVED';
+  // A reverted task keeps its runs, reviews and report in view after it is reopened.
+  const inPipeline =
+    !!task && ((task.status !== 'DRAFT' && task.status !== 'APPROVED') || !!task.pipeline.reverted);
+  // Steps taken before the task was last reverted and reopened don't count as progress.
+  const steps = history.data ?? [];
+  const reopenedAt = steps.findLastIndex((h) => h.from === 'DONE' && h.to === 'DRAFT');
   const disabled = !editable;
   const requirement = task?.requirementId
     ? chat.data?.find((m) => m.id === task.requirementId)
@@ -400,7 +405,7 @@ export function TaskDrawer({
                 <PipelinePanel
                   task={task}
                   tab={tab}
-                  history={(history.data ?? []).map((h) => h.to)}
+                  history={steps.slice(reopenedAt + 1).map((h) => h.to)}
                 />
               </div>
             )}
