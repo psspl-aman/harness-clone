@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context';
+import { sheetSyncReport } from '../services/sheets/report';
 
 const Id = z.object({ id: z.string().min(1).max(64) });
 const id = (req: { params: unknown }) => Id.parse(req.params).id;
@@ -73,4 +74,13 @@ export function registerIntegrationRoutes(app: FastifyInstance, ctx: AppContext)
     return reply.status(204).send();
   });
   app.post('/api/sheets/:id/sync', async (req) => ctx.sheets.sync(id(req)));
+  app.get('/api/sheets/:id/report', async (req, reply) => {
+    const source = ctx.sheets.get(id(req));
+    const report = sheetSyncReport(source);
+    return reply
+      .type('text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="sheet-sync-report-${source.id}.csv"`)
+      .header('cache-control', 'no-store')
+      .send(report);
+  });
 }

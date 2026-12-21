@@ -35,6 +35,36 @@ describe('sheet parsing', () => {
     ]);
   });
 
+  it.each([
+    [',', 'Task; Summary; Description; Notes'],
+    [';', 'Task title, Summary, Description, Notes'],
+    ['\t', 'Task title, Summary, Description, Notes; Details'],
+  ])('ignores quoted punctuation when detecting %j CSV', (delimiter, header) => {
+    expect(
+      parseCsv(
+        `ID${delimiter}"${header}"${delimiter}Priority\r\nT-1${delimiter}Fix login${delimiter}High`,
+      ),
+    ).toEqual([
+      ['ID', header, 'Priority'],
+      ['T-1', 'Fix login', 'High'],
+    ]);
+  });
+
+  it('detects the delimiter across escaped quotes and a multiline header', () => {
+    expect(
+      parseCsv('\uFEFF"Task ""title, summary, description""\ncontinued";Priority\nFix login;High'),
+    ).toEqual([
+      ['Task "title, summary, description"\ncontinued', 'Priority'],
+      ['Fix login', 'High'],
+    ]);
+    expect(parseCsv('Title;Priority\nFix login;High', ',')).toEqual([
+      ['Title;Priority'],
+      ['Fix login;High'],
+    ]);
+    expect(parseCsv('Title\rFix login')).toEqual([['Title'], ['Fix login']]);
+    expect(parseCsv('')).toEqual([]);
+  });
+
   it('turns Google Sheets links into CSV export URLs', () => {
     expect(
       csvUrlFor('https://docs.google.com/spreadsheets/d/abc_123-X/edit?usp=sharing#gid=42'),
@@ -90,6 +120,7 @@ describe('sheet parsing', () => {
       ['A-4', 'high', true],
     ]);
     expect(p.rows[0]).toMatchObject({ type: 'bug', row: 3 });
+    expect(p).toMatchObject({ total: 4, importable: 3, skipped: 1 });
     expect(p.warnings.join('\n')).toMatch(/A-3” is used twice/);
   });
 
@@ -152,6 +183,54 @@ describe('sheet sources', () => {
     await t.cleanup();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
+
+  it.each([
+    { active: 75, finished: 0 },
+    { active: 75, finished: 10 },
+    { active: 0, finished: 75 },
+    { active: 0, finished: 0 },
+  ])(
+    'previews full import/skip counts for $active active and $finished finished rows',
+    async ({ active, finished }) => {
+      write([
+        ['ID', 'Title', 'Priority', 'Status'],
+        ...Array.from({ length: active + finished }, (_, i) => [
+          `T-${i + 1}`,
+          `Task ${i + 1}`,
+          'High',
+          i < active ? '' : 'Done',
+        ]),
+      ]);
+      const preview = await t.app.inject({
+        method: 'POST',
+        url: '/api/sheets/preview',
+        payload: { kind: 'file', location: csv },
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toMatchObject({
+        total: active + finished,
+        importable: active,
+        skipped: finished,
+      });
+      expect(preview.json().rows).toHaveLength(Math.min(50, active + finished));
+
+      const source = t.ctx.sheets.create(projectId, {
+        name: 'Large backlog',
+        kind: 'file',
+        location: csv,
+        pollingIntervalSec: null,
+        autoStart: false,
+        autoEnrich: false,
+      });
+      expect(await sync(source.id)).toMatchObject({
+        total: active + finished,
+        created: active,
+        skipped: finished,
+        errors: [],
+      });
+      expect(tasks()).toHaveLength(active);
+    },
+  );
 
   it('imports rows as approved tasks in priority order and keeps them in sync', async () => {
     write([
@@ -292,6 +371,95 @@ describe('sheet sources', () => {
     const del = await t.app.inject({ method: 'DELETE', url: `/api/sheets/${src.id}` });
     expect(del.statusCode).toBe(204);
     expect(tasks()).toHaveLength(1);
+  });
+
+  it('downloads the stored sync report and distinguishes a later failed attempt', async () => {
+    write([
+      ['ID', 'Title', 'Priority', 'Status'],
+      ['T-1', 'Fix login', 'High', ''],
+      ['T-2', 'Finished task', 'Low', 'Done'],
+      ['T-1', 'Duplicate task', 'High', ''],
+    ]);
+    const source = t.ctx.sheets.create(projectId, {
+      name: 'Backlog, "Démo"',
+      kind: 'file',
+      location: csv,
+      pollingIntervalSec: null,
+      autoStart: false,
+      autoEnrich: false,
+    });
+    const result = await sync(source.id);
+    expect(result).toMatchObject({ total: 2, created: 1, skipped: 1, started: 0 });
+    const before = t.ctx.sheets.get(source.id);
+    const report = await t.app.inject({ method: 'GET', url: `/api/sheets/${source.id}/report` });
+    expect(report.statusCode).toBe(200);
+    expect(report.headers['content-type']).toBe('text/csv; charset=utf-8');
+    expect(report.headers['content-disposition']).toBe(
+      `attachment; filename="sheet-sync-report-${source.id}.csv"`,
+    );
+    expect(report.headers['cache-control']).toBe('no-store');
+    expect(report.body.startsWith('\uFEFF')).toBe(true);
+    const rows = parseCsv(report.body);
+    expect(rows[0]).toEqual(['Section', 'Field', 'Value']);
+    expect(rows).toContainEqual(['Source', 'Name', 'Backlog, "Démo"']);
+    expect(rows).toContainEqual(['Last completed sync', 'Created', '1']);
+    expect(rows).toContainEqual(['Last completed sync', 'Skipped', '1']);
+    expect(rows).toContainEqual(['Last completed sync', 'Error', result.errors[0]]);
+    expect(rows).toContainEqual([
+      'Last completed sync',
+      'Completed at (UTC)',
+      new Date(before.lastSyncedAt!).toISOString(),
+    ]);
+    // Exporting is read-only and works even when the sheet has since disappeared.
+    expect(t.ctx.sheets.get(source.id)).toEqual(before);
+    expect(tasks()).toHaveLength(1);
+    rmSync(csv);
+    const failed = await t.app.inject({ method: 'POST', url: `/api/sheets/${source.id}/sync` });
+    expect(failed.statusCode).toBe(400);
+    const failedReport = await t.app.inject({
+      method: 'GET',
+      url: `/api/sheets/${source.id}/report`,
+    });
+    expect(failedReport.statusCode).toBe(200);
+    const failedRows = parseCsv(failedReport.body);
+    expect(failedRows).toContainEqual(['Last completed sync', 'Created', '1']);
+    expect(failedRows).toContainEqual([
+      'Latest attempt',
+      'Error',
+      t.ctx.sheets.get(source.id).lastError,
+    ]);
+    expect(t.ctx.sheets.get(source.id).lastResult).toEqual(result);
+  });
+
+  it('exports first-attempt failures but requires a sync for a new source', async () => {
+    const source = t.ctx.sheets.create(projectId, {
+      name: 'Missing file',
+      kind: 'file',
+      location: csv,
+      pollingIntervalSec: null,
+      autoStart: false,
+      autoEnrich: false,
+    });
+    const url = `/api/sheets/${source.id}/report`;
+    const noReport = await t.app.inject({ method: 'GET', url });
+    expect(noReport.statusCode).toBe(400);
+    expect(noReport.headers['content-type']).toContain('application/json');
+    expect(noReport.headers['content-disposition']).toBeUndefined();
+    expect(noReport.json().error.message).toMatch(/Run a sync/);
+    expect(
+      (await t.app.inject({ method: 'GET', url: '/api/sheets/missing/report' })).statusCode,
+    ).toBe(404);
+    expect(
+      (await t.app.inject({ method: 'POST', url: `/api/sheets/${source.id}/sync` })).statusCode,
+    ).toBe(400);
+    const report = await t.app.inject({ method: 'GET', url });
+    expect(report.statusCode).toBe(200);
+    const rows = parseCsv(report.body);
+    expect(rows).toContainEqual(['Last completed sync', 'Status', 'No completed sync']);
+    expect(rows).toContainEqual(['Latest attempt', 'Error', t.ctx.sheets.get(source.id).lastError]);
+    expect(rows.some((r) => r[1] === 'Created')).toBe(false);
+    t.ctx.sheets.remove(source.id);
+    expect((await t.app.inject({ method: 'GET', url })).statusCode).toBe(404);
   });
 
   it('validates the source', async () => {

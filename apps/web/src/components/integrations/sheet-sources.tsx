@@ -235,7 +235,18 @@ function SheetSourceRow({
             <p className="text-warning text-xs">{s.lastResult.errors.slice(0, 2).join(' · ')}</p>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex w-full items-center justify-end gap-1 sm:w-auto">
+          {s.lastResult || s.lastError ? (
+            <Button size="sm" variant="outline" asChild>
+              <a href={api.sheets.reportUrl(s.id)} title="Download the last sync report as CSV">
+                <Download /> Report
+              </a>
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" disabled title="Run a sync to create a report">
+              <Download /> Report
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -447,7 +458,7 @@ export function SheetSourceDialog({
     if (preview) doPreview.mutate({ ...input, columns: next });
   };
   const canPreview = location.trim().length > 3;
-  const pending = preview?.rows.filter((r) => !r.skip).length ?? 0;
+  const pending = preview?.importable ?? 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -632,15 +643,20 @@ export function SheetSourceDialog({
               ))}
               <p className="text-sm">
                 <b>{pending}</b> task{pending === 1 ? '' : 's'} to import
-                {preview.total - pending > 0 && (
+                {preview.skipped > 0 && (
                   <span className="text-muted-foreground">
                     {' '}
-                    ({preview.total - pending} marked done/skipped)
+                    ({preview.skipped} marked done/skipped)
                   </span>
                 )}
                 , in the order agents will pick them up:
               </p>
               <PreviewTable preview={preview} />
+              {preview.rows.length < preview.total && (
+                <p className="text-muted-foreground text-xs">
+                  Showing the first {preview.rows.length} of {preview.total} rows.
+                </p>
+              )}
             </div>
           )}
 

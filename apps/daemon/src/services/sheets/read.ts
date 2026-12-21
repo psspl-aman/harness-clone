@@ -176,15 +176,29 @@ export async function readTable(src: SheetLocation): Promise<SheetTable> {
 
 // ─── CSV ─────────────────────────────────────────────────────────────────────
 
+/** Count separators in the first logical record, ignoring quoted cell contents. */
+function csvDelimiter(src: string): string {
+  const candidates = [',', ';', '\t'];
+  const counts = [0, 0, 0];
+  let quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (ch === '"') {
+      if (quoted && src[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted) {
+      if (ch === '\n' || ch === '\r') break;
+      const index = candidates.indexOf(ch);
+      if (index >= 0) counts[index] = counts[index]! + 1;
+    }
+  }
+  return candidates[counts.indexOf(Math.max(...counts))]!;
+}
+
 /** RFC 4180 CSV (quoted fields, escaped quotes, newlines in quotes); delimiter sniffed when omitted. */
 export function parseCsv(text: string, delimiter?: string): string[][] {
   const src = text.replace(/^\uFEFF/, '');
-  const nl = src.search(/\r?\n/);
-  const firstLine = nl < 0 ? src : src.slice(0, nl);
-  const d =
-    delimiter ??
-    [',', ';', '\t'].map((c) => ({ c, n: firstLine.split(c).length })).sort((a, b) => b.n - a.n)[0]!
-      .c;
+  const d = delimiter ?? csvDelimiter(src);
   const out: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -452,12 +466,15 @@ export function toRows(
   );
   if (table.headers.length && index.priority < 0)
     warnings.push('No “Priority” column found — every row is treated as medium priority.');
+  const skipped = rows.filter((r) => r.skip).length;
   return {
     headers: table.headers,
     columns,
     sheets: table.sheets,
     rows,
     total: rows.length,
+    importable: rows.length - skipped,
+    skipped,
     warnings,
   };
 }

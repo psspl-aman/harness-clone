@@ -105,8 +105,11 @@ export interface SheetPreviewDto {
   columns: Record<SheetField, string | null>;
   /** Worksheet names (Excel files). */
   sheets: string[];
+  /** Preview sample; counts below cover all normalised rows. */
   rows: SheetRowDto[];
   total: number;
+  importable: number;
+  skipped: number;
   warnings: string[];
 }
 

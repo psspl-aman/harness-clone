@@ -562,6 +562,7 @@ export const api = {
     ) => request<SheetSourceDto>('PATCH', `/api/sheets/${id}`, v),
     remove: (id: string) => request<void>('DELETE', `/api/sheets/${id}`),
     sync: (id: string) => request<SheetSyncResultDto>('POST', `/api/sheets/${id}/sync`),
+    reportUrl: (id: string) => `${DAEMON_URL}/api/sheets/${encodeURIComponent(id)}/report`,
   },
   terminals: {
     list: (projectId: string) =>
