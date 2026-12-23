@@ -2,10 +2,10 @@
 
 import {
   COMPLEXITIES,
+  EDITABLE_TASK_STATUSES,
   PRIORITIES,
   TASK_TYPES,
   type TaskDto,
-  type TaskStatus,
   type UpdateTaskInput,
 } from '@ai-harness/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -56,14 +56,6 @@ import { InstructionsDialog, SplitDialog } from './dialogs';
 import { PipelineControls, PipelinePanel, PipelineTabs, type PipelineTab } from './task-pipeline';
 import { cn } from '@/lib/utils';
 
-const EDITABLE: TaskStatus[] = [
-  'DRAFT',
-  'APPROVED',
-  'BLOCKED',
-  'NEEDS_HUMAN',
-  'FAILED',
-  'CANCELLED',
-];
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
 
 function Field({
@@ -290,7 +282,7 @@ export function TaskDrawer({
     onSettled: () => void queryClient.invalidateQueries({ queryKey: qk.taskHistory(taskId ?? '') }),
   });
 
-  const editable = !!task && EDITABLE.includes(task.status);
+  const editable = !!task && EDITABLE_TASK_STATUSES.includes(task.status);
   const inPipeline = !!task && task.status !== 'DRAFT' && task.status !== 'APPROVED';
   const disabled = !editable;
   const requirement = task?.requirementId

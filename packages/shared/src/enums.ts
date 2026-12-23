@@ -20,6 +20,16 @@ export const TASK_STATUSES = [
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** Statuses in which a task's definition may still be edited. */
+export const EDITABLE_TASK_STATUSES: readonly TaskStatus[] = [
+  'DRAFT',
+  'APPROVED',
+  'BLOCKED',
+  'NEEDS_HUMAN',
+  'FAILED',
+  'CANCELLED',
+];
+
 export const AGENT_ROLES = [
   'planner',
   'developer',

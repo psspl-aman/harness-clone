@@ -1,7 +1,9 @@
 import {
   assertTransition,
+  BulkTaskPriorityInputSchema,
   COMPLEXITIES,
   DEFAULT_ESTIMATE_MS,
+  EDITABLE_TASK_STATUSES,
   ESTIMATE_MIN_SAMPLES,
   type Complexity,
   CreateTaskInputSchema,
@@ -45,15 +47,6 @@ import { newId } from '../lib/id';
 type TaskRow = typeof tasks.$inferSelect;
 type PlanRow = typeof plans.$inferSelect;
 
-/** Statuses in which a task's definition may still be edited. */
-const EDITABLE: readonly TaskStatus[] = [
-  'DRAFT',
-  'APPROVED',
-  'BLOCKED',
-  'NEEDS_HUMAN',
-  'FAILED',
-  'CANCELLED',
-];
 const DELETABLE: readonly TaskStatus[] = ['DRAFT', 'APPROVED', 'BLOCKED', 'CANCELLED'];
 
 /** "todo-app" → "TA", "storefront" → "STO". */
@@ -521,6 +514,8 @@ export class TaskService {
           acceptanceCriteria: [],
           affectedAreas: row.affectedAreas,
           roleEngines: row.roleEngines,
+          roleModels: row.roleModels,
+          effort: row.effort,
           orderIndex: row.orderIndex + i + 1,
           origin: row.origin,
           status: row.status === 'APPROVED' ? 'DRAFT' : row.status,
@@ -627,6 +622,24 @@ export class TaskService {
     );
     const out = this.toDtos(this.db.select().from(tasks).where(inArray(tasks.id, taskIds)).all());
     for (const t of out) this.emitTask(t);
+    return out;
+  }
+
+  /** Validate the whole selection before changing any task's priority. */
+  setPriority(projectId: string, raw: unknown): TaskDto[] {
+    const { taskIds, priority } = BulkTaskPriorityInputSchema.parse(raw);
+    const ids = [...new Set(taskIds)];
+    const rows = this.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.projectId, projectId), inArray(tasks.id, ids)))
+      .all();
+    if (rows.length !== ids.length) throw badRequest('Selected tasks must belong to this project');
+    for (const row of rows) this.editableRow(row.id);
+    // A single UPDATE commits the batch atomically. Publish only after it succeeds.
+    this.db.update(tasks).set({ priority }).where(inArray(tasks.id, ids)).run();
+    const out = this.toDtos(this.db.select().from(tasks).where(inArray(tasks.id, ids)).all());
+    for (const task of out) this.emitTask(task);
     return out;
   }
 
@@ -997,7 +1010,7 @@ export class TaskService {
 
   private editableRow(taskId: string): TaskRow {
     const row = this.row(taskId);
-    if (!EDITABLE.includes(row.status))
+    if (!EDITABLE_TASK_STATUSES.includes(row.status))
       throw conflict(
         `${row.key} is ${row.status.toLowerCase().replace(/_/g, ' ')} — pause or cancel it before editing`,
       );

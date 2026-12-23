@@ -39,6 +39,11 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
   // ── Board, plans
   app.get('/api/projects/:id/board', async (req) => ctx.tasks.board(id(req)));
   app.post('/api/projects/:id/tasks/reorder', async (req) => ctx.tasks.reorder(id(req), req.body));
+  app.patch('/api/projects/:id/tasks/priority', async (req) => {
+    const projectId = id(req);
+    ctx.projects.get(projectId);
+    return ctx.tasks.setPriority(projectId, req.body);
+  });
   app.patch('/api/plans/:id', async (req) => ctx.tasks.updatePlan(id(req), req.body));
   app.post('/api/plans/:id/approve', async (req) =>
     ctx.tasks.approvePlan(id(req), ApprovePlanInputSchema.parse(req.body ?? {}).taskIds),

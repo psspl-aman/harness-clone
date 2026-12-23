@@ -1,7 +1,15 @@
 'use client';
 
-import { planRemaining, spentNow, type PlanDto, type TaskDto } from '@ai-harness/shared';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import {
+  EDITABLE_TASK_STATUSES,
+  PRIORITIES,
+  planRemaining,
+  spentNow,
+  type BulkTaskPriorityInput,
+  type PlanDto,
+  type TaskDto,
+} from '@ai-harness/shared';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
   ChevronDown,
@@ -20,6 +28,13 @@ import { Markdown } from '@/components/markdown';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { api, ApiClientError, qk } from '@/lib/api';
 import { timeAgo } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -29,6 +44,7 @@ import { fmtMinutes } from './task-time';
 import { useNow } from '@/hooks/use-now';
 import { PipelineBar } from './pipeline-bits';
 import { TaskBoard, TaskGraph, TaskList } from './task-views';
+import { PriorityLabel } from './badges';
 
 type View = 'list' | 'board' | 'graph';
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
@@ -134,6 +150,7 @@ export function PlanTab({
   openTaskId: string | null;
   onOpenTask: (id: string | null) => void;
 }) {
+  const qc = useQueryClient();
   const board = useQuery({
     queryKey: qk.board(projectId),
     queryFn: () => api.board.get(projectId),
@@ -149,6 +166,18 @@ export function PlanTab({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onError: (e) => toast.error('Action failed', { description: errText(e) }),
   });
+  const priority = useMutation({
+    mutationFn: (input: BulkTaskPriorityInput) => api.board.setPriority(projectId, input),
+    onSuccess: (updated) => {
+      const ids = new Set(updated.map((task) => task.id));
+      setSelected((current) => new Set([...current].filter((id) => !ids.has(id))));
+      toast.success(
+        `Updated priority for ${updated.length} task${updated.length === 1 ? '' : 's'}`,
+      );
+    },
+    onError: (e) => toast.error('Could not update priorities', { description: errText(e) }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.board(projectId) }),
+  });
 
   if (board.isPending) return <Skeleton className="m-6 h-64 rounded-xl" />;
   const plan = board.data?.plans[0] ?? null;
@@ -156,7 +185,10 @@ export function PlanTab({
   const cancelled = (board.data?.tasks ?? []).filter((t) => t.status === 'CANCELLED');
   const drafts = tasks.filter((t) => t.status === 'DRAFT');
   const busy = planner.data?.running ?? false;
-  const sel = [...selected].filter((id) => tasks.some((t) => t.id === id));
+  const sel = [...selected].filter((id) => board.data?.tasks.some((task) => task.id === id));
+  const priorityLocked = tasks.some(
+    (task) => selected.has(task.id) && !EDITABLE_TASK_STATUSES.includes(task.status),
+  );
   const toggle = (id: string) =>
     setSelected((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
   // Cancelled tasks are out of the plan but stay visible so they can be resumed or restarted.
@@ -261,13 +293,42 @@ export function PlanTab({
           ))}
         </div>
         {sel.length > 0 && (
-          <div className="bg-accent/60 flex items-center gap-2 rounded-lg px-2 py-1 text-xs">
+          <div
+            className="bg-accent/60 flex flex-wrap items-center gap-2 rounded-lg px-2 py-1 text-xs"
+            role="group"
+            aria-label="Selected task actions"
+          >
             <span className="font-medium">{sel.length} selected</span>
+            <Select
+              value=""
+              disabled={priority.isPending || priorityLocked || act.isPending}
+              onValueChange={(value) => {
+                const parsed = PRIORITIES.find((item) => item === value);
+                if (parsed) priority.mutate({ taskIds: sel, priority: parsed });
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="h-7 text-xs"
+                aria-label="Set selected tasks priority"
+              >
+                <SelectValue placeholder={priority.isPending ? 'Saving…' : 'Set priority'} />
+              </SelectTrigger>
+              <SelectContent>
+                {PRIORITIES.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    <PriorityLabel priority={value} />
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Button
               size="sm"
               variant="ghost"
               className="h-6 text-xs"
-              disabled={!plan || !sel.some((id) => drafts.some((d) => d.id === id))}
+              disabled={
+                priority.isPending || !plan || !sel.some((id) => drafts.some((d) => d.id === id))
+              }
               onClick={() =>
                 plan &&
                 act.mutate(() =>
@@ -286,7 +347,7 @@ export function PlanTab({
               size="sm"
               variant="ghost"
               className="h-6 text-xs"
-              disabled={sel.length < 2}
+              disabled={priority.isPending || sel.length < 2}
               onClick={() =>
                 act.mutate(() =>
                   api.tasks.merge(sel).then((t) => {
@@ -306,6 +367,11 @@ export function PlanTab({
             >
               Clear
             </Button>
+            {priorityLocked && (
+              <span className="text-muted-foreground">
+                Deselect active or completed tasks to set priority.
+              </span>
+            )}
           </div>
         )}
         {plan && (

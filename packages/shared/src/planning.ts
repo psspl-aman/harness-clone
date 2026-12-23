@@ -305,8 +305,15 @@ export const MergeTasksInputSchema = z.object({
   title: str(160).optional(),
 });
 export const ReorderTasksInputSchema = z.object({
-  taskIds: z.array(z.string().max(64)).min(1).max(200),
+  taskIds: z.array(z.string().max(64)).min(1),
 });
+export const BulkTaskPriorityInputSchema = z
+  .object({
+    taskIds: z.array(z.string().min(1).max(64)).min(1),
+    priority: z.enum(PRIORITIES),
+  })
+  .strict();
+export type BulkTaskPriorityInput = z.infer<typeof BulkTaskPriorityInputSchema>;
 export const ApprovePlanInputSchema = z.object({
   taskIds: z.array(z.string().max(64)).max(200).optional(),
 });

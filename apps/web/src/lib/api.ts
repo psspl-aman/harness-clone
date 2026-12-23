@@ -44,6 +44,7 @@ import type {
   StagedAttachmentDto,
   ChatMessageDto,
   CreateTaskInput,
+  BulkTaskPriorityInput,
   PlanBoardDto,
   PlanDto,
   PlannerState,
@@ -273,6 +274,8 @@ export const api = {
     get: (projectId: string) => request<PlanBoardDto>('GET', `/api/projects/${projectId}/board`),
     reorder: (projectId: string, taskIds: string[]) =>
       request<TaskDto[]>('POST', `/api/projects/${projectId}/tasks/reorder`, { taskIds }),
+    setPriority: (projectId: string, input: BulkTaskPriorityInput) =>
+      request<TaskDto[]>('PATCH', `/api/projects/${projectId}/tasks/priority`, input),
   },
   plans: {
     update: (planId: string, input: UpdatePlanInput) =>
