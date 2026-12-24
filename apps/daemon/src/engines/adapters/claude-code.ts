@@ -78,7 +78,9 @@ export class ClaudeCodeAdapter extends CliAdapter {
       args.push(
         '--mcp-config',
         JSON.stringify({
-          mcpServers: { [AGENT_TOOLS_SERVER]: { type: 'http', url: mcp.url, headers: mcp.headers } },
+          mcpServers: {
+            [AGENT_TOOLS_SERVER]: { type: 'http', url: mcp.url, headers: mcp.headers },
+          },
         }),
       );
     const own = mcp ? [`mcp__${AGENT_TOOLS_SERVER}`] : [];
@@ -217,7 +219,10 @@ export class ClaudeCodeAdapter extends CliAdapter {
                   0,
                 ),
                 costUsd: num(d.total_cost_usd),
-                model: models[0],
+                // Claude Code also uses a small model for side jobs; report the one that did the work.
+                model: models.reduce((a, m) =>
+                  num(modelUsage[m]!.outputTokens) > num(modelUsage[a]!.outputTokens) ? m : a,
+                ),
               }
             : {
                 inputTokens: num(u.input_tokens),

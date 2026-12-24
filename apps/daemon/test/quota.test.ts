@@ -133,7 +133,7 @@ describe('auto-pause and auto-resume', () => {
         once: true,
       },
       {
-        match: '-p --output-format stream-json --verbose --resume',
+        match: '-p',
         stdinIncludes: 'You were interrupted',
         stdout: claudeStream('Finished after the reset.'),
         writeFiles: { 'a.txt': 'a' },

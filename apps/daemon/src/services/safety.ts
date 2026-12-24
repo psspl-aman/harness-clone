@@ -137,7 +137,18 @@ export class SafetyService {
     const v = classifyTool(tool, input, s.root);
     if (v.level === 'allow') return { decision: 'allow' };
     if (v.level === 'deny') return this.block(s, tool, v.summary, v.reason);
-    if (!this.d.settings.get().safety.confirmDangerousCommands) return { decision: 'allow' };
+    const safety = this.d.settings.get().safety;
+    if (!safety.confirmDangerousCommands) return { decision: 'allow' };
+    if (safety.autoDecide) {
+      if (v.harmless) return { decision: 'allow' };
+      return this.block(
+        s,
+        tool,
+        v.summary,
+        v.reason,
+        `${v.reason}. AI Harness blocks this without asking anyone, so don't wait or retry. Find another way, or leave it for the user and say so in your summary.`,
+      );
+    }
     const dto = this.describe(s, tool, v.summary, v.reason, 'pending');
     const p: Pending = {
       dto,
@@ -225,11 +236,17 @@ export class SafetyService {
     };
   }
 
-  private block(s: Session, tool: string, summary: string, reason: string) {
+  private block(
+    s: Session,
+    tool: string,
+    summary: string,
+    reason: string,
+    message = `${reason}. This is not allowed in AI Harness.`,
+  ) {
     const dto = this.describe(s, tool, summary, reason, 'blocked');
     this.remember(dto);
     this.emit(dto);
-    return { decision: 'deny' as const, reason: `${reason}. This is not allowed in AI Harness.` };
+    return { decision: 'deny' as const, reason: message };
   }
 
   private describe(

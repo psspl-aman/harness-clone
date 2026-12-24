@@ -12,6 +12,7 @@ test('risky agent commands wait for approval; catastrophic ones are blocked', as
     data: { binaryPath: FAKE, enabled: true },
   });
   await request.post(`${E2E.daemonUrl}/api/engines/claude-code/refresh`);
+  await request.patch(`${E2E.daemonUrl}/api/settings`, { data: { safety: { autoDecide: false } } });
   await page.goto('/');
 
   const started = await request.post(`${E2E.daemonUrl}/api/engines/claude-code/test`, {

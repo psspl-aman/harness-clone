@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from 'node:path';
 import { isStandardAndroidDebugKeystore } from '../services/git';
+import { separateHeredocs, withoutQuotedArrows } from './heredoc';
 
 export type GuardLevel = 'allow' | 'confirm' | 'deny';
 export interface GuardVerdict {
@@ -7,6 +8,8 @@ export interface GuardVerdict {
   reason: string;
   /** Human-readable summary of what the agent wants to do. */
   summary: string;
+  /** On `confirm`: fine to run when nobody is asked. Unset means it could do harm. */
+  harmless?: boolean;
 }
 
 const SECRET_PATH =
@@ -53,7 +56,7 @@ function mentionsSecretFile(text: string, root = ''): boolean {
 
 /** Classify a shell command an agent wants to run inside `root`. */
 export function classifyCommand(command: string, root: string): GuardVerdict {
-  const cmd = command.trim();
+  let cmd = command.trim();
   const summary = cmd.length > 300 ? `${cmd.slice(0, 300)}…` : cmd;
   const deny = (reason: string): GuardVerdict => ({ level: 'deny', reason, summary });
   const confirm = (reason: string): GuardVerdict => ({ level: 'confirm', reason, summary });
@@ -114,6 +117,12 @@ export function classifyCommand(command: string, root: string): GuardVerdict {
     }
   }
 
+  // Everything blocked outright was checked against the full text above. The rules below skip
+  // source code the agent is only writing to a file (see heredoc.ts).
+  const text = separateHeredocs(cmd);
+  // `event.key === 'Enter'` is code, not a private key file.
+  cmd = text.command.replace(/\.key(?=\s*[!=]==?)/g, '');
+
   if (/\bsudo\b|\bdoas\b/.test(cmd)) return confirm('Runs a command as administrator');
   if (/\bgit\s+push\b/.test(cmd))
     return confirm(
@@ -122,7 +131,7 @@ export function classifyCommand(command: string, root: string): GuardVerdict {
         : 'Pushes to a remote (AI Harness merges for you)',
     );
   if (
-    /\bgit\s+(-C\s+\S+\s+)?(checkout|switch)\s+(main|master)\b|\bgit\s+branch\s+-[dD]\s+(main|master)\b/.test(
+    /\bgit\s+(-C\s+\S+\s+)?(checkout|switch)\s+(main|master)\b(?!\s+--\s)|\bgit\s+branch\s+-[dD]\s+(main|master)\b/.test(
       cmd,
     )
   )
@@ -139,71 +148,11 @@ export function classifyCommand(command: string, root: string): GuardVerdict {
   if (mentionsSecretFile(cmd, root))
     return confirm('Reads or writes a file that may contain secrets');
 
-  // Mobile device operations (adb, Gradle, xcrun simctl, Flutter, React Native/Expo native
-  // execution). Read-only inspection (adb devices/logcat, flutter devices/doctor,
-  // xcrun simctl list, gradlew tasks, xcodebuild -list/-showBuildSettings) and ordinary
-  // build/test runs are deliberately left to the default `allow` below, same as any other
-  // build/test command — only operations that change state on a real or virtual device ask
-  // first. `adb -s <serial>` targets a specific device; matched either way.
-  if (/\badb\b(?:\s+-s\s+\S+)?\s+(?:install(?:-multiple|-multi-package)?|uninstall)\b/.test(cmd))
-    return confirm('Installs or uninstalls an app on a device');
-  // An optional quote (`["']?`) after `shell\s+` covers `adb shell "pm uninstall …"` /
-  // `adb shell 'am start …'` — passing the whole remote command as one quoted argument,
-  // which `\s+pm\b` etc. alone would miss (the quote sits between "shell" and the verb).
-  if (
-    /\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?pm\s+(?:install|uninstall|clear|enable[\w-]*|disable[\w-]*|grant|revoke)\b/.test(
-      cmd,
-    )
-  )
-    return confirm("Changes an app's install state, data or permissions on a device");
-  if (
-    /\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?(?:am\s+(?:start|start-activity|startservice|startforegroundservice|stopservice|broadcast|force-stop|kill-all|kill)|monkey)\b/.test(
-      cmd,
-    )
-  )
-    return confirm('Starts, stops or sends a broadcast/intent to an app on a device');
-  if (/\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?input\b/.test(cmd))
-    return confirm('Sends simulated taps, text or key presses to a device');
-  // (adb reboot is classified earlier, above — before the generic host-shutdown deny rule.)
-  if (/\b(?:\.\/)?gradlew(?:\.bat)?\b[^\n;&|]{0,500}\b(?:install\w*|uninstall\w*)\b/.test(cmd))
-    return confirm('Installs or uninstalls the app on a connected device or emulator');
-  if (/\bxcrun\s+simctl\s+(?:install|uninstall|launch|terminate)\b/.test(cmd))
-    return confirm('Installs, launches or removes an app on a simulator');
-  if (/\bxcrun\s+simctl\s+erase\b/.test(cmd))
-    return confirm("Erases a simulator's content and settings");
-  // `xcrun devicectl device …` — the physical-device counterpart of simctl above. `list`/`info`
-  // (read-only discovery/diagnostics) are left to the default `allow`; only subcommands that
-  // change state on a real, physical iPhone/iPad ask first.
-  if (/\bxcrun\s+devicectl\s+device\s+(?:install|uninstall)\b/.test(cmd))
-    return confirm('Installs or uninstalls an app on a physical iOS device');
-  if (/\bxcrun\s+devicectl\s+device\s+process\s+(?:launch|terminate|signal)\b/.test(cmd))
-    return confirm('Launches, terminates or signals a process on a physical iOS device');
-  // (devicectl reboot is classified earlier, above — before the generic host-shutdown deny rule.)
-  if (/\bxcrun\s+devicectl\s+manage\s+(?:unpair|pair)\b/.test(cmd))
-    return confirm('Changes pairing/trust with a physical iOS device');
-  if (
-    /\breact-native\s+run-(?:android|ios)\b/.test(cmd) ||
-    /\bexpo\s+run:(?:android|ios)\b/.test(cmd)
-  )
-    return confirm('Builds and installs the app on a device or simulator');
-  {
-    // `fvm flutter run|install …`, optionally with `-d`/`--device-id <id>` anywhere after
-    // it (same flag form run-service.ts's own withDevice() rewrites). `install` always
-    // targets a device; `run` only does when a non-web device is named explicitly — a bare
-    // `flutter run` can't be classified without knowing which device it would auto-select.
-    const fm = /\b(?:fvm\s+)?flutter\s+(run|install)\b/.exec(cmd);
-    if (fm) {
-      if (fm[1] === 'install') return confirm('Installs the app on a device or emulator');
-      const segment = cmd.slice(fm.index).split(/[;&|]/)[0]!;
-      const dm = /(?:-d|--device-id)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(segment);
-      const device = dm?.[1] ?? dm?.[2] ?? dm?.[3] ?? null;
-      if (device && !/^(?:web-server|chrome|web|edge)$/i.test(device))
-        return confirm('Builds and runs the app on a device or emulator');
-    }
-  }
-
   // Writes via redirection / tee / cp / mv to absolute paths outside the project.
-  for (const m of cmd.matchAll(/(?:>>?|\btee\s+(?:-a\s+)?)\s*(["']?)(\/[^\s"';|&]+)\1/g)) {
+  // `=>` is an arrow function, not a redirection.
+  for (const m of withoutQuotedArrows(text.shellOnly).matchAll(
+    /(?:(?<!\s=)>>?|\btee\s+(?:-a\s+)?)\s*(["']?)(\/[^\s"';|&]+)\1/g,
+  )) {
     const p = m[2]!;
     if (!within(root, p) && !/^\/dev\/(null|stdout|stderr|tty)$/.test(p) && !p.startsWith('/tmp/'))
       return confirm(`Writes outside the project (${p})`);
@@ -215,6 +164,78 @@ export function classifyCommand(command: string, root: string): GuardVerdict {
     if (!within(root, p) && !p.startsWith('/tmp/'))
       return confirm(`Writes outside the project (${p})`);
   }
+  // Last, so that a command which also does something harmful was already caught above.
+  // Installing and running the app is ordinary work; removing apps, data or trust is not.
+  const onDevice = (reason: string): GuardVerdict => ({
+    ...confirm(reason),
+    harmless:
+      !/\b(?:uninstall\w*|clear|erase|disable[\w-]*|enable[\w-]*|grant|revoke|kill-all|pair|unpair)\b/i.test(
+        cmd,
+      ),
+  });
+  // Mobile device operations (adb, Gradle, xcrun simctl, Flutter, React Native/Expo native
+  // execution). Read-only inspection (adb devices/logcat, flutter devices/doctor,
+  // xcrun simctl list, gradlew tasks, xcodebuild -list/-showBuildSettings) and ordinary
+  // build/test runs are deliberately left to the default `allow` below, same as any other
+  // build/test command — only operations that change state on a real or virtual device ask
+  // first. `adb -s <serial>` targets a specific device; matched either way.
+  if (/\badb\b(?:\s+-s\s+\S+)?\s+(?:install(?:-multiple|-multi-package)?|uninstall)\b/.test(cmd))
+    return onDevice('Installs or uninstalls an app on a device');
+  // An optional quote (`["']?`) after `shell\s+` covers `adb shell "pm uninstall …"` /
+  // `adb shell 'am start …'` — passing the whole remote command as one quoted argument,
+  // which `\s+pm\b` etc. alone would miss (the quote sits between "shell" and the verb).
+  if (
+    /\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?pm\s+(?:install|uninstall|clear|enable[\w-]*|disable[\w-]*|grant|revoke)\b/.test(
+      cmd,
+    )
+  )
+    return onDevice("Changes an app's install state, data or permissions on a device");
+  if (
+    /\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?(?:am\s+(?:start|start-activity|startservice|startforegroundservice|stopservice|broadcast|force-stop|kill-all|kill)|monkey)\b/.test(
+      cmd,
+    )
+  )
+    return onDevice('Starts, stops or sends a broadcast/intent to an app on a device');
+  if (/\badb\b(?:\s+-s\s+\S+)?\s+shell\s+["']?input\b/.test(cmd))
+    return onDevice('Sends simulated taps, text or key presses to a device');
+  // (adb reboot is classified earlier, above — before the generic host-shutdown deny rule.)
+  if (/\b(?:\.\/)?gradlew(?:\.bat)?\b[^\n;&|]{0,500}\b(?:install\w*|uninstall\w*)\b/.test(cmd))
+    return onDevice('Installs or uninstalls the app on a connected device or emulator');
+  if (/\bxcrun\s+simctl\s+(?:install|uninstall|launch|terminate)\b/.test(cmd))
+    return onDevice('Installs, launches or removes an app on a simulator');
+  if (/\bxcrun\s+simctl\s+erase\b/.test(cmd))
+    return onDevice("Erases a simulator's content and settings");
+  // `xcrun devicectl device …` — the physical-device counterpart of simctl above. `list`/`info`
+  // (read-only discovery/diagnostics) are left to the default `allow`; only subcommands that
+  // change state on a real, physical iPhone/iPad ask first.
+  if (/\bxcrun\s+devicectl\s+device\s+(?:install|uninstall)\b/.test(cmd))
+    return onDevice('Installs or uninstalls an app on a physical iOS device');
+  if (/\bxcrun\s+devicectl\s+device\s+process\s+(?:launch|terminate|signal)\b/.test(cmd))
+    return onDevice('Launches, terminates or signals a process on a physical iOS device');
+  // (devicectl reboot is classified earlier, above — before the generic host-shutdown deny rule.)
+  if (/\bxcrun\s+devicectl\s+manage\s+(?:unpair|pair)\b/.test(cmd))
+    return onDevice('Changes pairing/trust with a physical iOS device');
+  if (
+    /\breact-native\s+run-(?:android|ios)\b/.test(cmd) ||
+    /\bexpo\s+run:(?:android|ios)\b/.test(cmd)
+  )
+    return onDevice('Builds and installs the app on a device or simulator');
+  {
+    // `fvm flutter run|install …`, optionally with `-d`/`--device-id <id>` anywhere after
+    // it (same flag form run-service.ts's own withDevice() rewrites). `install` always
+    // targets a device; `run` only does when a non-web device is named explicitly — a bare
+    // `flutter run` can't be classified without knowing which device it would auto-select.
+    const fm = /\b(?:fvm\s+)?flutter\s+(run|install)\b/.exec(cmd);
+    if (fm) {
+      if (fm[1] === 'install') return onDevice('Installs the app on a device or emulator');
+      const segment = cmd.slice(fm.index).split(/[;&|]/)[0]!;
+      const dm = /(?:-d|--device-id)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(segment);
+      const device = dm?.[1] ?? dm?.[2] ?? dm?.[3] ?? null;
+      if (device && !/^(?:web-server|chrome|web|edge)$/i.test(device))
+        return onDevice('Builds and runs the app on a device or emulator');
+    }
+  }
+
   return allow(summary);
 }
 
