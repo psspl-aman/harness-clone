@@ -120,6 +120,7 @@ export const HELP_GROUPS: HelpGroup[] = [
         steps: [
           'Read the drafts. Approve a task to let agents start on it, or Approve all. Edit plan changes the plan itself; Add task adds one by hand.',
           'On the Board, drag a card between Draft and Approved to approve or un-approve it.',
+          'In List or Board, search by title or task key and combine status and priority filters. This browser remembers filters per project. Clear filters to reorder tasks. Graph shows the full dependency chain.',
           'Not happy with the plan? Regenerate it with feedback such as “fewer, larger tasks”.',
           'Click a task to open it: its description, the pipeline steps, agent logs, cost, and Pause, Resume, Retry or Cancel.',
           'Type in the box at the bottom of an open task to guide its agent: a running step restarts with your message, otherwise the next run gets it.',

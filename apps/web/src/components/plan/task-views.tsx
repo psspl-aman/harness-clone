@@ -141,7 +141,9 @@ function Row({
   );
 }
 
-export function TaskList(props: ViewProps & { onReorder: (ids: string[]) => void }) {
+export function TaskList(
+  props: ViewProps & { allTasks: TaskDto[]; onReorder?: (ids: string[]) => void },
+) {
   const [order, setOrder] = useState<string[] | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -151,7 +153,7 @@ export function TaskList(props: ViewProps & { onReorder: (ids: string[]) => void
   const byId = new Map(props.tasks.map((t) => [t.id, t]));
   const ordered = ids.map((id) => byId.get(id)).filter((t): t is TaskDto => !!t);
   const onDragEnd = (e: DragEndEvent) => {
-    if (!e.over || e.active.id === e.over.id) return;
+    if (!props.onReorder || !e.over || e.active.id === e.over.id) return;
     const next = arrayMove(ids, ids.indexOf(String(e.active.id)), ids.indexOf(String(e.over.id)));
     setOrder(next);
     props.onReorder(next);
@@ -163,7 +165,13 @@ export function TaskList(props: ViewProps & { onReorder: (ids: string[]) => void
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
         <ul className="overflow-hidden rounded-xl border" aria-label="Tasks">
           {ordered.map((t) => (
-            <Row key={t.id} {...props} task={t} sortable />
+            <Row
+              key={t.id}
+              {...props}
+              tasks={props.allTasks}
+              task={t}
+              sortable={!!props.onReorder}
+            />
           ))}
         </ul>
       </SortableContext>

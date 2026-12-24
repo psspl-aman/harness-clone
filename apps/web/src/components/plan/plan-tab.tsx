@@ -29,6 +29,7 @@ import { fmtMinutes } from './task-time';
 import { useNow } from '@/hooks/use-now';
 import { PipelineBar } from './pipeline-bits';
 import { TaskBoard, TaskGraph, TaskList } from './task-views';
+import { TaskFilterBar, useTaskFilters } from './task-filters';
 
 type View = 'list' | 'board' | 'graph';
 const errText = (e: unknown) => (e instanceof ApiClientError ? e.message : String(e));
@@ -144,6 +145,7 @@ export function PlanTab({
   });
   const [view, setView] = useState<View>('list');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const { filters, change, matches, active } = useTaskFilters(projectId);
   const [dialog, setDialog] = useState<'edit' | 'regen' | 'add' | null>(null);
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -156,13 +158,16 @@ export function PlanTab({
   const cancelled = (board.data?.tasks ?? []).filter((t) => t.status === 'CANCELLED');
   const drafts = tasks.filter((t) => t.status === 'DRAFT');
   const busy = planner.data?.running ?? false;
-  const sel = [...selected].filter((id) => tasks.some((t) => t.id === id));
   const toggle = (id: string) =>
     setSelected((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
   // Cancelled tasks are out of the plan but stay visible so they can be resumed or restarted.
   const visible = [...tasks, ...cancelled];
+  const filtered = active ? visible.filter(matches) : visible;
+  const sel = [...selected].filter((id) =>
+    filtered.some((t) => t.id === id && t.status !== 'CANCELLED'),
+  );
   const viewProps = {
-    tasks: visible,
+    tasks: filtered,
     selected,
     onToggleSelect: toggle,
     onOpen: (id: string) => onOpenTask(id),
@@ -260,7 +265,7 @@ export function PlanTab({
             </button>
           ))}
         </div>
-        {sel.length > 0 && (
+        {view !== 'graph' && sel.length > 0 && (
           <div className="bg-accent/60 flex items-center gap-2 rounded-lg px-2 py-1 text-xs">
             <span className="font-medium">{sel.length} selected</span>
             <Button
@@ -315,13 +320,34 @@ export function PlanTab({
         )}
       </div>
 
-      {view === 'list' && (
-        <TaskList
-          {...viewProps}
-          onReorder={(ids) => act.mutate(() => api.board.reorder(projectId, ids))}
+      {view !== 'graph' && (
+        <TaskFilterBar
+          filters={filters}
+          onChange={(next) => {
+            setSelected(new Set());
+            change(next);
+          }}
+          matching={filtered.length}
+          total={visible.length}
+          reorderDisabled={view === 'list' && active}
         />
       )}
-      {view === 'board' && (
+      {view !== 'graph' && active && !filtered.length && (
+        <p className="text-muted-foreground rounded-xl border border-dashed p-8 text-center text-sm">
+          No tasks match your filters.
+        </p>
+      )}
+      {view === 'list' && filtered.length > 0 && (
+        <TaskList
+          key={active ? 'filtered' : 'all'}
+          {...viewProps}
+          allTasks={visible}
+          onReorder={
+            active ? undefined : (ids) => act.mutate(() => api.board.reorder(projectId, ids))
+          }
+        />
+      )}
+      {view === 'board' && (!active || filtered.length > 0) && (
         <TaskBoard {...viewProps} onUnapprove={(id) => act.mutate(() => api.tasks.unapprove(id))} />
       )}
       {view === 'graph' && <TaskGraph {...viewProps} tasks={tasks} />}
