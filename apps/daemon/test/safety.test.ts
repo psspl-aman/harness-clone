@@ -58,6 +58,53 @@ describe('classifier', () => {
     ])
       expect([c, level(c)]).toEqual([c, 'confirm']);
   });
+  it('does not mistake source code being written for risky commands', () => {
+    for (const c of [
+      "cat > src/a.tsx <<'EOF'\nif (event.key === 'Enter') go(); // sends credentials to S3\nconst x = <p>1</p>;\nEOF\nnpm test",
+      "cd docs && cat > guide.md <<'EOF'\nRun `sudo crontab -l`, then `printenv`.\nEOF",
+      "python3 - <<'E'\ns = open('src/a.tsx').read()\nopen('src/a.tsx', 'w').write(s.replace('<b>1</b>', '<i>/100</i>'))\nE",
+      'grep -rn "</p>" src',
+      "node -e 'x.filter((l) => /class/.test(l))'",
+      'git checkout main -- src/a.ts',
+    ])
+      expect([c, level(c)]).toEqual([c, 'allow']);
+  });
+  it('still catches risky commands around, inside and disguised as heredocs', () => {
+    for (const c of [
+      "cat > src/a.ts <<'EOF'\nhi\nEOF\ncat .env",
+      "cat > /etc/app.json <<'EOF'\n{}\nEOF",
+      "cat > .env <<'EOF'\nA=1\nEOF",
+      "cat > run.sh <<'EOF'\nsudo ls\nEOF",
+      "bash <<'EOF'\nsudo ls\nEOF",
+      "cat <<'EOF' | bash\nsudo ls\nEOF",
+      'cat > a.md <<EOF\n$(cat .env)\nEOF',
+      "python3 - <<'E'\nprint(open('server/.env').read())\nE",
+      "python3 - <<'E'\nimport subprocess\nsubprocess.run('sudo ls', shell=True)\nE",
+      "bash <<'X'\ncat > a.md <<'E'\nX\nsudo ls\nE",
+      "echo '\ncat > a.md <<'E'\n'; sudo ls\nE",
+      'bash -c "echo x > /etc/hosts"',
+      'echo "$(date)" > /etc/hosts "y"',
+      'echo "a" > "/etc/hosts"',
+    ])
+      expect([c, level(c)]).toEqual([c, 'confirm']);
+    expect(level("cat > a.md <<'EOF'\nhi\nEOF\nrm -rf ~")).toBe('deny');
+  });
+  it('marks only commands that do no harm as harmless', () => {
+    const harmless = (c: string) => classifyCommand(c, ROOT).harmless === true;
+    for (const c of ['adb install app.apk', 'flutter run -d emulator-5554', 'npx expo run:android'])
+      expect([c, harmless(c)]).toEqual([c, true]);
+    for (const c of [
+      'adb uninstall com.example.app',
+      'adb install app.apk && adb shell pm clear com.example.app',
+      'adb install app.apk; echo x > /etc/hosts',
+      'xcrun simctl erase all',
+      'adb reboot',
+      'sudo ls',
+      'cat .env',
+      'git push origin feature',
+    ])
+      expect([c, harmless(c)]).toEqual([c, false]);
+  });
   it('keeps file tools inside the project', () => {
     expect(classifyTool('Write', { file_path: '/work/proj/src/a.ts' }, ROOT).level).toBe('allow');
     expect(classifyTool('Edit', { file_path: 'src/a.ts' }, ROOT).level).toBe('allow');
@@ -154,11 +201,12 @@ describe('classifier', () => {
     expect(classifyTool('Read', { file_path: '/work/proj/app/debug.keystore' }, ROOT).level).toBe(
       'allow',
     );
+    expect(classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level).toBe(
+      'allow',
+    );
     expect(
-      classifyTool('Read', { file_path: '/work/proj/./app/debug.keystore' }, ROOT).level,
-    ).toBe('allow');
-    expect(
-      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT).level,
+      classifyTool('Edit', { file_path: '/work/proj/android/app/google-services.json' }, ROOT)
+        .level,
     ).toBe('allow');
   });
 });
@@ -308,8 +356,8 @@ describe('redactor', () => {
     expect(r('DATABASE_PASSWORD=hunter2hunter2 end')).toBe('DATABASE_PASSWORD=[REDACTED] end'); // gforge:allow — fake password
     expect(r('FIREBASE_API_KEY=abcdefgh12345 end')).toBe('FIREBASE_API_KEY=[REDACTED] end'); // gforge:allow — fake key
     expect(r('STRIPE_SECRET_KEY=abcdefghijklmnop end')).toBe('STRIPE_SECRET_KEY=[REDACTED] end'); // gforge:allow — fake key
-    expect(r('AWS_SECRET_ACCESS_KEY=AKIAABCDEFGHIJKLMNOP end')).toBe(
-      'AWS_SECRET_ACCESS_KEY=[REDACTED] end',
+    expect(r('AWS_SECRET_ACCESS_KEY=AKIAABCDEFGHIJKLMNOP end')).toBe( // gforge:allow — fake key
+      'AWS_SECRET_ACCESS_KEY=[REDACTED] end', // gforge:allow — fake key
     );
     // A same-case run with no separator at all still isn't treated as a credential field.
     expect(r('mypassword=hunter2hunter2')).toBe('mypassword=hunter2hunter2');
@@ -356,6 +404,7 @@ describe('guard hook (end to end through the daemon)', () => {
       payload: { binaryPath: join(import.meta.dirname, 'fixtures/fake-claude-guarded.mjs') },
     });
     await t.ctx.engines.refresh('claude-code');
+    t.ctx.settings.update({ safety: { autoDecide: false } });
   });
   afterAll(async () => {
     await t.cleanup();
@@ -459,6 +508,22 @@ describe('guard hook (end to end through the daemon)', () => {
           })
         ).statusCode,
       ).toBe(401);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'decides at once without asking when "Decide without asking me" is on',
+    async () => {
+      t.ctx.settings.update({ safety: { autoDecide: true } });
+      const seen = events.length;
+      const [install, secret, wipe] = await run(['adb install app.apk', 'cat .env', 'rm -rf ~']);
+      t.ctx.settings.update({ safety: { autoDecide: false } });
+      expect(install!.exit).toBe(0);
+      expect(secret!.exit).toBe(2);
+      expect(secret!.stderr).toContain('blocks this without asking anyone');
+      expect(wipe!.exit).toBe(2);
+      const asked = events.slice(seen).filter((e) => e.type === 'safety.approval');
+      expect(asked.map((e) => e.payload.approval.status)).toEqual(['blocked', 'blocked']);
     },
   );
 

@@ -371,10 +371,17 @@ export default function SettingsPage() {
           <Section title="Safety" description="Guardrails applied to every agent run.">
             <SwitchField
               id="confirmDangerous"
-              label="Confirm dangerous commands"
-              hint="Claude Code agents ask before pushing, using sudo, reading secret files or writing outside the project. Destructive commands (rm -rf ~, writing outside the project with file tools) are always blocked."
+              label="Guard dangerous commands"
+              hint="Guards Claude Code agents against pushing, using sudo, reading secret files or writing outside the project. Destructive commands (rm -rf ~, writing outside the project with file tools) are always blocked."
               checked={draft.safety.confirmDangerousCommands}
               onChange={(v) => set('safety', { confirmDangerousCommands: v })}
+            />
+            <SwitchField
+              id="autoDecide"
+              label="Decide without asking me"
+              hint="Agents never wait for an approval: harmless commands run, harmful ones (sudo, pushing, secret files, writing outside the project) are blocked right away. Turn off to answer each one yourself."
+              checked={draft.safety.autoDecide}
+              onChange={(v) => set('safety', { autoDecide: v })}
             />
             <SwitchField
               id="redactSecrets"

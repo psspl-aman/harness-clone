@@ -73,7 +73,7 @@ function ApprovalCard({ a }: { a: SafetyApprovalDto }) {
   );
 }
 
-/** Agent tool calls waiting for your decision (Settings → Safety → Confirm dangerous commands). */
+/** Agent tool calls waiting for your decision (Settings → Safety, with “Decide without asking me” off). */
 export function SafetyApprovals() {
   const q = useQuery({
     queryKey: qk.safetyApprovals,

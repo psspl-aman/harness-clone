@@ -64,20 +64,20 @@ const routingProfilesShape = Object.fromEntries(
 ) as Record<Complexity, typeof RoutingRuleSchema>;
 
 export const RoutingSchema = z.object({
-  /** Off by default: with routing disabled every task runs the full pipeline with the usual model. */
+  /** On by default; with routing disabled every task runs the full pipeline with the usual model. */
   enabled: z.boolean(),
   /** Complexity → how to run it. */
   profiles: z.object(routingProfilesShape),
 });
 export type Routing = z.infer<typeof RoutingSchema>;
 
-/** Default routing map (used when routing is enabled). xs/s → lite+fast, m → standard, l/xl → full+strong. */
+/** Default routing map: every size is reviewed and tested; xs–m use the faster model, l/xl the strongest. */
 export const DEFAULT_ROUTING: Routing = {
-  enabled: false,
+  enabled: true,
   profiles: {
-    xs: { pipeline: 'lite', model: 'haiku', effort: null },
-    s: { pipeline: 'lite', model: 'haiku', effort: null },
-    m: { pipeline: 'full', model: null, effort: null },
+    xs: { pipeline: 'full', model: 'sonnet', effort: null },
+    s: { pipeline: 'full', model: 'sonnet', effort: null },
+    m: { pipeline: 'full', model: 'sonnet', effort: null },
     l: { pipeline: 'full', model: 'opus', effort: null },
     xl: { pipeline: 'full', model: 'opus', effort: null },
   },
@@ -186,6 +186,11 @@ export const AppSettingsSchema = z.object({
   }),
   safety: z.object({
     confirmDangerousCommands: z.boolean(),
+    /**
+     * Never hold an agent for an answer: risky commands that do no harm run, harmful ones are
+     * blocked at once. Off: each one waits for you. Applies while `confirmDangerousCommands` is on.
+     */
+    autoDecide: z.boolean(),
     redactSecrets: z.boolean(),
   }),
   defaultEngines: RoleEnginesSchema,
@@ -193,7 +198,7 @@ export const AppSettingsSchema = z.object({
   roleModels: RoleModelsSchema,
   /** Default reasoning effort for every project (engines that support it). Null → each CLI's default. */
   effort: EffortSchema.nullable().default(null),
-  /** Map task complexity to a pipeline profile and model (off by default). */
+  /** Map task complexity to a pipeline profile and model. */
   routing: RoutingSchema,
   /** Soft monthly spend cap (USD); when a project's month-to-date cost reaches it, new tasks don't start. 0/null = off. */
   monthlyBudgetUsd: z.number().min(0).max(1_000_000).nullable().default(null),
@@ -228,7 +233,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   health: { engineCheckIntervalSec: 120 },
   quota: { probeInitialBackoffSec: 300, probeMaxBackoffSec: 3 * 3600, fallbackEnabled: false },
   memory: { maxPromptChars: 12_000, mirrorFile: true, handoffFiles: true },
-  safety: { confirmDangerousCommands: true, redactSecrets: true },
+  safety: { confirmDangerousCommands: true, autoDecide: true, redactSecrets: true },
   pricing: {},
   defaultEngines: {
     planner: 'claude-code',

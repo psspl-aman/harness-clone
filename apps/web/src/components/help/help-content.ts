@@ -158,7 +158,7 @@ export const HELP_GROUPS: HelpGroup[] = [
           'Agents stop and ask instead of guessing. You see it on the board, in a toast, and on your phone if Telegram is connected.',
         steps: [
           'Needs human: open the task, read the question, type your answer in the box at the bottom, then Retry.',
-          'Safety approval: when an agent wants to run something risky, a pop-up asks you to Approve or Deny it.',
+          'Safety: harmless commands run and harmful ones are blocked without asking you. To answer each risky command in a pop-up instead, turn off “Decide without asking me” in Settings → Safety.',
           'Paused (usage limit or sign-in expired): tasks resume on their own when the tool is usable again, or press Resume.',
           'Failed: open the task to see why, then Retry.',
         ],

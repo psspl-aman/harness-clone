@@ -134,7 +134,7 @@ ${contextBlock(ctx)}
 
 ${WORKTREE_RULES(ctx)}
 - Implement the task fully, including unit tests for the code you add.
-- Run the relevant build/test commands if you can and fix what you break.
+- Run the build and only the tests related to the code you changed, and fix what you break. Don't run the full test suite: the Tester runs it next.
 
 When done, reply with a short summary of what you changed and anything the Reviewer should know.${subtaskReport(ctx)}`;
 }
@@ -239,6 +239,7 @@ ${contextBlock(ctx)}
 ${d.files.map((f) => `- ${f.path}`).join('\n') || '(none)'}
 
 ${WORKTREE_RULES(ctx)}
+- Run the full test suite once, after your test changes are in. If something fails, re-run only the failing tests.
 - Fix tests you write; do NOT change application code to make tests pass — report failures instead.
 - AI Harness also runs the configured install/build/test commands itself after you.
 
@@ -291,7 +292,7 @@ ${contextBlock(ctx)}
 ${problem}
 
 ${WORKTREE_RULES(ctx)}
-- Fix the root cause; keep the change minimal and keep existing tests passing.
+- Fix the root cause; keep the change minimal and keep existing tests passing. Run only the tests related to your fix; the Tester runs the full suite.
 
 When done, reply with a short summary of each fix.${subtaskReport(ctx)}`;
 }

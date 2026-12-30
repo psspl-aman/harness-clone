@@ -270,6 +270,8 @@ Live event: `memory.updated` (`projectId`, or `null` for global preferences). Se
 | GET    | `/api/safety/approvals`     | Pending requests and the latest 100 decisions (`SafetyApprovalDto`)                                                                                 |
 | POST   | `/api/safety/approvals/:id` | `{ decision: 'approve' \| 'deny' }`. Requires the web app's `Origin` (scripts get 403)                                                              |
 
+Settings: with `safety.autoDecide` (on by default) nothing is ever `pending`: harmless commands are allowed and harmful ones denied at once. Turn it off to answer each request.
+
 Live event: `safety.approval` (a request was created, answered, expired or blocked).
 
 ## Agent tools (MCP) and paused tasks

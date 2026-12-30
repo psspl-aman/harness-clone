@@ -1337,20 +1337,20 @@ describe('pipeline: complexity routing & model selection', () => {
     expect(roles).toEqual(['developer', 'reviewer', 'tester', 'reviewer', 'documenter']);
   });
 
-  it('threads a per-task role model through to the engine, leaving other roles on the default', async () => {
+  it('threads a per-task role model through to the engine, leaving other roles on the routed model', async () => {
     script(developer('SA-1', { 'src/a.txt': 'x\n' }), reviewer(), tester(), documenter());
     const { planId, tasks } = plan(pt('T1', 'Feature'));
     const id = tasks[0]!.id;
-    t.ctx.tasks.update(id, { roleModels: { developer: 'sonnet' } });
+    t.ctx.tasks.update(id, { roleModels: { developer: 'opus' } });
     await approveAll(planId);
     await t.ctx.orchestrator.idle();
 
     expect(task(id).status).toBe('DONE');
     const dev = agent.calls().find((c) => c.stdin.includes('# Role: Developer'))!;
-    expect(dev.args).toEqual(expect.arrayContaining(['--model', 'sonnet']));
-    // A role without an override uses the engine default — no explicit --model flag.
+    expect(dev.args).toEqual(expect.arrayContaining(['--model', 'opus']));
+    // A role without an override gets the model for the task's size (small → Sonnet).
     const rev = agent.calls().find((c) => c.stdin.includes('# Role: Reviewer'))!;
-    expect(rev.args).not.toContain('--model');
+    expect(rev.args).toEqual(expect.arrayContaining(['--model', 'sonnet']));
   });
 
   it('skips a project model the task’s engine doesn’t offer (Haiku on Codex → Codex default)', async () => {
