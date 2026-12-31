@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   CheckCircle2,
+  Copy,
   GitFork,
   Link2,
   Loader2,
@@ -251,10 +252,12 @@ function DependencyPicker({
 export function TaskDrawer({
   projectId,
   taskId,
+  onOpenTask,
   onClose,
 }: {
   projectId: string;
   taskId: string | null;
+  onOpenTask: (id: string) => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -352,6 +355,22 @@ export function TaskDrawer({
                   </Button>
                 )}
                 <CancelledActions task={task} />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title="Copy this task and its checklist into an independent draft"
+                  disabled={action.isPending || update.isPending}
+                  onClick={() =>
+                    action.mutate(async () => {
+                      const copy = await api.tasks.duplicate(task.id);
+                      await queryClient.invalidateQueries({ queryKey: qk.board(projectId) });
+                      onOpenTask(copy.id);
+                      toast.success(`Created draft ${copy.key}`);
+                    })
+                  }
+                >
+                  <Copy /> Duplicate
+                </Button>
                 {editable && (
                   <>
                     <Button size="sm" variant="outline" onClick={() => setRegenOpen(true)}>

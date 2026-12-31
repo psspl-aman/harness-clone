@@ -326,7 +326,13 @@ export function PlanTab({
       )}
       {view === 'graph' && <TaskGraph {...viewProps} tasks={tasks} />}
 
-      <TaskDrawer projectId={projectId} taskId={openTaskId} onClose={() => onOpenTask(null)} />
+      <TaskDrawer
+        key={openTaskId}
+        projectId={projectId}
+        taskId={openTaskId}
+        onOpenTask={onOpenTask}
+        onClose={() => onOpenTask(null)}
+      />
       {plan && dialog === 'edit' && (
         <EditPlanDialog
           plan={plan}

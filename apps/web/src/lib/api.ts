@@ -293,6 +293,7 @@ export const api = {
       request<TaskDto>('PUT', `/api/tasks/${id}/dependencies`, { dependsOn }),
     split: (id: string, parts: { title: string; description?: string }[]) =>
       request<TaskDto[]>('POST', `/api/tasks/${id}/split`, { parts }),
+    duplicate: (id: string) => request<TaskDto>('POST', `/api/tasks/${id}/duplicate`),
     merge: (taskIds: string[], title?: string) =>
       request<TaskDto>('POST', '/api/tasks/merge', { taskIds, title }),
     approve: (id: string) => request<TaskDto>('POST', `/api/tasks/${id}/approve`),

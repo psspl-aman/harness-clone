@@ -148,6 +148,86 @@ describe('plans and tasks', () => {
     ).toEqual([b.id]);
   });
 
+  it('rejects invalid dependencies before saving a task, consuming a key or reopening the plan', async () => {
+    const { plan, created } = seed();
+    t.ctx.tasks.approvePlan(plan.id);
+    const before = t.ctx.tasks.board(projectId);
+    const seq = t.ctx.bus.currentSeq;
+    const url = `/api/plans/${plan.id}/tasks`;
+    const input = { title: 'New task', subtasks: ['Check'] };
+    const result = await api('POST', url, { ...input, dependsOn: [created[0]!.id, 'missing'] });
+    expect(result.statusCode).toBe(400);
+    expect(t.ctx.tasks.board(projectId)).toEqual(before);
+    expect(t.ctx.bus.currentSeq).toBe(seq);
+    const valid = await api('POST', url, { ...input, dependsOn: [created[0]!.id, created[0]!.id] });
+    expect(valid.json()).toMatchObject({ key: 'TA-4', dependsOn: [created[0]!.id] });
+  });
+
+  it('rejects merges that would close a dependency loop, in either selection order', async () => {
+    const {
+      created: [a, b, c],
+    } = seed();
+    const d = t.ctx.tasks.create(projectId, null, { title: 'Last', dependsOn: [c!.id] });
+    const before = t.ctx.tasks.board(projectId);
+    const seq = t.ctx.bus.currentSeq;
+    for (const taskIds of [
+      [a!.id, c!.id],
+      [d.id, a!.id],
+      [a!.id, a!.id],
+    ]) {
+      const res = await api('POST', '/api/tasks/merge', { taskIds });
+      expect(res.statusCode).toBe(400);
+      if (taskIds[0] !== taskIds[1]) expect(res.json().error.message).toMatch(/dependency cycle/);
+      expect(t.ctx.tasks.board(projectId)).toEqual(before);
+      expect(t.ctx.bus.currentSeq).toBe(seq);
+    }
+    const merged = await api('POST', '/api/tasks/merge', { taskIds: [a!.id, b!.id, c!.id] });
+    expect(merged.statusCode).toBe(200);
+    expect(t.ctx.tasks.get(d.id).dependsOn).toEqual([a!.id]);
+  });
+
+  it('duplicates a task as an independent draft with fresh, unchecked subtasks', async () => {
+    const { plan, created } = seed();
+    const id = created[1]!.id;
+    t.ctx.tasks.update(id, {
+      roleModels: { developer: 'opus' },
+      effort: 'high',
+      priority: 'critical',
+    });
+    t.ctx.tasks.completeSubtasks(id, [1]);
+    t.ctx.tasks.approvePlan(plan.id);
+    const original = t.ctx.tasks.get(id);
+    const res = await api('POST', `/api/tasks/${id}/duplicate`);
+    expect(res.statusCode).toBe(201);
+    const copy = t.ctx.tasks.get(res.json().id);
+    expect(copy).toMatchObject({
+      key: 'TA-4',
+      title: 'Copy of Task T2',
+      status: 'DRAFT',
+      origin: 'manual',
+      projectId,
+      planId: plan.id,
+      dependsOn: [],
+      external: null,
+      description: original.description,
+      acceptanceCriteria: original.acceptanceCriteria,
+      affectedAreas: original.affectedAreas,
+      roleModels: original.roleModels,
+      effort: 'high',
+      priority: 'critical',
+      subtasks: [
+        { title: 'T2 step a', done: false },
+        { title: 'T2 step b', done: false },
+      ],
+    });
+    expect(copy.subtasks[0]!.id).not.toBe(original.subtasks[0]!.id);
+    expect(t.ctx.tasks.history(copy.id)).toMatchObject([{ from: null, to: 'DRAFT' }]);
+    expect(t.ctx.tasks.plan(plan.id).status).toBe('DRAFT');
+    t.ctx.tasks.updateSubtask(copy.subtasks[0]!.id, { title: 'Edited copy' });
+    expect(t.ctx.tasks.get(id)).toEqual(original);
+    expect((await api('POST', '/api/tasks/missing/duplicate')).statusCode).toBe(404);
+  });
+
   it('splits a task: parts inherit dependencies and dependents wait for all parts', async () => {
     const { created } = seed();
     const [, b, c] = created as [(typeof created)[0], (typeof created)[0], (typeof created)[0]];

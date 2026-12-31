@@ -67,6 +67,9 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     ctx.tasks.setDependencies(id(req), req.body),
   );
   app.post('/api/tasks/:id/split', async (req) => ctx.tasks.split(id(req), req.body));
+  app.post('/api/tasks/:id/duplicate', async (req, reply) =>
+    reply.status(201).send(ctx.tasks.duplicate(id(req))),
+  );
   app.post('/api/tasks/merge', async (req) => ctx.tasks.merge(req.body));
   app.post('/api/tasks/:id/approve', async (req) => ctx.tasks.approve(id(req)));
   app.post('/api/tasks/:id/unapprove', async (req) => ctx.tasks.unapprove(id(req)));

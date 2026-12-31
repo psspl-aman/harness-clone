@@ -255,3 +255,23 @@ test('discuss without creating tasks, and @file autocomplete', async ({ page }) 
   await expect(page.getByText('README.md').first()).toBeVisible();
   await expect(page.getByRole('list', { name: 'Tasks' }).getByRole('listitem')).toHaveCount(3);
 });
+
+test('duplicate an approved task and edit the new draft independently', async ({ page }) => {
+  await page.goto(`/projects/${projectId}`);
+  const list = page.getByRole('list', { name: 'Tasks' });
+  await list.getByRole('button', { name: /Add the CLI commands/ }).click();
+  await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  const copy = page.getByRole('dialog');
+  await expect(copy).toHaveAccessibleName('Copy of Add the CLI commands');
+  await expect(copy.getByText('Handle empty notes file')).toBeVisible();
+  await expect(copy.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+  await copy.getByLabel('Title', { exact: true }).fill('Add export commands');
+  await copy.getByLabel('Title', { exact: true }).blur();
+  await expect(copy).toHaveAccessibleName('Add export commands');
+  await page.keyboard.press('Escape');
+  await expect(list.getByRole('listitem')).toHaveCount(4);
+  await expect(list.getByRole('listitem').nth(2)).toContainText('Add the CLI commands');
+  await expect(list.getByRole('listitem').last()).toContainText('0/3 subtasks');
+  await page.reload();
+  await expect(list.getByRole('listitem').last()).toContainText('Add export commands');
+});

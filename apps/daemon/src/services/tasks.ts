@@ -360,37 +360,59 @@ export class TaskService {
   }
 
   create(projectId: string, planId: string | null, raw: unknown): TaskDto {
-    const input = CreateTaskInputSchema.parse(raw);
+    return this.createDraft(projectId, planId, CreateTaskInputSchema.parse(raw));
+  }
+
+  duplicate(taskId: string): TaskDto {
+    const source = this.get(taskId);
+    const planId =
+      source.planId && this.planRow(source.planId).status !== 'SUPERSEDED' ? source.planId : null;
+    // A copy is an independent draft, even for imported or completed tasks.
+    return this.createDraft(source.projectId, planId, {
+      title: `Copy of ${source.title}`.slice(0, 160).trimEnd(),
+      description: source.description,
+      type: source.type,
+      priority: source.priority,
+      complexity: source.complexity,
+      acceptanceCriteria: source.acceptanceCriteria,
+      affectedAreas: source.affectedAreas,
+      roleEngines: source.roleEngines,
+      roleModels: source.roleModels,
+      effort: source.effort,
+      subtasks: source.subtasks.map((sub) => sub.title),
+      dependsOn: [],
+    });
+  }
+
+  private createDraft(
+    projectId: string,
+    planId: string | null,
+    input: ReturnType<typeof CreateTaskInputSchema.parse>,
+  ): TaskDto {
     if (planId) {
       const plan = this.planRow(planId);
       if (plan.projectId !== projectId) throw badRequest('Plan belongs to another project');
     }
-    let id = '';
-    this.db.transaction((tx) => {
-      id = this.insertTask(tx as unknown as Db, projectId, {
+    const { dependsOn, subtasks: titles, ...definition } = input;
+    const dependencies = this.validateDependencies(projectId, dependsOn);
+    const id = this.db.transaction((tx) => {
+      const id = this.insertTask(tx as unknown as Db, projectId, {
         planId,
         requirementId: null,
-        title: input.title,
-        description: input.description,
-        type: input.type,
-        priority: input.priority,
-        complexity: input.complexity,
-        acceptanceCriteria: input.acceptanceCriteria,
-        affectedAreas: input.affectedAreas,
-        roleEngines: input.roleEngines,
-        roleModels: input.roleModels,
-        effort: input.effort,
+        ...definition,
         orderIndex: this.maxOrder(projectId) + 1,
         origin: 'manual',
       });
-      input.subtasks.forEach((title, i) =>
+      titles.forEach((title, i) =>
         tx
           .insert(subtasks)
           .values({ id: newId('sub'), taskId: id, title, orderIndex: i })
           .run(),
       );
+      for (const dependency of dependencies)
+        tx.insert(taskDependencies).values({ taskId: id, dependsOnTaskId: dependency }).run();
+      return id;
     });
-    if (input.dependsOn.length) this.setDependencies(id, { dependsOn: input.dependsOn });
     if (planId) this.reopenPlan(planId);
     const dto = this.get(id);
     this.emitTask(dto);
@@ -458,26 +480,37 @@ export class TaskService {
     if (row.planId) this.syncPlanApproval(row.planId);
   }
 
-  setDependencies(taskId: string, raw: unknown): TaskDto {
-    const { dependsOn } = SetDependenciesInputSchema.parse(raw);
-    const row = this.editableRow(taskId);
+  private validateDependencies(projectId: string, dependsOn: string[]): string[] {
     const unique = [...new Set(dependsOn)];
-    if (unique.includes(taskId)) throw badRequest('A task cannot depend on itself');
     if (unique.length) {
       const deps = this.db
         .select({ id: tasks.id, projectId: tasks.projectId })
         .from(tasks)
         .where(inArray(tasks.id, unique))
         .all();
-      if (deps.length !== unique.length || deps.some((d) => d.projectId !== row.projectId))
+      if (deps.length !== unique.length || deps.some((d) => d.projectId !== projectId))
         throw badRequest('Dependencies must be tasks of the same project');
+    }
+    return unique;
+  }
+
+  private assertAcyclic(graph: Map<string, Set<string>>, taskId: string) {
+    const cycle = findCycle(graph, taskId);
+    if (cycle)
+      throw badRequest(
+        `That would create a dependency cycle: ${cycle.map((id) => this.row(id).key).join(' → ')}`,
+      );
+  }
+
+  setDependencies(taskId: string, raw: unknown): TaskDto {
+    const { dependsOn } = SetDependenciesInputSchema.parse(raw);
+    const row = this.editableRow(taskId);
+    if (dependsOn.includes(taskId)) throw badRequest('A task cannot depend on itself');
+    const unique = this.validateDependencies(row.projectId, dependsOn);
+    if (unique.length) {
       const graph = this.graph(row.projectId);
       graph.set(taskId, new Set(unique));
-      const cycle = findCycle(graph, taskId);
-      if (cycle)
-        throw badRequest(
-          `That would create a dependency cycle: ${cycle.map((id) => this.row(id).key).join(' → ')}`,
-        );
+      this.assertAcyclic(graph, taskId);
     }
     this.db.transaction((tx) => {
       tx.delete(taskDependencies).where(eq(taskDependencies.taskId, taskId)).run();
@@ -541,6 +574,7 @@ export class TaskService {
   /** Merge tasks into the first one: texts, criteria, areas and subtasks are combined. */
   merge(raw: unknown): TaskDto {
     const { taskIds, title } = MergeTasksInputSchema.parse(raw);
+    if (new Set(taskIds).size !== taskIds.length) throw badRequest('Select each task only once');
     const rows = taskIds.map((id) => this.editableRow(id));
     if (new Set(rows.map((r) => r.projectId)).size > 1)
       throw badRequest('Tasks belong to different projects');
@@ -551,6 +585,16 @@ export class TaskService {
     const dependents = new Set(
       taskIds.flatMap((id) => this.dependents(id)).filter((d) => !allIds.has(d)),
     );
+    // Check the graph after redirecting all incoming and outgoing links, before deleting tasks.
+    const graph = this.graph(target.projectId);
+    for (const id of otherIds) graph.delete(id);
+    graph.set(target.id, deps);
+    for (const id of dependents) {
+      const links = graph.get(id)!;
+      for (const other of otherIds) links.delete(other);
+      links.add(target.id);
+    }
+    this.assertAcyclic(graph, target.id);
     const mergedStatus: TaskStatus = rows.some((r) => r.status === 'DRAFT')
       ? 'DRAFT'
       : target.status;
