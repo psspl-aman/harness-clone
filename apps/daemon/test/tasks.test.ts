@@ -250,6 +250,58 @@ describe('plans and tasks', () => {
     expect(order).toEqual(['TA-1', 'TA-2', 'TA-4', 'TA-3']);
   });
 
+  it('publishes the remaining dependencies for every task affected by deletion', async () => {
+    const {
+      created: [a, b, c],
+    } = seed();
+    const updates = new Map<string, string[]>();
+    const unsubscribe = t.ctx.bus.subscribe((event) => {
+      if (event.type === 'task.updated')
+        updates.set(event.payload.task.id, event.payload.task.dependsOn);
+    });
+    try {
+      expect((await api('DELETE', `/api/tasks/${a!.id}`)).statusCode).toBe(204);
+    } finally {
+      unsubscribe();
+    }
+    expect(updates).toEqual(
+      new Map([
+        [b!.id, []],
+        [c!.id, [b!.id]],
+      ]),
+    );
+  });
+
+  it('keeps each checklist together in selection order and completes the intended step', async () => {
+    const {
+      created: [a, b, c],
+    } = seed();
+    t.ctx.tasks.updateSubtask(c!.subtasks[0]!.id, { orderIndex: 4, done: true });
+    const expected = [
+      c!.subtasks[1]!,
+      c!.subtasks[0]!,
+      a!.subtasks[0]!,
+      a!.subtasks[1]!,
+      ...b!.subtasks,
+    ];
+    const result = await api('POST', '/api/tasks/merge', { taskIds: [c!.id, a!.id, b!.id] });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().subtasks).toEqual(
+      expected.map((step, orderIndex) => ({
+        ...step,
+        orderIndex,
+        done: orderIndex === 1,
+      })),
+    );
+    expect(t.ctx.tasks.completeSubtasks(c!.id, [3])).toBe(1);
+    expect(
+      t.ctx.tasks
+        .get(c!.id)
+        .subtasks.filter((step) => step.done)
+        .map((step) => step.id),
+    ).toEqual([c!.subtasks[0]!.id, a!.subtasks[0]!.id]);
+  });
+
   it('merges tasks, combining content and re-pointing dependents', async () => {
     const { created } = seed();
     const [a, b, c] = created as [(typeof created)[0], (typeof created)[0], (typeof created)[0]];

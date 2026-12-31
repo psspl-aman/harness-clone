@@ -472,11 +472,13 @@ export class TaskService {
       throw conflict(
         `A ${row.status.toLowerCase().replace(/_/g, ' ')} task can't be deleted — cancel it first`,
       );
+    // Deleting the task cascades to its dependency links.
+    const dependents = this.dependents(taskId);
     this.db.delete(tasks).where(eq(tasks.id, taskId)).run();
     this.bus.emit('task.deleted', { projectId: row.projectId, taskId }, [
       Topics.project(row.projectId),
     ]);
-    for (const t of this.dependents(taskId)) this.emitTask(this.get(t));
+    for (const id of dependents) this.emitTask(this.get(id));
     if (row.planId) this.syncPlanApproval(row.planId);
   }
 
@@ -623,15 +625,25 @@ export class TaskService {
           })
           .run();
       }
-      if (others.length) {
-        tx.update(subtasks)
-          .set({ taskId: target.id })
-          .where(inArray(subtasks.taskId, [...otherIds]))
-          .run();
-        tx.delete(tasks)
-          .where(inArray(tasks.id, [...otherIds]))
-          .run();
+      // Each checklist has its own positions. Append them in selection order before cascading deletes.
+      let position = 0;
+      for (const taskId of taskIds) {
+        const steps = tx
+          .select({ id: subtasks.id })
+          .from(subtasks)
+          .where(eq(subtasks.taskId, taskId))
+          .orderBy(asc(subtasks.orderIndex), asc(subtasks.id))
+          .all();
+        for (const step of steps) {
+          tx.update(subtasks)
+            .set({ taskId: target.id, orderIndex: position++ })
+            .where(eq(subtasks.id, step.id))
+            .run();
+        }
       }
+      tx.delete(tasks)
+        .where(inArray(tasks.id, [...otherIds]))
+        .run();
       tx.delete(taskDependencies).where(eq(taskDependencies.taskId, target.id)).run();
       for (const d of deps)
         tx.insert(taskDependencies).values({ taskId: target.id, dependsOnTaskId: d }).run();
