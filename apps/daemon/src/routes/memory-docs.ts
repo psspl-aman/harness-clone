@@ -1,5 +1,6 @@
 import { MEMORY_KINDS, MEMORY_SCOPES } from '@ai-harness/shared';
 import type { FastifyInstance } from 'fastify';
+import { basename } from 'node:path';
 import { z } from 'zod';
 import type { AppContext } from '../context';
 
@@ -9,7 +10,16 @@ const ListQuery = z.object({
   kind: z.enum(MEMORY_KINDS).optional(),
   scope: z.enum(MEMORY_SCOPES).optional(),
 });
-const attachment = (name: string) => `attachment; filename="${name.replace(/[^\w.-]+/g, '_')}"`;
+function attachment(name: string) {
+  const fallback = name.replace(/[^\w.-]+/g, '_');
+  const header = `attachment; filename="${fallback}"`;
+  if (name === fallback) return header;
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16)}`,
+  );
+  return `${header}; filename*=UTF-8''${encoded}`;
+}
 
 /** Phase 9: project / global memory and the Docs tab. */
 export function registerMemoryDocsRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -43,9 +53,9 @@ export function registerMemoryDocsRoutes(app: FastifyInstance, ctx: AppContext):
     const q = z
       .object({ doc: z.string().min(1).max(1100), download: z.string().optional() })
       .parse(req.query);
-    const doc = await ctx.docs.get(id, q.doc);
+    const doc = await ctx.docs.get(id, q.doc, q.download ? 'full' : 'preview');
     if (!q.download) return doc;
-    const name = doc.path ? doc.path.split('/').pop()! : `${doc.taskKey ?? 'report'}-report.md`;
+    const name = doc.path ? basename(doc.path) : `${doc.taskKey ?? 'report'}-report.md`;
     return reply
       .header('content-type', 'text/markdown; charset=utf-8')
       .header('content-disposition', attachment(name))

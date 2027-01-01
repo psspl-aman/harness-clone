@@ -57,6 +57,7 @@ export class DocsService {
       'git',
       [
         'ls-files',
+        '-z',
         '--cached',
         '--others',
         '--exclude-standard',
@@ -72,7 +73,7 @@ export class DocsService {
       },
     );
     const paths = String(r.stdout ?? '')
-      .split('\n')
+      .split('\0')
       .filter(
         (p) =>
           p &&
@@ -105,12 +106,12 @@ export class DocsService {
     return [...fileDocs, ...reports];
   }
 
-  async get(projectId: string, id: string): Promise<DocDto> {
+  async get(projectId: string, id: string, mode: 'preview' | 'full' = 'preview'): Promise<DocDto> {
     if (id.startsWith(FILE_PREFIX)) {
       const path = id.slice(FILE_PREFIX.length);
       if (!/\.(md|mdx|markdown)$/i.test(path))
         throw badRequest('Only Markdown files are shown in Docs');
-      const f = await this.files.read(projectId, path);
+      const f = await this.files.read(projectId, path, mode);
       return {
         id,
         kind: kindOf(f.path),
@@ -155,7 +156,7 @@ export class DocsService {
       `## Contents\n\n${[...files.map((d) => `- ${d.path}`), ...reports.map((d) => `- ${d.title}`)].join('\n')}`,
     ];
     for (const d of [...files, ...reports]) {
-      const doc = await this.get(projectId, d.id).catch(() => null);
+      const doc = await this.get(projectId, d.id, 'full').catch(() => null);
       if (!doc) continue;
       // Shift headings down one level so each document nests under its own title.
       const body = doc.content.replace(/^(#{1,5}) /gm, '#$1 ');

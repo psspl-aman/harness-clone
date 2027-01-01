@@ -17,6 +17,8 @@ test('project memory, global preferences and the Docs tab', async ({ page, reque
   const project = (await created.json()) as { id: string; localPath: string };
   await request.post(`${E2E.daemonUrl}/api/projects/${project.id}/pipeline/pause`);
   writeFileSync(join(project.localPath, 'README.md'), '# Notes App\n\nTake notes **fast**.\n');
+  const largeDoc = '# Résumé\n\n' + 'a'.repeat(1024 * 1024) + '\n\nLast line\n';
+  writeFileSync(join(project.localPath, 'Résumé.md'), largeDoc);
   mkdirSync(join(project.localPath, 'docs'), { recursive: true });
   writeFileSync(
     join(project.localPath, 'docs', 'guide.md'),
@@ -79,6 +81,13 @@ test('project memory, global preferences and the Docs tab', async ({ page, reque
   const download = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Markdown' }).click();
   expect((await download).suggestedFilename()).toBe('guide.md');
+  await page.getByRole('button', { name: /Résumé\.md/ }).click();
+  await expect(page.getByTestId('doc-title')).toHaveText('Résumé.md');
+  const pending = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Markdown' }).click();
+  const full = await pending;
+  expect(full.suggestedFilename()).toBe('Résumé.md');
+  expect(readFileSync((await full.path())!).equals(Buffer.from(largeDoc))).toBe(true);
   await expect(page.getByRole('link', { name: 'Export all (.md)' })).toHaveAttribute(
     'href',
     `${E2E.daemonUrl}/api/projects/${project.id}/docs/export`,

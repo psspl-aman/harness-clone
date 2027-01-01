@@ -1,4 +1,5 @@
 import type { MemoryEntryDto } from '@ai-harness/shared';
+import { execa } from 'execa';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -177,6 +178,46 @@ describe('memory', () => {
 });
 
 describe('docs', () => {
+  it('lists, opens and exports tracked and untracked Markdown with Unicode names', async () => {
+    const base = `/api/projects/${projectId}/docs`;
+    const tracked = 'Résumé.md';
+    const untracked = '手順.mdx';
+    writeFileSync(join(repo, tracked), '# Résumé');
+    await execa('git', ['add', '--', tracked], { cwd: repo });
+    writeFileSync(join(repo, untracked), '# 手順');
+    const files = (await t.app.inject({ url: base })).json();
+    const exported = await t.app.inject({ url: `${base}/export` });
+    for (const name of [tracked, untracked]) {
+      const id = `file:${name}`;
+      expect(files).toContainEqual(expect.objectContaining({ id, path: name }));
+      const item = await t.app.inject({
+        url: `${base}/item?doc=${encodeURIComponent(id)}&download=1`,
+      });
+      expect(item.statusCode).toBe(200);
+      expect(item.headers['content-disposition']).toContain(
+        `filename*=UTF-8''${encodeURIComponent(name)}`,
+      );
+      expect(item.body).toBe(readFileSync(join(repo, name), 'utf8'));
+      expect(exported.body).toContain(`## ${name}`);
+      expect(exported.body).toContain(item.body);
+    }
+  });
+
+  it('downloads the entire Markdown file and includes its final section in the combined export', async () => {
+    const base = `/api/projects/${projectId}/docs`;
+    const content = 'a'.repeat(1024 * 1024 - 1) + 'é\n\n## Final section\nLast line\n';
+    writeFileSync(join(repo, 'Large.md'), content);
+    const url = `${base}/item?doc=file%3ALarge.md`;
+    const preview = await t.app.inject({ url });
+    expect(preview.json().content).not.toContain('Last line');
+    const download = await t.app.inject({ url: `${url}&download=1` });
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload.equals(Buffer.from(content))).toBe(true);
+    const exported = await t.app.inject({ url: `${base}/export` });
+    expect(exported.statusCode).toBe(200);
+    expect(exported.body).toContain(content.replace('## Final section', '### Final section'));
+  });
+
   it('lists repo Markdown and task reports, reads and exports them', async () => {
     writeFileSync(join(repo, 'README.md'), '# Shop\n\nAn online shop.\n');
     mkdirSync(join(repo, 'docs'), { recursive: true });

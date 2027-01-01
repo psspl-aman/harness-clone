@@ -68,7 +68,11 @@ export class FileService {
     return { files: files.slice(0, 20_000), truncated: files.length > 20_000 };
   }
 
-  async read(projectId: string, rel: string): Promise<FileContentDto> {
+  async read(
+    projectId: string,
+    rel: string,
+    mode: 'preview' | 'full' = 'preview',
+  ): Promise<FileContentDto> {
     const root = this.root(projectId);
     const clean = normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
     const path = join(root, clean);
@@ -90,16 +94,17 @@ export class FileService {
     if (!st?.isFile()) throw notFound('File');
     const fh = await open(path, 'r');
     try {
-      const len = Math.min(st.size, MAX_BYTES);
-      const buf = Buffer.alloc(len);
-      await fh.read(buf, 0, len, 0);
+      const truncated = mode === 'preview' && st.size > MAX_BYTES;
+      const buf =
+        mode === 'full' ? await fh.readFile() : Buffer.alloc(Math.min(st.size, MAX_BYTES));
+      if (mode === 'preview') await fh.read(buf, 0, buf.length, 0);
       const binary = buf.subarray(0, 8000).includes(0);
       const ext = extname(clean).slice(1).toLowerCase() || clean.split('/').pop()!.toLowerCase();
       return {
         path: clean,
         size: st.size,
         binary,
-        truncated: st.size > MAX_BYTES,
+        truncated,
         content: binary ? '' : buf.toString('utf8'),
         language: LANG[ext] ?? 'plaintext',
       };
